@@ -306,6 +306,17 @@ pub async fn ssh_test_local_forward(
 }
 
 #[tauri::command]
+pub(crate) fn take_open_folders(
+    window: tauri::WebviewWindow,
+    folders: State<'_, crate::open_folders::OpenFolders>,
+) -> Result<Vec<String>, String> {
+    if window.label() != "main" {
+        return Err("Folders can only be opened in the main window".into());
+    }
+    Ok(folders.take_pending())
+}
+
+#[tauri::command]
 pub async fn local_shell_connect(
     connection_id: String,
     state: State<'_, Arc<ConnectionManager>>,

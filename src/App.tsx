@@ -10,6 +10,7 @@ import { WorkspaceLayout } from '@/components/workspace-layout';
 import { useWindowAppearance } from '@/lib/use-window-appearance';
 import { useBottomPanelSizing } from '@/lib/use-bottom-panel-sizing';
 import { useDialogPresence } from '@/lib/use-dialog-presence';
+import { useOpenFolders } from '@/lib/use-open-folders';
 import { ConnectionManager } from './components/connection-manager';
 import type { ConnectionConfig } from './components/connection-dialog';
 import { TerminalInputProvider } from './lib/terminal-input-context';
@@ -166,7 +167,7 @@ function AppContent() {
   const [externalLogPath, setExternalLogPath] = useState<string | undefined>();
   const [externalLogPathKey, setExternalLogPathKey] = useState(0);
 
-  const defaultLocalShellOpenedRef = useRef(false);
+  const initialLocalTerminalHandledRef = useRef(false);
   const hostKeyRetryRef = useRef<(() => Promise<ConnectResponse>) | null>(null);
   const hostKeyCancelRef = useRef<(() => void) | null>(null);
   const [hostKeyConnectionId, setHostKeyConnectionId] = useState<string>();
@@ -377,18 +378,31 @@ function AppContent() {
     });
   }, [activeGroup, requestClose]);
 
-  const handleNewLocalTab = useCallback(() => {
-    const tabId = `local-${Date.now()}`;
+  const openLocalTerminal = useCallback((initialDirectory?: string) => {
     const newTab: TerminalTab = {
-      id: tabId,
-      name: t('localTerminal.tabName'),
+      id: `local-${crypto.randomUUID()}`,
+      name: initialDirectory
+        ? initialDirectory.replace(/\/+$/, '').split('/').pop() || '/'
+        : t('localTerminal.tabName'),
       protocol: 'Local',
       host: 'localhost',
       connectionStatus: 'connecting',
       reconnectCount: 0,
+      initialDirectory,
     };
     dispatch({ type: 'ADD_TAB', groupId: state.activeGroupId, tab: newTab });
   }, [state.activeGroupId, dispatch, t]);
+
+  const handleNewLocalTab = useCallback(() => openLocalTerminal(), [openLocalTerminal]);
+
+  useOpenFolders((paths, initial) => {
+    for (const path of paths) openLocalTerminal(path);
+
+    if (initial && !initialLocalTerminalHandledRef.current) {
+      initialLocalTerminalHandledRef.current = true;
+      if (paths.length === 0 && allTabs.length === 0) handleNewLocalTab();
+    }
+  });
 
   useEffect(() => {
     const refreshKeyboardShortcutSettings = () => {
@@ -473,17 +487,6 @@ function AppContent() {
       console.error('Failed to migrate credentials in Keychain:', error);
     });
   }, []);
-
-  // Open a local shell by default when the app starts with no tabs.
-  useEffect(() => {
-    if (defaultLocalShellOpenedRef.current) {
-      return;
-    }
-    if (allTabs.length === 0) {
-      defaultLocalShellOpenedRef.current = true;
-      handleNewLocalTab();
-    }
-  }, [allTabs.length, handleNewLocalTab]);
 
   const handleConnectionSelect = async (connection: ConnectionNode) => {
     if (connection.type === 'connection') {
@@ -625,19 +628,7 @@ function AppContent() {
     if (!tabToDuplicate) return;
 
     if (tabToDuplicate.protocol === 'Local') {
-      const duplicateId = `local-${Date.now()}`;
-      dispatch({
-        type: 'ADD_TAB',
-        groupId: state.activeGroupId,
-        tab: {
-          id: duplicateId,
-          name: tabToDuplicate.name,
-          protocol: 'Local',
-          host: 'localhost',
-          connectionStatus: 'connecting',
-          reconnectCount: 0,
-        },
-      });
+      openLocalTerminal(tabToDuplicate.initialDirectory);
       toast.success(t('app.tabDuplicated'), {
         description: t('app.tabDuplicatedDesc', { name: tabToDuplicate.name }),
       });
@@ -737,7 +728,7 @@ function AppContent() {
         description: error instanceof Error ? error.message : t('app.duplicationErrorDesc'),
       });
     }
-  }, [allTabs, buildAuthRequest, connectFileWithDiagnostics, connectSshWithDiagnostics, dispatch, onHostKeyTrustRequired, state.activeGroupId, t]);
+  }, [allTabs, buildAuthRequest, connectFileWithDiagnostics, connectSshWithDiagnostics, dispatch, onHostKeyTrustRequired, openLocalTerminal, state.activeGroupId, t]);
 
   const handleReconnect = useCallback(async (tabId: string) => {
     const tabToReconnect = allTabs.find(tab => tab.id === tabId);

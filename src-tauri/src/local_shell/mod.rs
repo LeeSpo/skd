@@ -1,10 +1,11 @@
 use crate::pty_session::PtySession;
 use crate::shell_integration;
-use anyhow::Result;
+use anyhow::{ensure, Context, Result};
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use tokio::sync::{mpsc, oneshot};
@@ -166,18 +167,19 @@ pub fn default_shell() -> String {
 
 /// Spawn a local interactive shell in a PTY and return a session handle
 /// compatible with the existing WebSocket PTY pipeline.
-pub fn create_local_pty_session(cols: u32, rows: u32) -> Result<PtySession> {
-    create_local_pty_session_with_shell(default_shell(), cols, rows)
-}
-
-fn create_local_pty_session_with_shell(shell: String, cols: u32, rows: u32) -> Result<PtySession> {
-    spawn_local_pty_session(shell, cols, rows, &[])
+pub fn create_local_pty_session(
+    cols: u32,
+    rows: u32,
+    initial_directory: Option<&Path>,
+) -> Result<PtySession> {
+    spawn_local_pty_session(default_shell(), cols, rows, initial_directory, &[])
 }
 
 fn spawn_local_pty_session(
     shell: String,
     cols: u32,
     rows: u32,
+    initial_directory: Option<&Path>,
     extra_env: &[(String, String)],
 ) -> Result<PtySession> {
     let pty_system = native_pty_system();
@@ -212,8 +214,11 @@ fn spawn_local_pty_session(
         cmd.arg("-l");
     }
 
-    if let Some(home) = dirs::home_dir() {
-        cmd.cwd(home.clone());
+    let home = dirs::home_dir();
+    if let Some(directory) = initial_directory.or(home.as_deref()) {
+        cmd.cwd(directory);
+    }
+    if let Some(home) = home {
         cmd.env("HOME", home.to_string_lossy().to_string());
     }
     if let Ok(user) = std::env::var("USER").or_else(|_| std::env::var("USERNAME")) {
@@ -262,6 +267,19 @@ fn spawn_local_pty_session(
     cmd.env("COLORTERM", "truecolor");
     for (name, value) in extra_env {
         cmd.env(name, value);
+    }
+
+    // portable-pty falls back to HOME if its cwd no longer exists. Check
+    // the requested directory immediately before spawn instead of falling back.
+    if let Some(directory) = initial_directory {
+        ensure!(
+            directory.is_absolute(),
+            "Starting directory must be absolute"
+        );
+        let metadata = directory
+            .metadata()
+            .context("Starting directory is unavailable")?;
+        ensure!(metadata.is_dir(), "Starting path is not a directory");
     }
 
     let child = pair.slave.spawn_command(cmd)?;
@@ -411,6 +429,10 @@ mod tests {
     }
 
     fn isolated_local_pty(shell: &str) -> IsolatedPty {
+        isolated_local_pty_in(shell, None)
+    }
+
+    fn isolated_local_pty_in(shell: &str, initial_directory: Option<&Path>) -> IsolatedPty {
         let dir = tempfile::tempdir().expect("isolated shell home");
         let histfile = dir.path().join(".zsh_history");
         std::fs::write(&histfile, "").expect("isolated histfile");
@@ -420,6 +442,7 @@ mod tests {
             shell.to_string(),
             80,
             24,
+            initial_directory,
             &[
                 // Exercise skd's real startup wrappers without loading personal
                 // shell plugins, startup commands, or history from this Mac.
@@ -506,6 +529,40 @@ mod tests {
             output.contains("LOCAL_PTY_TEST"),
             "expected command output LOCAL_PTY_TEST, got: {output:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn local_pty_starts_in_the_requested_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("项目 'one' #100%");
+        std::fs::create_dir(&directory).unwrap();
+        let isolated = isolated_local_pty_in("/bin/zsh", Some(&directory));
+        let session = &isolated.session;
+        wait_for_shell_prompt(session).await;
+
+        session
+            .input_tx
+            .send(b"printf '\\036'; pwd -P; printf '\\037'\n".to_vec())
+            .await
+            .unwrap();
+        let output = collect_until(session, "\x1f", PTY_TEST_TIMEOUT).await;
+        let expected = format!(
+            "\x1e{}\r\n\x1f",
+            directory.canonicalize().unwrap().display()
+        );
+        assert!(
+            output.contains(&expected),
+            "unexpected shell output: {output:?}"
+        );
+    }
+
+    #[test]
+    fn missing_starting_directory_does_not_fall_back_to_home() {
+        let temp = tempfile::tempdir().unwrap();
+        let error = create_local_pty_session(80, 24, Some(&temp.path().join("missing")))
+            .err()
+            .expect("a missing directory should fail PTY creation");
+        assert_eq!(error.to_string(), "Starting directory is unavailable");
     }
 
     #[tokio::test]

@@ -270,6 +270,26 @@ describe('PtyTerminal activation', () => {
     vi.unstubAllGlobals();
   });
 
+  it('passes the folder path to StartPty without sending shell input', async () => {
+    const initialDirectory = "/tmp/项目 'one' #100%";
+    renderTerminal(true, undefined, {
+      connectionId: 'local-folder',
+      connectionName: 'Local',
+      initialDirectory,
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    const socket = mocks.webSockets[0];
+    act(() => socket.onopen?.());
+
+    const messages = socket.send.mock.calls.map(([data]) => JSON.parse(data));
+    expect(messages).toContainEqual(expect.objectContaining({
+      type: 'StartPty',
+      connection_id: 'local-folder',
+      initial_directory: initialDirectory,
+    }));
+    expect(messages).not.toContainEqual(expect.objectContaining({ type: 'Input' }));
+  });
+
   describe('PTY output streaming', () => {
     function outputEvent(text: string, binary = true): MessageEvent {
       const payload = new TextEncoder().encode(text);

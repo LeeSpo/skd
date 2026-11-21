@@ -8,6 +8,7 @@ mod ftp_client;
 mod known_hosts;
 mod local_shell;
 mod native_file_drag;
+mod open_folders;
 mod os_detect;
 mod port_forward;
 mod pty_session;
@@ -328,8 +329,10 @@ pub fn run() {
             let _ = app.emit_to("main", "menu-action", menu_id);
         })
         .manage(connection_manager)
+        .manage(open_folders::OpenFolders::default())
         .invoke_handler(tauri::generate_handler![
             commands::get_window_appearance,
+            commands::take_open_folders,
             commands::read_clipboard_text,
             commands::write_clipboard_text,
             commands::ssh_connect,
@@ -418,8 +421,16 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app, event| {
-            if let tauri::RunEvent::ExitRequested { api, .. } = &event {
+        .run(|app, event| match event {
+            tauri::RunEvent::Opened { urls } => {
+                if app.state::<open_folders::OpenFolders>().enqueue(urls) {
+                    open_folders::notify_main_window(app);
+                }
+            }
+            tauri::RunEvent::Ready if app.state::<open_folders::OpenFolders>().has_pending() => {
+                open_folders::notify_main_window(app);
+            }
+            tauri::RunEvent::ExitRequested { api, .. } => {
                 if commands::quit_is_confirmed() {
                     return;
                 }
@@ -432,5 +443,6 @@ pub fn run() {
                     app.exit(0);
                 }
             }
+            _ => {}
         });
 }

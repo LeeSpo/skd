@@ -13,6 +13,7 @@ use crate::ssh::{
 use anyhow::{anyhow, Result};
 use serde::Serialize;
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
@@ -408,7 +409,7 @@ impl ConnectionManager {
 
     // ===== Local Shell Connection Management =====
 
-    /// Ephemeral local tabs use IDs like `local-<timestamp>` and do not require
+    /// Ephemeral local tabs use the `local-` prefix and do not require
     /// a prior `local_shell_connect` IPC call — they are registered on first PTY start.
     pub fn is_ephemeral_local_id(connection_id: &str) -> bool {
         connection_id.starts_with("local-")
@@ -436,6 +437,7 @@ impl ConnectionManager {
         connection_id: &str,
         cols: u32,
         rows: u32,
+        initial_directory: Option<&Path>,
     ) -> Result<u64> {
         if Self::is_ephemeral_local_id(connection_id)
             && self.get_connection_type(connection_id).await.is_none()
@@ -458,7 +460,7 @@ impl ConnectionManager {
         }
 
         let pty = if is_local {
-            local_shell::create_local_pty_session(cols, rows)?
+            local_shell::create_local_pty_session(cols, rows, initial_directory)?
         } else {
             // Get the SSH client
             let connections = self.connections.read().await;

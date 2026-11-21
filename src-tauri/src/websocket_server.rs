@@ -7,6 +7,7 @@ use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,6 +27,7 @@ pub enum WsMessage {
         connection_id: String,
         cols: u32,
         rows: u32,
+        initial_directory: Option<PathBuf>,
     },
     /// Terminal input (user typing)
     Input {
@@ -509,6 +511,7 @@ impl WebSocketServer {
                 connection_id,
                 cols,
                 rows,
+                initial_directory,
             } => {
                 tracing::info!(
                     "Starting PTY connection: {} ({}x{})",
@@ -525,7 +528,7 @@ impl WebSocketServer {
 
                 let generation = match self
                     .connection_manager
-                    .start_pty_connection(&connection_id, cols, rows)
+                    .start_pty_connection(&connection_id, cols, rows, initial_directory.as_deref())
                     .await
                 {
                     Ok(gen) => gen,

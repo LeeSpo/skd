@@ -53,6 +53,7 @@ interface PtyTerminalProps {
   connectionName: string;
   host?: string;
   username?: string;
+  initialDirectory?: string;
   appearanceKey?: number;
   themeKey?: number;
   isActive?: boolean;
@@ -88,6 +89,7 @@ export function PtyTerminal({
   connectionName,
   host = 'localhost', 
   username = 'user',
+  initialDirectory,
   appearanceKey = 0,
   themeKey = 0,
   isActive = true,
@@ -632,6 +634,7 @@ export function PtyTerminal({
           connection_id: connectionId,
           cols: term.cols,
           rows: term.rows,
+          initial_directory: initialDirectory,
         };
         terminalDebug(`[PTY Terminal] [${connectionId}] Starting PTY connection with ${term.cols}x${term.rows}`);
         ws.send(JSON.stringify(startMsg));
@@ -999,7 +1002,7 @@ export function PtyTerminal({
       term.dispose();
       if (xtermRef.current === term) xtermRef.current = null;
     };
-  }, [connectionId, connectionName, host, username, terminalKey, reconnectKey, sendInputToPty, registerSender, unregisterSender, reportStage, failAttempt]);
+  }, [connectionId, connectionName, host, username, initialDirectory, terminalKey, reconnectKey, sendInputToPty, registerSender, unregisterSender, reportStage, failAttempt]);
   // NOTE: themeKey and appearanceKey are intentionally NOT in the deps above.
   // Including them would tear down the WebSocket + PTY session on every theme
   // change (e.g. macOS auto Dark/Light switch), killing any running remote

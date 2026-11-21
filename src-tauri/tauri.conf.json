@@ -42,6 +42,15 @@
   "bundle": {
     "active": true,
     "createUpdaterArtifacts": false,
+    "fileAssociations": [
+      {
+        "ext": [],
+        "contentTypes": ["public.folder"],
+        "name": "Folders",
+        "role": "Viewer",
+        "rank": "Alternate"
+      }
+    ],
     "targets": [
       "app",
       "dmg"

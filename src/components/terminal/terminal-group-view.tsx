@@ -123,6 +123,7 @@ export function TerminalTabSurface({ tab, isActive, themeKey }: TerminalTabSurfa
                   connectionName={tab.name}
                   host={tab.host}
                   username={tab.username}
+                  initialDirectory={tab.initialDirectory}
                   themeKey={themeKey}
                   isActive={isActive}
                   onConnectionStatusChange={handleConnectionStatusChange}

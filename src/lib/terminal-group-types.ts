@@ -18,6 +18,8 @@ export interface TerminalTab {
   originalConnectionId?: string;
   connectionStatus: 'connected' | 'connecting' | 'disconnected' | 'pending';
   reconnectCount: number;
+  /** Working directory at PTY startup for a local shell. */
+  initialDirectory?: string;
   /** For editor tabs: the remote file path being edited */
   editorFilePath?: string;
   /** For editor tabs: the SSH connectionId used to read/write the file */
