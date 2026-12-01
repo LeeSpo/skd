@@ -19,12 +19,10 @@ import {
 import {
   buildDirectoryUploadPlan,
   buildFileUploadItems,
-  buildMixedDropUploadPlan,
-  type DroppedPathStat,
-  type LocalPathStat,
   type LocalRecursiveUploadEntry,
   type UploadQueueInput,
 } from '@/lib/upload-paths';
+import { enqueueDroppedUploads } from '@/lib/file-drop-upload';
 import { useWebviewFileDrop } from '@/lib/use-webview-file-drop';
 import { TransferQueue } from './transfer-queue';
 import { DirectoryTree } from './directory-tree';
@@ -1100,102 +1098,17 @@ export function IntegratedFileBrowser(props: IntegratedFileBrowserProps) {
   // and we need to call `clearDragOver` from inside that same handler).
   const clearDragOverRef = useRef<() => void>(() => {});
 
-  const handleOsFilesDropped = useCallback(async (paths: string[]) => {
-    // Defensive: clear the overlay immediately before any async work. The hook
-    // already clears on `drop`, but some OS/driver combinations never deliver
-    // the drop event (observed intermittently on macOS) and the overlay would
-    // otherwise remain visible until the 10 s safety timer fires.
+  const handleOsFilesDropped = useCallback((paths: string[]) => {
     clearDragOverRef.current();
     if (!adapter.supportsUpload || !isAvailable || paths.length === 0) return;
-    try {
-      // Stat each path in parallel so we know which are files vs directories.
-      const stats = await Promise.all(
-        paths.map((p) =>
-          invoke<LocalPathStat>("stat_local_path", { path: p }),
-        ),
-      );
-
-      // Recurse each dropped directory in parallel to gather entries.
-      const directoryEntries = await Promise.all(
-        stats.map(async (s, idx) => {
-          if (!s.is_directory) return undefined;
-          try {
-            return await invoke<LocalRecursiveUploadEntry[]>(
-              "list_local_files_recursive",
-              { path: paths[idx], excludePatterns: [] },
-            );
-          } catch (err) {
-            console.error(
-              `list_local_files_recursive(${paths[idx]}) failed:`,
-              err,
-            );
-            return [];
-          }
-        }),
-      );
-
-      const dropped: DroppedPathStat[] = paths.map((p, i) => ({
-        path: p,
-        stat: stats[i],
-        entries: directoryEntries[i] ?? undefined,
-      }));
-
-      const plan = buildMixedDropUploadPlan(dropped, currentPath);
-
-      // Create remote directories in order (depth-first). Shell quoting is
-      // handled on the Rust side; failures are accumulated and reported.
-      let createdDirectoryCount = 0;
-      const dirErrors: string[] = [];
-      for (const remoteDirectory of plan.directories) {
-        try {
-          await invoke<boolean>("create_directory", {
-            connectionId,
-            path: remoteDirectory,
-          });
-          createdDirectoryCount += 1;
-        } catch (err) {
-          dirErrors.push(
-            `${remoteDirectory}: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-      }
-
-      if (dirErrors.length > 0) {
-        toast.warning(t('fileBrowser.toast.dirCreationFailed', { count: dirErrors.length }), {
-          description: dirErrors.slice(0, 3).join("\n"),
-        });
-      }
-
-      if (plan.items.length > 0) {
-        dispatchTransfer({ type: "ENQUEUE", items: plan.items });
-        toast.info(
-          t('fileBrowser.toast.queuedUploadToPath', { count: plan.items.length, path: currentPath }) +
-            (createdDirectoryCount > 0
-              ? "; " + t('fileBrowser.toast.createdRemoteFolders', { count: createdDirectoryCount })
-              : ""),
-        );
-      } else if (dirErrors.length === 0 && plan.skipped.length === 0) {
-        // Nothing to upload — refresh the listing in case folders were created.
-        void loadFiles();
-        if (createdDirectoryCount > 0) {
-          toast.info(t('fileBrowser.toast.createdRemoteFolders', { count: createdDirectoryCount }));
-        }
-      }
-
-      if (plan.skipped.length > 0) {
-        toast.warning(
-          t('fileBrowser.toast.droppedPathsSkipped', { count: plan.skipped.length }),
-          { description: plan.skipped.slice(0, 3).map((s) => s.path).join("\n") },
-        );
-      }
-    } catch (error) {
-      console.error("OS drop handler error:", error);
-      toast.error(t('fileBrowser.toast.dropUploadFailed'), {
-        description:
-          error instanceof Error ? error.message : t('fileBrowser.toast.dropUploadFailedDesc'),
-      });
-    }
-  }, [adapter.supportsUpload, connectionId, currentPath, isAvailable, loadFiles, dispatchTransfer, t]);
+    return enqueueDroppedUploads(paths, {
+      remotePath: currentPath,
+      createDirectory: adapter.createDirectory,
+      enqueue: (items) => dispatchTransfer({ type: 'ENQUEUE', items }),
+      refresh: () => { void loadFiles(); },
+      t,
+    });
+  }, [adapter, currentPath, isAvailable, loadFiles, dispatchTransfer, t]);
 
   // priority 1 matches remote file-panel and beats terminal path-paste (0)
   // so OS drops over the bottom file browser never fall through to the PTY.
