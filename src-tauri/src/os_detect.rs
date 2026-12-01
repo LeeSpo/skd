@@ -274,36 +274,6 @@ impl OsInfo {
         }
     }
 
-    /// Disk stats for root filesystem — `df -h` is universal.
-    pub fn disk_cmd(&self) -> &'static str {
-        // df -h / works on all POSIX systems. Column layout is consistent.
-        "df -h / | awk 'NR==2{printf \"%s %s %s %s\", $2,$3,$4,$5}'"
-    }
-
-    /// Uptime command.
-    ///
-    /// `uptime -p` is a procps extension (not on BusyBox, old CentOS 6, macOS).
-    /// Fallback: parse /proc/uptime or plain `uptime` output.
-    pub fn uptime_cmd(&self) -> &'static str {
-        match self.family {
-            OsFamily::Alpine if !self.has_gnu_coreutils => {
-                "cat /proc/uptime 2>/dev/null | awk '{d=int($1/86400); h=int($1%86400/3600); m=int($1%3600/60); if(d>0) printf \"up %d day(s), %d:%02d\", d, h, m; else printf \"up %d:%02d\", h, m}' || uptime | sed 's/.*up /up /' | sed 's/,.*//' "
-            }
-            OsFamily::MacOS => {
-                "uptime | sed 's/.*up /up /' | sed 's/,.*//' "
-            }
-            _ => {
-                // Try uptime -p first (procps), fall back to /proc/uptime parsing
-                "uptime -p 2>/dev/null || cat /proc/uptime 2>/dev/null | awk '{d=int($1/86400); h=int($1%86400/3600); m=int($1%3600/60); if(d>0) printf \"up %d day(s), %d:%02d\", d, h, m; else printf \"up %d:%02d\", h, m}' || uptime | sed 's/.*up /up /' | sed 's/,.*//' "
-            }
-        }
-    }
-
-    /// Load average command — works everywhere.
-    pub fn load_average_cmd(&self) -> &'static str {
-        "uptime | awk -F'load average:' '{print $2}' | xargs"
-    }
-
     /// Process list command.
     ///
     /// `ps aux --sort` is a GNU/procps extension.

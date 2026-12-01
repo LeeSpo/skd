@@ -42,8 +42,6 @@ export function SystemOverviewPanel({ connectionId, active = true }: MonitorPane
   const [stats, setStats] = useState<SystemStats>({
     cpu: 0,
     memory: 0,
-    diskUsage: 0,
-    uptime: '0:00:00',
   });
 
   useEffect(() => {
@@ -52,11 +50,8 @@ export function SystemOverviewPanel({ connectionId, active = true }: MonitorPane
     const fetchSystemStats = async (isCancelled: () => boolean = () => false): Promise<void> => {
       const result = await invoke<{
         cpu_percent: number;
-        memory: { total: number; used: number; free: number; available: number };
-        swap: { total: number; used: number; free: number; available: number };
-        disk: { total: string; used: string; available: string; use_percent: number };
-        uptime: string;
-        load_average?: string;
+        memory: { total: number; used: number };
+        swap: { total: number; used: number };
       }>('get_system_stats', { connectionId });
 
       if (isCancelled()) return;
@@ -76,8 +71,6 @@ export function SystemOverviewPanel({ connectionId, active = true }: MonitorPane
         swap: swapPercent,
         swapTotal: result.swap.total,
         swapUsed: result.swap.used,
-        diskUsage: result.disk.use_percent,
-        uptime: result.uptime,
       });
     };
 

@@ -6,8 +6,6 @@ export interface SystemStats {
   swap?: number;
   swapTotal?: number;
   swapUsed?: number;
-  diskUsage: number;
-  uptime: string;
 }
 
 export interface Process {

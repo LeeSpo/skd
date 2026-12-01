@@ -15,8 +15,6 @@ function mockStats(memory: { used: number; total: number }, swap = { used: 0, to
     cpu_percent: 12.4,
     memory,
     swap,
-    disk: { use_percent: 42 },
-    uptime: '3 days',
   });
 }
 
@@ -26,6 +24,7 @@ describe('SystemOverviewPanel', () => {
     render(<SystemOverviewPanel connectionId="server" />);
 
     expect(await screen.findByText('0 / 16 GB')).not.toBeNull();
+    expect(screen.getByRole('progressbar', { name: 'CPU' }).getAttribute('aria-valuenow')).toBe('12.4');
     expect(screen.getByRole('progressbar', { name: 'Memory' }).getAttribute('aria-valuenow')).toBe('0');
     expect(screen.queryByText('Swap')).toBeNull();
   });
