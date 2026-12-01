@@ -168,10 +168,6 @@ vi.mock('../components/terminal/terminal-search-bar', () => ({
   TerminalSearchBar: () => null,
 }));
 
-vi.mock('../lib/restoration-manager', () => ({
-  signalReady: vi.fn(),
-}));
-
 vi.mock('../lib/terminal-callbacks-context', () => ({
   useTerminalCallbacks: () => ({}),
 }));
@@ -268,6 +264,24 @@ describe('PtyTerminal activation', () => {
     cleanup();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it('reports a successful PTY start for the matching connection', async () => {
+    const onStatus = vi.fn();
+    renderTerminal(true, onStatus);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    const socket = mocks.webSockets[0];
+    const start = (connectionId: string) => {
+      act(() => socket.onmessage?.(new MessageEvent('message', {
+        data: JSON.stringify({ type: 'PtyStarted', connection_id: connectionId, generation: 1 }),
+      })));
+    };
+
+    start('different-connection');
+    expect(onStatus).not.toHaveBeenCalled();
+    start('connection-1');
+    start('connection-1');
+    expect(onStatus).toHaveBeenCalledExactlyOnceWith('connection-1', 'connected');
   });
 
   it('passes the folder path to StartPty without sending shell input', async () => {

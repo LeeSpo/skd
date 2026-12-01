@@ -23,7 +23,6 @@ import { bindTerminalSelectionMouseGuard, selectTerminalContent } from '@/lib/te
 import { bindTerminalIme, shouldIgnoreImeKeyDown } from '@/lib/terminal-ime';
 import { TerminalSearchBar } from './terminal/terminal-search-bar';
 import { toast } from 'sonner';
-import { signalReady } from '../lib/restoration-manager';
 import { useTerminalCallbacks } from '../lib/terminal-callbacks-context';
 import { useTerminalInput } from '../lib/terminal-input-context';
 import { useConnectionAttempts } from '../lib/connection-attempt-context';
@@ -711,7 +710,6 @@ export function PtyTerminal({
                   connectionStatusRef.current = 'connected';
                   onConnectionStatusChange?.(connectionId, 'connected');
                 }
-                signalReady(connectionId);
               }
               break;
             }

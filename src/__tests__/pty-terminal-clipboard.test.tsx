@@ -67,7 +67,6 @@ vi.mock('@/components/terminal/terminal-search-bar', () => ({
   TerminalSearchBar: () => null,
 }));
 
-vi.mock('@/lib/restoration-manager', () => ({ signalReady: vi.fn() }));
 vi.mock('@/lib/use-webview-file-drop', () => ({ useWebviewFileDrop: () => ({ isDragOver: false }) }));
 vi.mock('@/lib/terminal-callbacks-context', () => ({ useTerminalCallbacks: () => ({}) }));
 vi.mock('sonner', () => ({

@@ -1,7 +1,6 @@
 import React, { createContext, useContext, useReducer, useEffect, useRef, useMemo } from 'react';
 import type { TerminalGroupState, TerminalGroupAction, TerminalGroup, TerminalTab } from './terminal-group-types';
 import { terminalGroupReducer, createDefaultState } from './terminal-group-reducer';
-import { migrateFromLegacy, STORAGE_KEY } from './terminal-group-serializer';
 
 interface TerminalGroupContextType {
   state: TerminalGroupState;
@@ -24,8 +23,8 @@ interface TerminalGroupContextType {
 const TerminalGroupContext = createContext<TerminalGroupContextType | null>(null);
 
 function initializeState(): TerminalGroupState {
-  migrateFromLegacy();
-  localStorage.removeItem(STORAGE_KEY);
+  localStorage.removeItem('skd-active-connections');
+  localStorage.removeItem('skd-terminal-groups');
   return createDefaultState();
 }
 
