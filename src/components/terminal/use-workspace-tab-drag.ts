@@ -54,13 +54,14 @@ export function useWorkspaceTabDrag() {
     const segment = target.closest<HTMLElement>('[data-page-id]');
     const pageId = segment?.dataset.pageId;
     if (!pageId) return;
+    const page = state.pages.find((entry) => entry.id === pageId);
+    if (!page) return;
     cleanupRef.current?.();
 
     // Capture runs before the split labels stop bubbling, so either pane can
     // reorder its whole page while still focusing normally on a plain click.
-    const page = state.pages?.find((entry) => entry.id === pageId);
-    const sessions = visiblePaneSessions({ groups: state.groups, gridLayout: page?.gridLayout ?? state.gridLayout });
-    const groupId = target.closest<HTMLElement>('[data-split-pane]')?.dataset.splitPane ?? page?.activeGroupId ?? state.activeGroupId;
+    const sessions = visiblePaneSessions({ groups: state.groups, gridLayout: page.gridLayout });
+    const groupId = target.closest<HTMLElement>('[data-split-pane]')?.dataset.splitPane ?? page.activeGroupId;
     const session = sessions.find((entry) => entry.groupId === groupId) ?? sessions[0];
     const pointerId = event.pointerId;
     const startX = event.clientX;

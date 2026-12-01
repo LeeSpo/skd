@@ -14,10 +14,10 @@ function leafIds(node: GridNode): string[] {
 
 /** Active session of every pane, left to right, including panes stacked vertically. */
 export function visiblePaneSessions(
-  state: Pick<TerminalGroupState, 'groups' | 'gridLayout'>,
+  { groups, gridLayout }: { groups: TerminalGroupState['groups']; gridLayout: GridNode },
 ): PaneSession[] {
-  return leafIds(state.gridLayout).flatMap((groupId) => {
-    const group = state.groups[groupId];
+  return leafIds(gridLayout).flatMap((groupId) => {
+    const group = groups[groupId];
     if (!group?.activeTabId) return [];
     const tab = group.tabs.find((item) => item.id === group.activeTabId);
     if (!tab) return [];

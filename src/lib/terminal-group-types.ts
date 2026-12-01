@@ -40,15 +40,13 @@ export interface TerminalGroup {
 export interface WorkspacePage {
   id: string;
   gridLayout: GridNode;
+  /** The focused pane belongs to this page's grid. */
   activeGroupId: string;
 }
 
 /** 完整布局状态 */
 export interface TerminalGroupState {
   groups: Record<string, TerminalGroup>;
-  /** Live grid of the active page. Mirrored onto `pages` after every edit. */
-  activeGroupId: string;
-  gridLayout: GridNode;
   nextGroupId: number;
   tabToGroupMap: Record<string, string>;
   pages: WorkspacePage[];

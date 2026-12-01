@@ -1,10 +1,11 @@
 import React, { createContext, useContext, useReducer, useEffect, useRef, useMemo } from 'react';
-import type { TerminalGroupState, TerminalGroupAction, TerminalGroup, TerminalTab } from './terminal-group-types';
-import { terminalGroupReducer, createDefaultState } from './terminal-group-reducer';
+import type { TerminalGroupState, TerminalGroupAction, TerminalGroup, TerminalTab, WorkspacePage } from './terminal-group-types';
+import { terminalGroupReducer, createDefaultState, getActivePage } from './terminal-group-reducer';
 
 interface TerminalGroupContextType {
   state: TerminalGroupState;
   dispatch: React.Dispatch<TerminalGroupAction>;
+  activePage: WorkspacePage;
   /** 当前活动组 */
   activeGroup: TerminalGroup | null;
   /** 当前活动标签页 */
@@ -50,7 +51,8 @@ export function TerminalGroupProvider({ children }: { children: React.ReactNode 
   }, [state.groups]);
 
   const contextValue = useMemo(() => {
-    const activeGroup = state.groups[state.activeGroupId] ?? null;
+    const activePage = getActivePage(state);
+    const activeGroup = state.groups[activePage.activeGroupId] ?? null;
     const activeTab = activeGroup?.tabs.find((t) => t.id === activeGroup.activeTabId) ?? null;
     const activeConnection = activeTab
       ? {
@@ -63,7 +65,7 @@ export function TerminalGroupProvider({ children }: { children: React.ReactNode 
         }
       : null;
 
-    return { state, dispatch, activeGroup, activeTab, activeConnection };
+    return { state, dispatch, activePage, activeGroup, activeTab, activeConnection };
   }, [state]);
 
   return (

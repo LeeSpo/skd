@@ -3,7 +3,8 @@ import { cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TerminalGroupView } from '@/components/terminal/terminal-group-view';
 import { TitlebarSlotProvider, useTitlebarSlotSetter } from '@/lib/titlebar-slot-context';
-import type { TerminalGroupState, TerminalTab } from '@/lib/terminal-group-types';
+import { getActivePage, terminalGroupReducer } from '@/lib/terminal-group-reducer';
+import type { GridNode, TerminalGroupState, TerminalTab } from '@/lib/terminal-group-types';
 
 vi.mock('@/components/pty-terminal', () => ({
   PtyTerminal: ({ connectionId }: { connectionId: string }) => <div data-mock-pty={connectionId} />,
@@ -23,9 +24,16 @@ const tab = (id: string): TerminalTab => ({
   reconnectCount: 0,
 });
 
+const splitGrid: GridNode = {
+  type: 'branch',
+  direction: 'horizontal',
+  children: [{ type: 'leaf', groupId: 'g1' }, { type: 'leaf', groupId: 'g2' }],
+  sizes: [50, 50],
+};
+
 let mockState: TerminalGroupState;
 vi.mock('@/lib/terminal-group-context', () => ({
-  useTerminalGroups: () => ({ state: mockState, dispatch: vi.fn() }),
+  useTerminalGroups: () => ({ state: mockState, activePage: getActivePage(mockState), dispatch: vi.fn() }),
 }));
 
 function Harness() {
@@ -61,8 +69,9 @@ describe('titlebar tab portal', () => {
   it('keeps the active group in the titlebar when split, without a pane row or remount', async () => {
     mockState = {
       groups: { g1: { id: 'g1', tabs: [tab('a')], activeTabId: 'a' } },
-      activeGroupId: 'g1',
-      gridLayout: { type: 'leaf', groupId: 'g1' },
+      pages: [{ id: '1', gridLayout: { type: 'leaf', groupId: 'g1' }, activeGroupId: 'g1' }],
+      activePageId: '1',
+      nextPageId: 2,
       nextGroupId: 2,
       tabToGroupMap: { a: 'g1' },
     };
@@ -87,12 +96,8 @@ describe('titlebar tab portal', () => {
         g1: { id: 'g1', tabs: [tab('a')], activeTabId: 'a' },
         g2: { id: 'g2', tabs: [tab('b')], activeTabId: 'b' },
       },
-      gridLayout: {
-        type: 'branch',
-        direction: 'horizontal',
-        children: [{ type: 'leaf', groupId: 'g1' }, { type: 'leaf', groupId: 'g2' }],
-        sizes: [50, 50],
-      },
+      pages: [{ id: '1', gridLayout: splitGrid, activeGroupId: 'g1' }],
+      nextGroupId: 3,
       tabToGroupMap: { a: 'g1', b: 'g2' },
     };
     rerender(
@@ -115,8 +120,9 @@ describe('titlebar tab portal', () => {
         g1: { id: 'g1', tabs: [tab('a')], activeTabId: 'a' },
         g2: { id: 'g2', tabs: [tab('b')], activeTabId: 'b' },
       },
-      activeGroupId: 'g2',
-      gridLayout: { type: 'branch', direction: 'horizontal', children: [{ type: 'leaf', groupId: 'g1' }, { type: 'leaf', groupId: 'g2' }], sizes: [50, 50] },
+      pages: [{ id: '1', gridLayout: splitGrid, activeGroupId: 'g2' }],
+      activePageId: '1',
+      nextPageId: 2,
       nextGroupId: 3,
       tabToGroupMap: { a: 'g1', b: 'g2' },
     };
@@ -138,7 +144,7 @@ describe('titlebar tab portal', () => {
       expect(host.hasAttribute('hidden')).toBe(true);
     }
 
-    mockState = { ...mockState, activeGroupId: 'g1' };
+    mockState = terminalGroupReducer(mockState, { type: 'ACTIVATE_GROUP', groupId: 'g1' });
     rerender(
       <TitlebarSlotProvider>
         <SplitHarness />
@@ -156,13 +162,9 @@ describe('titlebar tab portal', () => {
         g1: { id: 'g1', tabs: [tab('a')], activeTabId: 'a' },
         g2: { id: 'g2', tabs: [], activeTabId: null },
       },
-      activeGroupId: 'g2',
-      gridLayout: {
-        type: 'branch',
-        direction: 'horizontal',
-        children: [{ type: 'leaf', groupId: 'g1' }, { type: 'leaf', groupId: 'g2' }],
-        sizes: [50, 50],
-      },
+      pages: [{ id: '1', gridLayout: splitGrid, activeGroupId: 'g2' }],
+      activePageId: '1',
+      nextPageId: 2,
       nextGroupId: 3,
       tabToGroupMap: { a: 'g1' },
     };
@@ -184,20 +186,12 @@ describe('titlebar tab portal', () => {
     const local = tab('local');
     local.name = 'Local';
     local.protocol = 'Local';
-    const splitGrid: TerminalGroupState['gridLayout'] = {
-      type: 'branch',
-      direction: 'horizontal',
-      children: [{ type: 'leaf', groupId: 'g1' }, { type: 'leaf', groupId: 'g2' }],
-      sizes: [50, 50],
-    };
     mockState = {
       groups: {
         g1: { id: 'g1', tabs: [tab('a')], activeTabId: 'a' },
         g2: { id: 'g2', tabs: [tab('b')], activeTabId: 'b' },
         g3: { id: 'g3', tabs: [local], activeTabId: 'local' },
       },
-      activeGroupId: 'g1',
-      gridLayout: splitGrid,
       nextGroupId: 4,
       tabToGroupMap: { a: 'g1', b: 'g2', local: 'g3' },
       pages: [

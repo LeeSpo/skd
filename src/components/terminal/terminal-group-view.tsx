@@ -154,7 +154,7 @@ export function TerminalTabSurface({ tab, isActive, themeKey }: TerminalTabSurfa
 }
 
 export function TerminalGroupView({ groupId, renderTabContents = true }: TerminalGroupViewProps) {
-  const { state, dispatch } = useTerminalGroups();
+  const { state, dispatch, activePage } = useTerminalGroups();
   const {
     onDuplicateTab,
     onNewTab,
@@ -164,7 +164,7 @@ export function TerminalGroupView({ groupId, renderTabContents = true }: Termina
     onOpenSettings,
   } = useTerminalCallbacks();
   const group = state.groups[groupId];
-  const isActive = state.activeGroupId === groupId;
+  const isActive = activePage.activeGroupId === groupId;
   const themeKey = useTerminalThemeKey();
   const contentRef = useRef<HTMLDivElement>(null);
   const titlebarSlot = useTitlebarSlot();

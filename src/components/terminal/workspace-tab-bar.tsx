@@ -13,7 +13,6 @@ import {
   X,
 } from 'lucide-react';
 import type { SplitDirection, TerminalTab, WorkspacePage } from '../../lib/terminal-group-types';
-import { livePages } from '../../lib/terminal-group-reducer';
 import { visiblePaneSessions, type PaneSession } from '../../lib/visible-pane-sessions';
 import { getTabDisplayName } from '../../lib/terminal-group-utils';
 import { tabTooltip } from '../../lib/session-chrome';
@@ -50,20 +49,16 @@ function tabIcon(tab: TerminalTab) {
  * pane into that one capsule. Selecting another page restores that page's grid.
  */
 export function WorkspaceTabBar() {
-  const { state, dispatch } = useTerminalGroups();
+  const { state, dispatch, activePage } = useTerminalGroups();
   const { onDuplicateTab, onNewTab, onNewLocalTab, onOpenSavedConnection, onReconnectTab, onRequestCloseTabs } = useTerminalCallbacks();
-  const pages = livePages(state);
+  const { pages, activePageId } = state;
   const { tabBarRef, insertionLeft, onPointerDownCapture, onClickCapture } = useWorkspaceTabDrag();
-  const activePageId = state.activePageId && pages.some((page) => page.id === state.activePageId)
-    ? state.activePageId
-    : pages[0]?.id;
 
   const activatePage = (pageId: string) => {
     if (pageId !== activePageId) dispatch({ type: 'ACTIVATE_PAGE', pageId });
   };
 
-  const focusPane = (pageId: string, groupId: string) => {
-    if (pageId !== activePageId) dispatch({ type: 'ACTIVATE_PAGE', pageId });
+  const focusPane = (groupId: string) => {
     dispatch({ type: 'ACTIVATE_GROUP', groupId });
   };
 
@@ -92,7 +87,7 @@ export function WorkspaceTabBar() {
             active={page.id === activePageId}
             sessions={visiblePaneSessions({ groups: state.groups, gridLayout: page.gridLayout })}
             onActivate={() => activatePage(page.id)}
-            onFocusGroup={(groupId) => focusPane(page.id, groupId)}
+            onFocusGroup={focusPane}
             onClose={closeTab}
             onDuplicateTab={onDuplicateTab}
             onReconnect={onReconnectTab}
@@ -113,7 +108,7 @@ export function WorkspaceTabBar() {
       </div>
       <div data-tauri-drag-region="false" className="shrink-0">
         <NewTabMenu
-          groupId={state.activeGroupId}
+          groupId={activePage.activeGroupId}
           triggerClassName="rounded-[var(--radius-control)]"
           onOpenSavedConnection={onOpenSavedConnection}
           onNewConnection={onNewTab}

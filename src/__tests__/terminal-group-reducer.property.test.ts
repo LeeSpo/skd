@@ -7,7 +7,7 @@ import type {
   TerminalGroupState,
   TerminalTab,
 } from '../lib/terminal-group-types';
-import { terminalGroupReducer, createDefaultState } from '../lib/terminal-group-reducer';
+import { terminalGroupReducer, createDefaultState, getActivePage } from '../lib/terminal-group-reducer';
 
 // ── Arbitraries ──
 
@@ -67,10 +67,14 @@ const arbitraryTerminalGroupState: fc.Arbitrary<TerminalGroupState> = fc
     const gridLayout = buildGridTree(groupIds);
     return {
       groups,
-      activeGroupId: groupIds[0],
-      gridLayout,
+      pages: [{ id: '1', gridLayout, activeGroupId: groupIds[0] }],
+      activePageId: '1',
+      nextPageId: 2,
       nextGroupId: count + 1,
-    } as TerminalGroupState;
+      tabToGroupMap: Object.fromEntries(Object.values(groups).flatMap((group) =>
+        group.tabs.map((tab) => [tab.id, group.id]),
+      )),
+    };
   });
 
 /** Build a balanced grid tree from a list of group IDs */
@@ -97,21 +101,15 @@ function collectLeafIds(node: GridNode): string[] {
 }
 
 function checkGridTreeInvariants(state: TerminalGroupState): void {
-  const leafIds = collectLeafIds(state.gridLayout);
-  const groupIds = Object.keys(state.groups);
-
-  // (1) every leaf groupId exists in groups
-  for (const lid of leafIds) {
-    expect(groupIds).toContain(lid);
-  }
-  // (2) every group has exactly one leaf
-  for (const gid of groupIds) {
-    expect(leafIds.filter((l) => l === gid)).toHaveLength(1);
-  }
-  // (3) branch nodes have ≥2 children
-  checkBranchMinChildren(state.gridLayout);
-  // (4) sizes length equals children length
-  checkSizesLength(state.gridLayout);
+  expect(state.pages.map((page) => page.id)).toContain(state.activePageId);
+  const leafIds = state.pages.flatMap((page) => {
+    const groups = collectLeafIds(page.gridLayout);
+    expect(groups).toContain(page.activeGroupId);
+    checkBranchMinChildren(page.gridLayout);
+    checkSizesLength(page.gridLayout);
+    return groups;
+  });
+  expect(leafIds.sort()).toEqual(Object.keys(state.groups).sort());
 }
 
 function checkBranchMinChildren(node: GridNode): void {
@@ -230,10 +228,10 @@ describe('terminal-group-reducer property tests', () => {
               type: 'ACTIVATE_GROUP',
               groupId: gid,
             });
-            expect(after.activeGroupId).toBe(gid);
+            expect(getActivePage(after).activeGroupId).toBe(gid);
             // Other data unchanged
             expect(after.groups).toEqual(state.groups);
-            expect(after.gridLayout).toEqual(state.gridLayout);
+            expect(getActivePage(after).gridLayout).toEqual(getActivePage(state).gridLayout);
           }
         },
       ),
@@ -476,9 +474,17 @@ describe('terminal-group-reducer property tests', () => {
       fc.property(
         arbitraryTerminalGroupState,
         arbitrarySplitDirection,
-        (state, direction) => {
+        arbitraryTerminalTab,
+        (state, direction, newTab) => {
           // Verify initial state invariants
           checkGridTreeInvariants(state);
+
+          const nextPage = terminalGroupReducer(state, {
+            type: 'ADD_TAB', groupId: getActivePage(state).activeGroupId, tab: newTab,
+          });
+          checkGridTreeInvariants(nextPage);
+          const reopened = terminalGroupReducer(nextPage, { type: 'ACTIVATE_PAGE', pageId: state.activePageId });
+          checkGridTreeInvariants(reopened);
 
           // After SPLIT_GROUP
           const groupIds = Object.keys(state.groups);

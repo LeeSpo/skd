@@ -30,7 +30,6 @@ vi.mock('../lib/terminal-group-context', async (importOriginal) => {
       activeTab: mocks.activeTab,
       activeGroup: null,
       activeConnection: null,
-      state: { groups: {}, activeGroupId: '1', gridLayout: { type: 'leaf', groupId: '1' } },
       dispatch: vi.fn(),
     }),
   };

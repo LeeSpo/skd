@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   terminalGroupReducer,
   createDefaultState,
+  getActivePage,
   findLeafPath,
   insertSplit,
   removeLeaf,
@@ -44,8 +45,6 @@ function stateWithTabs(groupId: string, tabs: TerminalTab[], activeTabId?: strin
         activeTabId: activeTabId ?? tabs[0]?.id ?? null,
       },
     },
-    activeGroupId: groupId,
-    gridLayout,
     nextGroupId: 2,
     tabToGroupMap,
     pages: [{ id: '1', gridLayout, activeGroupId: groupId }],
@@ -185,8 +184,8 @@ describe('createDefaultState', () => {
     const state = createDefaultState();
     expect(Object.keys(state.groups)).toHaveLength(1);
     expect(state.groups['1'].tabs).toHaveLength(0);
-    expect(state.gridLayout).toEqual({ type: 'leaf', groupId: '1' });
-    expect(state.activeGroupId).toBe('1');
+    expect(getActivePage(state).gridLayout).toEqual({ type: 'leaf', groupId: '1' });
+    expect(getActivePage(state).activeGroupId).toBe('1');
   });
 });
 
@@ -202,8 +201,8 @@ describe('SPLIT_GROUP', () => {
     });
     expect(Object.keys(next.groups)).toHaveLength(2);
     expect(next.groups['2']).toBeDefined();
-    expect(next.activeGroupId).toBe('2');
-    expect(next.gridLayout.type).toBe('branch');
+    expect(getActivePage(next).activeGroupId).toBe('2');
+    expect(getActivePage(next).gridLayout.type).toBe('branch');
   });
 
   it('ignores split on non-existent group', () => {
@@ -272,12 +271,12 @@ describe('ADD_TAB', () => {
     const splitPageId = state.activePageId;
     state = terminalGroupReducer(state, {
       type: 'ADD_TAB',
-      groupId: state.activeGroupId,
+      groupId: getActivePage(state).activeGroupId,
       tab: makeTab('peer'),
     });
     expect(state.pages).toHaveLength(1);
     expect(state.activePageId).toBe(splitPageId);
-    expect(state.gridLayout.type).toBe('branch');
+    expect(getActivePage(state).gridLayout.type).toBe('branch');
     expect(state.groups['2'].tabs.map((tab) => tab.id)).toEqual(['peer']);
   });
 
@@ -290,31 +289,31 @@ describe('ADD_TAB', () => {
     state = terminalGroupReducer(state, { type: 'SPLIT_GROUP', groupId: '1', direction: 'right' });
     state = terminalGroupReducer(state, {
       type: 'ADD_TAB',
-      groupId: state.activeGroupId,
+      groupId: getActivePage(state).activeGroupId,
       tab: makeTab('peer'),
     });
     const splitPageId = state.activePageId;
-    const splitGrid = state.gridLayout;
+    const splitGrid = getActivePage(state).gridLayout;
     state = terminalGroupReducer(state, {
       type: 'ADD_TAB',
-      groupId: state.activeGroupId,
+      groupId: getActivePage(state).activeGroupId,
       tab: makeTab('local'),
     });
 
     expect(state.pages).toHaveLength(2);
     expect(state.activePageId).not.toBe(splitPageId);
-    expect(state.gridLayout).toEqual({ type: 'leaf', groupId: state.activeGroupId });
-    expect(state.groups[state.activeGroupId].tabs.map((tab) => tab.id)).toEqual(['local']);
+    expect(getActivePage(state).gridLayout).toEqual({ type: 'leaf', groupId: getActivePage(state).activeGroupId });
+    expect(state.groups[getActivePage(state).activeGroupId].tabs.map((tab) => tab.id)).toEqual(['local']);
     const splitPage = state.pages.find((page) => page.id === splitPageId);
     expect(splitPage?.gridLayout).toEqual(splitGrid);
 
     const onSplit = terminalGroupReducer(state, { type: 'ACTIVATE_PAGE', pageId: splitPageId });
-    expect(onSplit.gridLayout).toEqual(splitGrid);
-    expect(collectLeafIds(onSplit.gridLayout)).toEqual(['1', '2']);
+    expect(getActivePage(onSplit).gridLayout).toEqual(splitGrid);
+    expect(collectLeafIds(getActivePage(onSplit).gridLayout)).toEqual(['1', '2']);
 
     const onLocal = terminalGroupReducer(onSplit, { type: 'ACTIVATE_PAGE', pageId: state.activePageId });
-    expect(onLocal.gridLayout.type).toBe('leaf');
-    expect(collectLeafIds(onLocal.gridLayout)).toEqual([state.activeGroupId]);
+    expect(getActivePage(onLocal).gridLayout.type).toBe('leaf');
+    expect(collectLeafIds(getActivePage(onLocal).gridLayout)).toEqual([getActivePage(state).activeGroupId]);
   });
 
   it('does not change another page when the current page is split', () => {
@@ -329,15 +328,15 @@ describe('ADD_TAB', () => {
       tab: makeTab('local'),
     });
     const localPageId = state.activePageId;
-    const localGrid = state.gridLayout;
+    const localGrid = getActivePage(state).gridLayout;
     const firstPageId = state.pages.find((page) => page.id !== localPageId)?.id;
     expect(firstPageId).toBeTruthy();
     state = terminalGroupReducer(state, { type: 'ACTIVATE_PAGE', pageId: firstPageId! });
-    state = terminalGroupReducer(state, { type: 'SPLIT_GROUP', groupId: state.activeGroupId, direction: 'right' });
+    state = terminalGroupReducer(state, { type: 'SPLIT_GROUP', groupId: getActivePage(state).activeGroupId, direction: 'right' });
 
     const localPage = state.pages.find((page) => page.id === localPageId);
     expect(localPage?.gridLayout).toEqual(localGrid);
-    expect(state.gridLayout.type).toBe('branch');
+    expect(getActivePage(state).gridLayout.type).toBe('branch');
     expect(state.activePageId).toBe(firstPageId);
   });
 });
@@ -348,7 +347,7 @@ describe('REORDER_PAGE', () => {
   function threePages() {
     let state = createDefaultState();
     for (const id of ['a', 'b', 'c']) {
-      state = terminalGroupReducer(state, { type: 'ADD_TAB', groupId: state.activeGroupId, tab: makeTab(id) });
+      state = terminalGroupReducer(state, { type: 'ADD_TAB', groupId: getActivePage(state).activeGroupId, tab: makeTab(id) });
     }
     return state;
   }
@@ -364,8 +363,8 @@ describe('REORDER_PAGE', () => {
     expect(next.pages.map((page) => page.id)).toEqual(expected);
     expect(state.pages.map((page) => page.id)).toEqual(['1', '2', '3']);
     expect(next.activePageId).toBe(state.activePageId);
-    expect(next.activeGroupId).toBe(state.activeGroupId);
-    expect(next.gridLayout).toBe(state.gridLayout);
+    expect(getActivePage(next).activeGroupId).toBe(getActivePage(state).activeGroupId);
+    expect(getActivePage(next).gridLayout).toBe(getActivePage(state).gridLayout);
     expect(next.groups).toBe(state.groups);
     expect(next.tabToGroupMap).toBe(state.tabToGroupMap);
     expect(next.nextPageId).toBe(state.nextPageId);
@@ -399,26 +398,16 @@ describe('REORDER_PAGE', () => {
     expect(next.pages.map((page) => page.id)).toEqual(['3', '1', '2']);
     expect(next.pages[0]).toBe(splitPage);
     expect(next.activePageId).toBe(state.activePageId);
-    expect(next.activeGroupId).toBe(state.activeGroupId);
-    expect(next.gridLayout).toBe(state.gridLayout);
+    expect(getActivePage(next).activeGroupId).toBe(getActivePage(state).activeGroupId);
+    expect(getActivePage(next).gridLayout).toBe(getActivePage(state).gridLayout);
     expect(next.groups).toBe(state.groups);
     expect(next.tabToGroupMap).toBe(state.tabToGroupMap);
 
     const restored = terminalGroupReducer(next, { type: 'ACTIVATE_PAGE', pageId: '3' });
-    expect(restored.gridLayout).toBe(splitPage.gridLayout);
-    expect(restored.activeGroupId).toBe(splitPage.activeGroupId);
-    expect(collectLeafIds(restored.gridLayout)).toEqual(['3', '4', '5']);
+    expect(getActivePage(restored).gridLayout).toBe(splitPage.gridLayout);
+    expect(getActivePage(restored).activeGroupId).toBe(splitPage.activeGroupId);
+    expect(collectLeafIds(getActivePage(restored).gridLayout)).toEqual(['3', '4', '5']);
     expect(Object.values(restored.groups).flatMap((group) => group.tabs)).toEqual(Object.values(state.groups).flatMap((group) => group.tabs));
-  });
-
-  it('remembers the live split layout if the saved active page is stale', () => {
-    const state = threePages();
-    const gridLayout = insertSplit(state.gridLayout, '3', '4', 'right');
-    const next = terminalGroupReducer({ ...state, gridLayout }, {
-      type: 'REORDER_PAGE', pageId: '3', targetPageId: '1', placement: 'before',
-    });
-    expect(next.gridLayout).toBe(gridLayout);
-    expect(next.pages[0].gridLayout).toBe(gridLayout);
   });
 });
 
@@ -444,12 +433,12 @@ describe('REMOVE_TAB', () => {
       tab: makeTab('host'),
     });
     state = terminalGroupReducer(state, { type: 'ADD_TAB', groupId: '1', tab: makeTab('local') });
-    const localGroupId = state.activeGroupId;
+    const localGroupId = getActivePage(state).activeGroupId;
     const hostPageId = state.pages.find((page) => page.id !== state.activePageId)!.id;
     state = terminalGroupReducer(state, { type: 'REMOVE_TAB', groupId: localGroupId, tabId: 'local' });
     expect(state.pages.map((page) => page.id)).toEqual([hostPageId]);
     expect(state.activePageId).toBe(hostPageId);
-    expect(state.gridLayout).toEqual({ type: 'leaf', groupId: '1' });
+    expect(getActivePage(state).gridLayout).toEqual({ type: 'leaf', groupId: '1' });
     expect(state.groups[localGroupId]).toBeUndefined();
   });
 
@@ -462,13 +451,30 @@ describe('REMOVE_TAB', () => {
     state = terminalGroupReducer(state, { type: 'SPLIT_GROUP', groupId: '1', direction: 'right' });
     state = terminalGroupReducer(state, {
       type: 'ADD_TAB',
-      groupId: state.activeGroupId,
+      groupId: getActivePage(state).activeGroupId,
       tab: makeTab('peer'),
     });
     state = terminalGroupReducer(state, { type: 'REMOVE_TAB', groupId: '2', tabId: 'peer' });
     expect(state.pages).toHaveLength(1);
-    expect(state.gridLayout).toEqual({ type: 'leaf', groupId: '1' });
+    expect(getActivePage(state).gridLayout).toEqual({ type: 'leaf', groupId: '1' });
     expect(state.groups['1'].tabs.map((tab) => tab.id)).toEqual(['host']);
+  });
+
+  it('updates focus within a background split without changing the active page', () => {
+    let state = terminalGroupReducer(createDefaultState(), { type: 'ADD_TAB', groupId: '1', tab: makeTab('host') });
+    state = terminalGroupReducer(state, { type: 'SPLIT_GROUP', groupId: '1', direction: 'right', newTab: makeTab('peer') });
+    const splitPageId = state.activePageId;
+    state = terminalGroupReducer(state, { type: 'ADD_TAB', groupId: '2', tab: makeTab('other') });
+    const activePage = getActivePage(state);
+
+    const next = terminalGroupReducer(state, { type: 'REMOVE_TAB', groupId: '2', tabId: 'peer' });
+    expect(getActivePage(next)).toBe(activePage);
+    const reopened = terminalGroupReducer(next, { type: 'ACTIVATE_PAGE', pageId: splitPageId });
+    expect(getActivePage(reopened)).toEqual({
+      id: splitPageId,
+      gridLayout: { type: 'leaf', groupId: '1' },
+      activeGroupId: '1',
+    });
   });
 
   it('auto-removes empty non-last group', () => {
@@ -500,7 +506,21 @@ describe('ACTIVATE_GROUP', () => {
     let state = createDefaultState();
     state = terminalGroupReducer(state, { type: 'SPLIT_GROUP', groupId: '1', direction: 'right' });
     const next = terminalGroupReducer(state, { type: 'ACTIVATE_GROUP', groupId: '1' });
-    expect(next.activeGroupId).toBe('1');
+    expect(getActivePage(next).activeGroupId).toBe('1');
+  });
+
+  it('switches to the pane’s page and remembers its focus across page switches', () => {
+    let state = terminalGroupReducer(createDefaultState(), { type: 'ADD_TAB', groupId: '1', tab: makeTab('host') });
+    state = terminalGroupReducer(state, { type: 'SPLIT_GROUP', groupId: '1', direction: 'right', newTab: makeTab('peer') });
+    const splitPageId = state.activePageId;
+    state = terminalGroupReducer(state, { type: 'ADD_TAB', groupId: '2', tab: makeTab('other') });
+    const otherPageId = state.activePageId;
+
+    const focused = terminalGroupReducer(state, { type: 'ACTIVATE_GROUP', groupId: '1' });
+    expect(getActivePage(focused)).toMatchObject({ id: splitPageId, activeGroupId: '1' });
+    const switched = terminalGroupReducer(focused, { type: 'ACTIVATE_PAGE', pageId: otherPageId });
+    const returned = terminalGroupReducer(switched, { type: 'ACTIVATE_PAGE', pageId: splitPageId });
+    expect(getActivePage(returned)).toBe(getActivePage(focused));
   });
 });
 
@@ -515,15 +535,10 @@ describe('MOVE_TAB', () => {
         ...state.groups,
         '2': { id: '2', tabs: [makeTab('t3')], activeTabId: 't3' },
       },
-      gridLayout: {
-        type: 'branch',
-        direction: 'horizontal',
-        children: [
-          { type: 'leaf', groupId: '1' },
-          { type: 'leaf', groupId: '2' },
-        ],
-        sizes: [50, 50],
-      },
+      pages: [{
+        ...getActivePage(state),
+        gridLayout: insertSplit(getActivePage(state).gridLayout, '1', '2', 'right'),
+      }],
       nextGroupId: 3,
     };
     const next = terminalGroupReducer(state, {
@@ -546,15 +561,10 @@ describe('MOVE_TAB', () => {
         ...state.groups,
         '2': { id: '2', tabs: [makeTab('t2')], activeTabId: 't2' },
       },
-      gridLayout: {
-        type: 'branch',
-        direction: 'horizontal',
-        children: [
-          { type: 'leaf', groupId: '1' },
-          { type: 'leaf', groupId: '2' },
-        ],
-        sizes: [50, 50],
-      },
+      pages: [{
+        ...getActivePage(state),
+        gridLayout: insertSplit(getActivePage(state).gridLayout, '1', '2', 'right'),
+      }],
       nextGroupId: 3,
     };
     const next = terminalGroupReducer(state, {
@@ -628,7 +638,7 @@ describe('MOVE_TAB_TO_NEW_GROUP', () => {
     expect(Object.keys(next.groups)).toHaveLength(2);
     expect(next.groups['2'].tabs.map((t) => t.id)).toEqual(['a']);
     expect(next.groups['1'].tabs.map((t) => t.id)).toEqual(['b']);
-    expect(next.activeGroupId).toBe('2');
+    expect(getActivePage(next).activeGroupId).toBe('2');
   });
 
   it.each(['left', 'right', 'up', 'down'] as const)('keeps the source pane when splitting its only tab %s', (direction) => {
@@ -643,13 +653,13 @@ describe('MOVE_TAB_TO_NEW_GROUP', () => {
     expect(next.groups['1'].tabs).toEqual([]);
     expect(next.groups['1'].activeTabId).toBeNull();
     expect(next.groups['2'].tabs).toEqual(state.groups['1'].tabs);
-    expect(collectLeafIds(next.gridLayout).sort()).toEqual(['1', '2']);
+    expect(collectLeafIds(getActivePage(next).gridLayout).sort()).toEqual(['1', '2']);
     expect(next.tabToGroupMap.a).toBe('2');
 
     const focused = terminalGroupReducer(next, { type: 'ACTIVATE_GROUP', groupId: '1' });
     const filled = terminalGroupReducer(focused, { type: 'ADD_TAB', groupId: '1', tab: makeTab('b') });
     expect(filled.pages).toHaveLength(1);
-    expect(collectLeafIds(filled.gridLayout).sort()).toEqual(['1', '2']);
+    expect(collectLeafIds(getActivePage(filled).gridLayout).sort()).toEqual(['1', '2']);
     expect(filled.groups['1'].activeTabId).toBe('b');
   });
 
@@ -687,16 +697,16 @@ describe('MOVE_TAB_TO_NEW_GROUP', () => {
     expect(next.groups['1'].tabs.map((t) => t.id)).toEqual(['b']);
     expect(next.groups['2'].tabs.map((t) => t.id)).toEqual(['c']);
     // New group holds the moved tab
-    const newGroupId = next.activeGroupId;
+    const newGroupId = getActivePage(next).activeGroupId;
     expect(next.groups[newGroupId].tabs.map((t) => t.id)).toEqual(['a']);
     expect(next.tabToGroupMap['a']).toBe(newGroupId);
 
     // Split was anchored at group 2: new leaf should be a sibling of group 2
-    expect(findLeafPath(next.gridLayout, '2')).not.toBeNull();
-    expect(findLeafPath(next.gridLayout, newGroupId)).not.toBeNull();
+    expect(findLeafPath(getActivePage(next).gridLayout, '2')).not.toBeNull();
+    expect(findLeafPath(getActivePage(next).gridLayout, newGroupId)).not.toBeNull();
     // Group 2 and new group share a common parent path prefix
-    const path2 = findLeafPath(next.gridLayout, '2')!;
-    const pathNew = findLeafPath(next.gridLayout, newGroupId)!;
+    const path2 = findLeafPath(getActivePage(next).gridLayout, '2')!;
+    const pathNew = findLeafPath(getActivePage(next).gridLayout, newGroupId)!;
     expect(path2.slice(0, -1)).toEqual(pathNew.slice(0, -1));
     expect(pathNew[pathNew.length - 1]).toBeGreaterThan(path2[path2.length - 1] ?? -1);
   });
@@ -749,9 +759,7 @@ describe('UPDATE_GRID_SIZES', () => {
       path: [],
       sizes: [30, 70],
     });
-    if (next.gridLayout.type === 'branch') {
-      expect(next.gridLayout.sizes).toEqual([30, 70]);
-    }
+    expect(getActivePage(next).gridLayout).toMatchObject({ type: 'branch', sizes: [30, 70] });
   });
 });
 
@@ -774,9 +782,7 @@ describe('RESTORE_LAYOUT', () => {
     const state = createDefaultState();
     const custom: TerminalGroupState = {
       ...state,
-      activeGroupId: '99',
       groups: { '99': { id: '99', tabs: [], activeTabId: null } },
-      gridLayout: { type: 'leaf', groupId: '99' },
       pages: [{ id: '1', gridLayout: { type: 'leaf', groupId: '99' }, activeGroupId: '99' }],
       activePageId: '1',
       nextPageId: 2,

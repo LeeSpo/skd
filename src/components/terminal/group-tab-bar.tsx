@@ -127,7 +127,8 @@ export function GroupTabBar({
   onReconnect,
 }: GroupTabBarProps) {
   const { t } = useTranslation();
-  const { state, dispatch } = useTerminalGroups();
+  const { dispatch, activePage } = useTerminalGroups();
+  const { activeGroupId } = activePage;
   const activeDrag = useActiveDrag();
   const [dropIndex, setDropIndex] = useState<number | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -379,12 +380,12 @@ export function GroupTabBar({
 
   const handleTabSelect = useCallback(
     (tabId: string) => {
-      if (state.activeGroupId !== groupId) {
+      if (activeGroupId !== groupId) {
         dispatch({ type: 'ACTIVATE_GROUP', groupId });
       }
       dispatch({ type: 'ACTIVATE_TAB', groupId, tabId });
     },
-    [dispatch, groupId, state.activeGroupId],
+    [dispatch, groupId, activeGroupId],
   );
 
   const handleMoveToNewGroup = useCallback(

@@ -11,12 +11,10 @@ const { dispatch, close, groupFocus } = vi.hoisted(() => ({
 vi.mock('@/lib/terminal-group-context', () => ({
   useTerminalGroups: () => ({
     dispatch,
-    state: {
+    activePage: {
+      id: '1',
       activeGroupId: groupFocus.activeGroupId,
-      groups: {},
-      gridLayout: { type: 'leaf', groupId: 'g' },
-      nextGroupId: 1,
-      tabToGroupMap: {},
+      gridLayout: { type: 'leaf', groupId: groupFocus.activeGroupId },
     },
   }),
 }));

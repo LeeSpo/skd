@@ -108,61 +108,19 @@ function collectLeafIds(node: GridNode): string[] {
 }
 
 function gridContains(node: GridNode, groupId: string): boolean {
-  return collectLeafIds(node).includes(groupId);
+  return node.type === 'leaf'
+    ? node.groupId === groupId
+    : node.children.some((child) => gridContains(child, groupId));
 }
 
-/**
- * Older callers and property fixtures omit pages. One page mirroring the
- * live grid keeps "every group is a leaf of state.gridLayout" intact.
- */
-export function ensurePages(state: TerminalGroupState): TerminalGroupState {
-  if (state.pages && state.pages.length > 0 && state.activePageId) {
-    if (typeof state.nextPageId === 'number') return state;
-    const maxId = state.pages.reduce((max, page) => {
-      const numeric = Number(page.id);
-      return Number.isFinite(numeric) ? Math.max(max, numeric) : max;
-    }, 1);
-    return { ...state, nextPageId: maxId + 1 };
-  }
-  const page: WorkspacePage = {
-    id: '1',
-    gridLayout: state.gridLayout,
-    activeGroupId: state.activeGroupId,
-  };
-  return {
-    ...state,
-    pages: [page],
-    activePageId: page.id,
-    nextPageId: 2,
-  };
+export function getActivePage(state: TerminalGroupState): WorkspacePage {
+  const page = state.pages.find(({ id }) => id === state.activePageId);
+  if (!page) throw new Error('Active workspace page is missing');
+  return page;
 }
 
-/** Write the live grid back onto the active page. No-op when it already matches. */
-export function rememberActivePage(state: TerminalGroupState): TerminalGroupState {
-  if (!state.pages?.length || !state.activePageId) return state;
-  const current = state.pages.find((page) => page.id === state.activePageId);
-  if (!current) return state;
-  if (current.gridLayout === state.gridLayout && current.activeGroupId === state.activeGroupId) {
-    return state;
-  }
-  return {
-    ...state,
-    pages: state.pages.map((page) =>
-      page.id === state.activePageId
-        ? { ...page, gridLayout: state.gridLayout, activeGroupId: state.activeGroupId }
-        : page,
-    ),
-  };
-}
-
-/** Pages as the titlebar should read them: the active page uses the live grid. */
-export function livePages(state: TerminalGroupState): WorkspacePage[] {
-  const ensured = ensurePages(state);
-  return ensured.pages.map((page) =>
-    page.id === ensured.activePageId
-      ? { ...page, gridLayout: ensured.gridLayout, activeGroupId: ensured.activeGroupId }
-      : page,
-  );
+function replacePage(pages: WorkspacePage[], updated: WorkspacePage): WorkspacePage[] {
+  return pages.map((page) => page.id === updated.id ? updated : page);
 }
 
 // ── Default state ──
@@ -175,8 +133,6 @@ export function createDefaultState(): TerminalGroupState {
     groups: {
       [groupId]: { id: groupId, tabs: [], activeTabId: null },
     },
-    activeGroupId: groupId,
-    gridLayout,
     nextGroupId: 2,
     tabToGroupMap: {},
     pages: [{ id: pageId, gridLayout, activeGroupId: groupId }],
@@ -216,85 +172,29 @@ function dropGroupRecords(state: TerminalGroupState, groupId: string): Pick<Term
   return { groups, tabToGroupMap };
 }
 
-/** Grid that actually owns this group. The active page's copy is the live tree. */
-function gridOwningGroup(state: TerminalGroupState, groupId: string): { page: WorkspacePage; grid: GridNode } | null {
-  const active = state.pages.find((page) => page.id === state.activePageId);
-  if (active && gridContains(state.gridLayout, groupId)) {
-    return { page: active, grid: state.gridLayout };
-  }
-  const page = state.pages.find((candidate) =>
-    candidate.id !== state.activePageId && gridContains(candidate.gridLayout, groupId),
-  );
-  return page ? { page, grid: page.gridLayout } : null;
-}
-
 function removeGroupFromState(state: TerminalGroupState, groupId: string): TerminalGroupState {
-  const { groups, tabToGroupMap } = dropGroupRecords(state, groupId);
-  const owner = gridOwningGroup(state, groupId);
+  const pageIndex = state.pages.findIndex((page) => gridContains(page.gridLayout, groupId));
+  if (pageIndex < 0) return state;
 
-  if (!owner) {
-    const activeGroupId = state.activeGroupId === groupId
-      ? (Object.keys(groups)[0] ?? state.activeGroupId)
-      : state.activeGroupId;
-    return { ...state, groups, tabToGroupMap, activeGroupId };
-  }
-
-  const removed = removeLeaf(owner.grid, groupId);
-  const newGrid = removed ? simplifyTree(removed) : null;
-
-  if (newGrid === null) {
-    const remainingPages = state.pages.filter((page) => page.id !== owner.page.id);
-    if (remainingPages.length === 0) {
-      const remaining = Object.keys(groups)[0];
-      const fallback: GridNode = { type: 'leaf', groupId: remaining };
-      return {
-        ...state,
-        groups,
-        tabToGroupMap,
-        gridLayout: fallback,
-        activeGroupId: remaining,
-        pages: [{ id: owner.page.id, gridLayout: fallback, activeGroupId: remaining }],
-        activePageId: owner.page.id,
-      };
-    }
-    if (state.activePageId !== owner.page.id) {
-      return { ...state, groups, tabToGroupMap, pages: remainingPages };
-    }
-    const index = state.pages.findIndex((page) => page.id === owner.page.id);
-    const neighbor = remainingPages[Math.min(index, remainingPages.length - 1)];
-    const activeGroupId = groups[neighbor.activeGroupId]
-      ? neighbor.activeGroupId
-      : collectLeafIds(neighbor.gridLayout)[0];
+  const page = state.pages[pageIndex];
+  const records = dropGroupRecords(state, groupId);
+  const remainingGrid = removeLeaf(page.gridLayout, groupId);
+  if (remainingGrid) {
+    const gridLayout = simplifyTree(remainingGrid);
+    const activeGroupId = page.activeGroupId === groupId ? collectLeafIds(gridLayout)[0] : page.activeGroupId;
     return {
       ...state,
-      groups,
-      tabToGroupMap,
-      pages: remainingPages,
-      activePageId: neighbor.id,
-      gridLayout: neighbor.gridLayout,
-      activeGroupId,
+      ...records,
+      pages: replacePage(state.pages, { ...page, gridLayout, activeGroupId }),
     };
   }
 
-  const leaves = collectLeafIds(newGrid);
-  const pageActive = owner.page.activeGroupId === groupId ? leaves[0] : owner.page.activeGroupId;
-  if (owner.page.id === state.activePageId) {
-    return {
-      ...state,
-      groups,
-      tabToGroupMap,
-      gridLayout: newGrid,
-      activeGroupId: state.activeGroupId === groupId ? pageActive : state.activeGroupId,
-    };
-  }
-  return {
-    ...state,
-    groups,
-    tabToGroupMap,
-    pages: state.pages.map((page) =>
-      page.id === owner.page.id ? { ...page, gridLayout: newGrid, activeGroupId: pageActive } : page,
-    ),
-  };
+  // A leaf page disappears with its only group. The caller keeps the last group.
+  const pages = state.pages.filter((candidate) => candidate.id !== page.id);
+  const activePageId = page.id === state.activePageId
+    ? pages[Math.min(pageIndex, pages.length - 1)].id
+    : state.activePageId;
+  return { ...state, ...records, pages, activePageId };
 }
 
 function appendTab(state: TerminalGroupState, groupId: string, tab: TerminalTab): TerminalGroupState {
@@ -311,20 +211,17 @@ function appendTab(state: TerminalGroupState, groupId: string, tab: TerminalTab)
 }
 
 function openTabOnNewPage(state: TerminalGroupState, tab: TerminalTab): TerminalGroupState {
-  const saved = rememberActivePage(state);
   const newGroupId = String(state.nextGroupId);
   const newPageId = String(state.nextPageId);
   const newGroup: TerminalGroup = { id: newGroupId, tabs: [tab], activeTabId: tab.id };
   const gridLayout: GridNode = { type: 'leaf', groupId: newGroupId };
   return {
-    ...saved,
-    groups: { ...saved.groups, [newGroupId]: newGroup },
-    gridLayout,
-    activeGroupId: newGroupId,
+    ...state,
+    groups: { ...state.groups, [newGroupId]: newGroup },
     nextGroupId: state.nextGroupId + 1,
     nextPageId: state.nextPageId + 1,
     activePageId: newPageId,
-    pages: [...saved.pages, { id: newPageId, gridLayout, activeGroupId: newGroupId }],
+    pages: [...state.pages, { id: newPageId, gridLayout, activeGroupId: newGroupId }],
     tabToGroupMap: { ...state.tabToGroupMap, [tab.id]: newGroupId },
   };
 }
@@ -332,16 +229,6 @@ function openTabOnNewPage(state: TerminalGroupState, tab: TerminalTab): Terminal
 // ── Main reducer ──
 
 export function terminalGroupReducer(
-  raw: TerminalGroupState,
-  action: TerminalGroupAction,
-): TerminalGroupState {
-  if (action.type === 'RESET_LAYOUT') return createDefaultState();
-  if (action.type === 'RESTORE_LAYOUT') return action.state;
-  const state = ensurePages(raw);
-  return rememberActivePage(applyTerminalGroupAction(state, action));
-}
-
-function applyTerminalGroupAction(
   state: TerminalGroupState,
   action: TerminalGroupAction,
 ): TerminalGroupState {
@@ -349,23 +236,26 @@ function applyTerminalGroupAction(
     case 'SPLIT_GROUP': {
       const { groupId, direction, newTab } = action;
       if (!state.groups[groupId]) return state;
-      if (!gridContains(state.gridLayout, groupId)) return state;
+      const page = getActivePage(state);
+      if (!gridContains(page.gridLayout, groupId)) return state;
 
       const newGroupId = String(state.nextGroupId);
-      const tab = newTab ?? undefined;
       const newGroup: TerminalGroup = {
         id: newGroupId,
-        tabs: tab ? [tab] : [],
-        activeTabId: tab ? tab.id : null,
+        tabs: newTab ? [newTab] : [],
+        activeTabId: newTab?.id ?? null,
       };
 
       return {
         ...state,
         groups: { ...state.groups, [newGroupId]: newGroup },
-        gridLayout: insertSplit(state.gridLayout, groupId, newGroupId, direction),
+        pages: replacePage(state.pages, {
+          ...page,
+          gridLayout: insertSplit(page.gridLayout, groupId, newGroupId, direction),
+          activeGroupId: newGroupId,
+        }),
         nextGroupId: state.nextGroupId + 1,
-        activeGroupId: newGroupId,
-        tabToGroupMap: tab ? { ...state.tabToGroupMap, [tab.id]: newGroupId } : state.tabToGroupMap,
+        tabToGroupMap: newTab ? { ...state.tabToGroupMap, [newTab.id]: newGroupId } : state.tabToGroupMap,
       };
     }
 
@@ -391,34 +281,21 @@ function applyTerminalGroupAction(
     }
 
     case 'ACTIVATE_GROUP': {
-      if (!state.groups[action.groupId]) return state;
-      const owner = gridOwningGroup(state, action.groupId);
-      if (owner && owner.page.id !== state.activePageId) {
-        const saved = rememberActivePage(state);
-        return {
-          ...saved,
-          activePageId: owner.page.id,
-          gridLayout: owner.grid,
-          activeGroupId: action.groupId,
-        };
-      }
-      if (state.activeGroupId === action.groupId) return state;
-      return { ...state, activeGroupId: action.groupId };
+      const { groupId } = action;
+      if (!state.groups[groupId]) return state;
+      const page = state.pages.find((candidate) => gridContains(candidate.gridLayout, groupId));
+      if (!page) return state;
+      const pages = page.activeGroupId === groupId
+        ? state.pages
+        : replacePage(state.pages, { ...page, activeGroupId: groupId });
+      if (pages === state.pages && page.id === state.activePageId) return state;
+      return { ...state, pages, activePageId: page.id };
     }
 
     case 'ACTIVATE_PAGE': {
-      const page = state.pages.find((candidate) => candidate.id === action.pageId);
-      if (!page || page.id === state.activePageId) return state;
-      const saved = rememberActivePage(state);
-      const activeGroupId = saved.groups[page.activeGroupId]
-        ? page.activeGroupId
-        : (collectLeafIds(page.gridLayout)[0] ?? saved.activeGroupId);
-      return {
-        ...saved,
-        activePageId: page.id,
-        gridLayout: page.gridLayout,
-        activeGroupId,
-      };
+      const { pageId } = action;
+      if (pageId === state.activePageId || !state.pages.some((page) => page.id === pageId)) return state;
+      return { ...state, activePageId: pageId };
     }
 
     case 'REORDER_PAGE': {
@@ -438,7 +315,7 @@ function applyTerminalGroupAction(
     }
 
     case 'ADD_TAB': {
-      const focused = state.groups[state.activeGroupId];
+      const focused = state.groups[getActivePage(state).activeGroupId];
       if (!focused) return state;
       // An empty focused pane is the place a session belongs: startup, or the
       // blank half of a split. A pane that already has a session opens a page.
@@ -647,7 +524,8 @@ function applyTerminalGroupAction(
       const sourceGroup = state.groups[sourceGroupId];
       if (!sourceGroup) return state;
       if (!state.groups[splitAt]) return state;
-      if (!gridContains(state.gridLayout, splitAt)) return state;
+      const page = getActivePage(state);
+      if (!gridContains(page.gridLayout, splitAt)) return state;
 
       const tab = sourceGroup.tabs.find((t) => t.id === tabId);
       if (!tab) return state;
@@ -679,9 +557,12 @@ function applyTerminalGroupAction(
           },
           [newGroupId]: newGroup,
         },
-        gridLayout: insertSplit(state.gridLayout, splitAt, newGroupId, direction),
+        pages: replacePage(state.pages, {
+          ...page,
+          gridLayout: insertSplit(page.gridLayout, splitAt, newGroupId, direction),
+          activeGroupId: newGroupId,
+        }),
         nextGroupId: state.nextGroupId + 1,
-        activeGroupId: newGroupId,
         tabToGroupMap: { ...state.tabToGroupMap, [tabId]: newGroupId },
       };
 
@@ -744,15 +625,17 @@ function applyTerminalGroupAction(
     }
 
     case 'UPDATE_GRID_SIZES': {
-      return {
-        ...state,
-        gridLayout: updateSizes(state.gridLayout, action.path, action.sizes),
-      };
+      const page = getActivePage(state);
+      const gridLayout = updateSizes(page.gridLayout, action.path, action.sizes);
+      if (gridLayout === page.gridLayout) return state;
+      return { ...state, pages: replacePage(state.pages, { ...page, gridLayout }) };
     }
 
     case 'RESET_LAYOUT':
+      return createDefaultState();
+
     case 'RESTORE_LAYOUT':
-      return state;
+      return action.state;
 
     default:
       return state;

@@ -6,7 +6,7 @@ import { StableTerminalGrid } from '@/components/terminal/grid-renderer';
 import { TerminalGroupProvider, useTerminalGroups } from '@/lib/terminal-group-context';
 import { TerminalCallbacksProvider } from '@/lib/terminal-callbacks-context';
 import { TitlebarSlotProvider, useTitlebarSlotSetter } from '@/lib/titlebar-slot-context';
-import { createDefaultState, terminalGroupReducer } from '@/lib/terminal-group-reducer';
+import { createDefaultState, getActivePage, terminalGroupReducer } from '@/lib/terminal-group-reducer';
 import type { TerminalGroupState, TerminalTab } from '@/lib/terminal-group-types';
 import {
   clearTabDrag,
@@ -46,7 +46,7 @@ function workspace(split = false, empty = false) {
   // Move back to the occupied pane so a new session opens another page.
   state = terminalGroupReducer(state, { type: 'ACTIVATE_GROUP', groupId: '1' });
   for (const id of ['b', 'c']) {
-    state = terminalGroupReducer(state, { type: 'ADD_TAB', groupId: state.activeGroupId, tab: tab(id) });
+    state = terminalGroupReducer(state, { type: 'ADD_TAB', groupId: getActivePage(state).activeGroupId, tab: tab(id) });
   }
   return terminalGroupReducer(state, { type: 'ACTIVATE_PAGE', pageId: '1' });
 }
@@ -147,11 +147,11 @@ describe('WorkspaceTabBar context menu', () => {
     const item = await screen.findByRole('menuitem', { name: direction, exact: true });
     fireEvent.click(item);
 
-    expect(currentState.gridLayout.type).toBe('branch');
-    if (currentState.gridLayout.type === 'branch') {
-      expect(currentState.gridLayout.direction).toBe(orientation);
-      expect(currentState.gridLayout.children).toHaveLength(2);
-    }
+    expect(getActivePage(currentState).gridLayout).toMatchObject({
+      type: 'branch',
+      direction: orientation,
+      children: [expect.anything(), expect.anything()],
+    });
     expect(currentState.groups[currentState.tabToGroupMap.a].tabs[0].id).toBe('a');
     expect(currentState.pages.map((entry) => entry.id)).toEqual(['1', '2', '3']);
 
@@ -160,7 +160,7 @@ describe('WorkspaceTabBar context menu', () => {
     const emptyPane = container.querySelector<HTMLElement>('[data-group-content="1"]')!;
     expect(emptyPane.classList.contains('pointer-events-auto')).toBe(true);
     fireEvent.mouseDown(emptyPane);
-    expect(currentState.activeGroupId).toBe('1');
+    expect(getActivePage(currentState).activeGroupId).toBe('1');
     expect(container.querySelector('[data-mock-pty="a"]')).toBe(terminal);
     expect(lifecycle.mount).toHaveBeenCalledTimes(3);
     expect(lifecycle.unmount).not.toHaveBeenCalled();
@@ -202,7 +202,7 @@ describe('WorkspaceTabBar drag ordering', () => {
     expect(pageIds(bar)).toEqual(expected);
     expect(currentState.activePageId).toBe(before.activePageId);
     expect(currentState.groups).toBe(before.groups);
-    expect(currentState.gridLayout).toBe(before.gridLayout);
+    expect(getActivePage(currentState).gridLayout).toBe(getActivePage(before).gridLayout);
     for (const pageId of expected) expect(page(bar, pageId)).toBe(originalSegments.get(pageId));
     expect(bar.querySelector('[data-workspace-tab-insertion]')).toBeNull();
     expect(getActiveDrag()).toBeNull();
@@ -223,7 +223,7 @@ describe('WorkspaceTabBar drag ordering', () => {
     fireEvent.click(source, { detail: 1 });
     expect(pageIds(bar)).toEqual(['2', '3', '1']);
     expect(currentState.pages[2]).toBe(splitPage);
-    expect(currentState.activeGroupId).toBe(before.activeGroupId);
+    expect(getActivePage(currentState).activeGroupId).toBe(getActivePage(before).activeGroupId);
     expect(currentState.groups).toBe(before.groups);
     expect(page(bar, '1').querySelectorAll('[data-split-pane]')).toHaveLength(2);
   });
@@ -238,8 +238,8 @@ describe('WorkspaceTabBar drag ordering', () => {
     move(290);
     release(290);
     expect(pageIds(bar)).toEqual(['2', '3', '1']);
-    expect(currentState.activeGroupId).toBe('2');
-    expect(currentState.gridLayout).toBe(initial.gridLayout);
+    expect(getActivePage(currentState).activeGroupId).toBe('2');
+    expect(getActivePage(currentState).gridLayout).toBe(getActivePage(initial).gridLayout);
   });
 
   it('keeps clicks, small movements and close controls working normally', () => {
@@ -343,7 +343,7 @@ describe('WorkspaceTabBar drag ordering', () => {
     move(290, 150);
     release(290, 150);
 
-    expect(currentState.gridLayout.type).toBe('branch');
+    expect(getActivePage(currentState).gridLayout.type).toBe('branch');
     expect(currentState.groups['1'].tabs).toEqual([]);
     expect(currentState.groups[currentState.tabToGroupMap.a].tabs[0].id).toBe('a');
     expect(currentState.pages.map((entry) => entry.id)).toEqual(['1', '2', '3']);
@@ -357,7 +357,7 @@ describe('WorkspaceTabBar drag ordering', () => {
     startDrag(page(bar, '2'), 150);
     move(10);
     release(290, 150);
-    expect(currentState.gridLayout.type).toBe('branch');
+    expect(getActivePage(currentState).gridLayout.type).toBe('branch');
     expect(currentState.pages.map((entry) => entry.id)).toEqual(['1', '3']);
     expect(currentState.groups[currentState.tabToGroupMap.b].tabs[0].id).toBe('b');
     expect(currentState.activePageId).toBe('1');
@@ -397,7 +397,7 @@ describe('WorkspaceTabBar drag ordering', () => {
     const slot = screen.getByTestId('titlebar');
     const portalHost = slot.querySelector('[data-tab-portal-host]');
     const surfaces = new Map(['a', 'peer', 'b', 'c'].map((id) => [id, container.querySelector(`[data-mock-pty="${id}"]`)]));
-    const splitLayout = currentState.gridLayout;
+    const splitLayout = getActivePage(currentState).gridLayout;
     for (const [id, start, end] of [['1', 50, 290], ['2', 50, 290], ['1', 150, 10]] as const) {
       startDrag(page(bar, id), start);
       move(end);
@@ -405,7 +405,7 @@ describe('WorkspaceTabBar drag ordering', () => {
     }
     expect(slot.querySelector('[data-tab-portal-host]')).toBe(portalHost);
     expect(slot.querySelector('[data-workspace-tab-bar]')).toBe(bar);
-    expect(currentState.gridLayout).toBe(splitLayout);
+    expect(getActivePage(currentState).gridLayout).toBe(splitLayout);
     expect(currentState.activePageId).toBe(activePageId);
     expect(container.querySelectorAll('[data-terminal-group-slot]')).toHaveLength(activePageId === '1' ? 2 : 1);
     for (const [id, surface] of surfaces) {

@@ -178,7 +178,8 @@ function rectMapsEqual(
  * overlay owns the live terminal instances and only updates their rectangles.
  */
 export function StableTerminalGrid() {
-  const { state, dispatch } = useTerminalGroups();
+  const { state, dispatch, activePage } = useTerminalGroups();
+  const { gridLayout, activeGroupId } = activePage;
   const containerRef = useRef<HTMLDivElement>(null);
   const [paneRects, setPaneRects] = useState<Record<string, PaneRect>>({});
   const [contentRects, setContentRects] = useState<Record<string, PaneRect>>({});
@@ -244,7 +245,7 @@ export function StableTerminalGrid() {
     }
 
     return () => observer.disconnect();
-  }, [measurePanes, state.gridLayout]);
+  }, [measurePanes, gridLayout]);
 
   useLayoutEffect(() => {
     measureContentAreas();
@@ -269,7 +270,7 @@ export function StableTerminalGrid() {
 
   return (
     <div ref={containerRef} className="relative h-full w-full overflow-hidden">
-      <GridRenderer node={state.gridLayout} path={[]} renderLeaf={renderSlot} />
+      <GridRenderer node={gridLayout} path={[]} renderLeaf={renderSlot} />
       <div className="pointer-events-none absolute inset-0 z-[1]">
         {Object.values(state.groups).flatMap((group) =>
           group.tabs.map((tab) => {
@@ -277,7 +278,7 @@ export function StableTerminalGrid() {
             const ownerGroup = state.groups[ownerGroupId];
             const rect = contentRects[ownerGroupId];
             const isVisible = ownerGroup?.activeTabId === tab.id;
-            const isActive = state.activeGroupId === ownerGroupId && isVisible;
+            const isActive = activeGroupId === ownerGroupId && isVisible;
 
             return (
               <div
@@ -290,7 +291,7 @@ export function StableTerminalGrid() {
                   height: rect.height,
                 } : { visibility: 'hidden' }}
                 onMouseDownCapture={() => {
-                  if (state.activeGroupId !== ownerGroupId) {
+                  if (activeGroupId !== ownerGroupId) {
                     dispatch({ type: 'ACTIVATE_GROUP', groupId: ownerGroupId });
                   }
                 }}

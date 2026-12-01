@@ -132,7 +132,8 @@ function AppContent() {
   const [selectedConnection, setSelectedConnection] = useState<ConnectionNode | null>(null);
 
   // Terminal group state from context
-  const { state, dispatch, activeGroup, activeTab, activeConnection } = useTerminalGroups();
+  const { state, dispatch, activePage, activeGroup, activeTab, activeConnection } = useTerminalGroups();
+  const { activeGroupId } = activePage;
   const activeTerminalCwd = useTerminalCwd(activeConnection?.connectionId);
   const {
     beginAttempt,
@@ -390,8 +391,8 @@ function AppContent() {
       reconnectCount: 0,
       initialDirectory,
     };
-    dispatch({ type: 'ADD_TAB', groupId: state.activeGroupId, tab: newTab });
-  }, [state.activeGroupId, dispatch, t]);
+    dispatch({ type: 'ADD_TAB', groupId: activeGroupId, tab: newTab });
+  }, [activeGroupId, dispatch, t]);
 
   const handleNewLocalTab = useCallback(() => openLocalTerminal(), [openLocalTerminal]);
 
@@ -423,13 +424,13 @@ function AppContent() {
     return createSplitViewShortcuts(
       {
         splitRight: () => {
-          if (state.activeGroupId) {
-            dispatch({ type: 'SPLIT_GROUP', groupId: state.activeGroupId, direction: 'right' });
+          if (activeGroupId) {
+            dispatch({ type: 'SPLIT_GROUP', groupId: activeGroupId, direction: 'right' });
           }
         },
         splitDown: () => {
-          if (state.activeGroupId) {
-            dispatch({ type: 'SPLIT_GROUP', groupId: state.activeGroupId, direction: 'down' });
+          if (activeGroupId) {
+            dispatch({ type: 'SPLIT_GROUP', groupId: activeGroupId, direction: 'down' });
           }
         },
         focusGroup: (index: number) => {
@@ -457,7 +458,7 @@ function AppContent() {
       },
       keyboardShortcutSettings,
     );
-  }, [state.activeGroupId, state.groups, activeGroup, dispatch, keyboardShortcutSettings, handleMainWindowClose]);
+  }, [activeGroupId, state.groups, activeGroup, dispatch, keyboardShortcutSettings, handleMainWindowClose]);
 
   const localTerminalShortcuts = useMemo<KeyboardShortcut[]>(() => [
     {
@@ -603,7 +604,7 @@ function AppContent() {
   const handleConnectionConnect = async (connection: ConnectionNode) => {
     if (connection.type !== 'connection') return;
     setSelectedConnection(connection);
-    await handleOpenSavedConnection(connection.id, state.activeGroupId);
+    await handleOpenSavedConnection(connection.id, activeGroupId);
   };
 
   const handleTabSelect = useCallback((tabId: string) => {
@@ -679,7 +680,7 @@ function AppContent() {
           connectionStatus: 'connecting',
           reconnectCount: 0,
         };
-        dispatch({ type: 'ADD_TAB', groupId: state.activeGroupId, tab: duplicatedTab });
+        dispatch({ type: 'ADD_TAB', groupId: activeGroupId, tab: duplicatedTab });
 
         await connectFileWithDiagnostics(duplicateId, connectionData, () => {
           toast.success(t('app.tabDuplicated'), {
@@ -698,7 +699,7 @@ function AppContent() {
           connectionStatus: 'pending',
           reconnectCount: 0,
         };
-        dispatch({ type: 'ADD_TAB', groupId: state.activeGroupId, tab: duplicatedTab });
+        dispatch({ type: 'ADD_TAB', groupId: activeGroupId, tab: duplicatedTab });
 
         const auth = await buildAuthRequest(connectionData);
         const result = await connectSshWithDiagnostics(
@@ -728,7 +729,7 @@ function AppContent() {
         description: error instanceof Error ? error.message : t('app.duplicationErrorDesc'),
       });
     }
-  }, [allTabs, buildAuthRequest, connectFileWithDiagnostics, connectSshWithDiagnostics, dispatch, onHostKeyTrustRequired, openLocalTerminal, state.activeGroupId, t]);
+  }, [allTabs, buildAuthRequest, connectFileWithDiagnostics, connectSshWithDiagnostics, dispatch, onHostKeyTrustRequired, openLocalTerminal, activeGroupId, t]);
 
   const handleReconnect = useCallback(async (tabId: string) => {
     const tabToReconnect = allTabs.find(tab => tab.id === tabId);
@@ -776,7 +777,7 @@ function AppContent() {
       toast.error(t('app.cannotReconnect'), {
         description: t('app.noCredentialsDesc'),
       });
-      const targetGroupId = Object.values(state.groups).find(group => group.tabs.some(tab => tab.id === tabId))?.id || state.activeGroupId;
+      const targetGroupId = Object.values(state.groups).find(group => group.tabs.some(tab => tab.id === tabId))?.id || activeGroupId;
       setConnectionDialogSession({ sessionId: tabId, profileId: originalConnectionId, targetGroupId });
       setEditingConnection({
         id: originalConnectionId,
@@ -853,7 +854,7 @@ function AppContent() {
         description: error instanceof Error ? error.message : t('app.reconnectionErrorDesc'),
       });
     }
-  }, [allTabs, buildAuthRequest, connectFileWithDiagnostics, connectSshWithDiagnostics, dispatch, getFileConnectionConfig, onHostKeyTrustRequired, state.groups, state.activeGroupId, t]);
+  }, [allTabs, buildAuthRequest, connectFileWithDiagnostics, connectSshWithDiagnostics, dispatch, getFileConnectionConfig, onHostKeyTrustRequired, state.groups, activeGroupId, t]);
 
   // Handler: open a remote file in the Log Monitor panel
   const handleOpenInLogMonitor = useCallback((filePath: string) => {
@@ -951,7 +952,7 @@ function AppContent() {
 
   const handleConnectionDialogConnect = useCallback(async (config: ConnectionConfig) => {
     const tabId = connectionDialogSession?.sessionId || config.id || `connection-${Date.now()}`;
-    const targetGroupId = connectionDialogSession?.targetGroupId || state.activeGroupId;
+    const targetGroupId = connectionDialogSession?.targetGroupId || activeGroupId;
     const originalConnectionId = connectionDialogSession?.profileId;
     const isSftp = config.protocol === 'SFTP';
     const isFtp = config.protocol === 'FTP';
@@ -1015,7 +1016,7 @@ function AppContent() {
         dispatch({ type: 'ADD_TAB', groupId: targetGroupId, tab: newTab });
       }
     }
-  }, [allTabs, connectionDialogSession, connectFileWithDiagnostics, state.groups, state.activeGroupId, dispatch]);
+  }, [allTabs, connectionDialogSession, connectFileWithDiagnostics, state.groups, activeGroupId, dispatch]);
 
   const handleOpenSettings = useCallback(() => {
     setSettingsModalMounted(true);
@@ -1034,7 +1035,7 @@ function AppContent() {
       });
       return;
     }
-    const targetGroupId = Object.values(state.groups).find(group => group.tabs.some(item => item.id === tabId))?.id || state.activeGroupId;
+    const targetGroupId = Object.values(state.groups).find(group => group.tabs.some(item => item.id === tabId))?.id || activeGroupId;
     setConnectionDialogSession({ sessionId: tabId, profileId, targetGroupId });
     setEditingConnection({
       id: connection.id,
@@ -1049,7 +1050,7 @@ function AppContent() {
       ftpsEnabled: connection.ftpsEnabled,
     });
     setConnectionDialogOpen(true);
-  }, [allTabs, getFileConnectionConfig, state.groups, state.activeGroupId, t]);
+  }, [allTabs, getFileConnectionConfig, state.groups, activeGroupId, t]);
 
   const canManagePortForward =
     activeConnection?.protocol === 'SSH' && activeConnection.status === 'connected';
@@ -1224,7 +1225,7 @@ function AppContent() {
     } else {
       // SSH quick connect: show a pending tab immediately, then mount PTY after
       // the backend SSH connection has been established.
-      const pendingGroupId = state.activeGroupId;
+      const pendingGroupId = activeGroupId;
       const pendingTab: TerminalTab = {
         id: connectionData.id,
         name: connectionData.name,
@@ -1308,7 +1309,7 @@ function AppContent() {
         toast.error(t('app.connectionError'));
       }
     }
-  }, [allTabs, buildAuthRequest, connectSshWithDiagnostics, dispatch, handleConnectionDialogConnect, handleTabSelect, onHostKeyTrustRequired, state.activeGroupId, t]);
+  }, [allTabs, buildAuthRequest, connectSshWithDiagnostics, dispatch, handleConnectionDialogConnect, handleTabSelect, onHostKeyTrustRequired, activeGroupId, t]);
 
   // Check if there are any tabs across all groups
   const hasAnyTabs = allTabs.length > 0;

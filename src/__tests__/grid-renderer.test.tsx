@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, fireEvent, waitFor } from '@testing-library/react';
 import { GridRenderer, StableTerminalGrid } from '../components/terminal/grid-renderer';
-import { createDefaultState, terminalGroupReducer } from '../lib/terminal-group-reducer';
+import { createDefaultState, getActivePage, terminalGroupReducer } from '../lib/terminal-group-reducer';
 import type { GridNode, TerminalGroupState, TerminalTab } from '../lib/terminal-group-types';
 
 const ptyLifecycle = vi.hoisted(() => ({ mounts: 0, unmounts: 0 }));
@@ -31,20 +31,11 @@ const makeTab = (id: string): TerminalTab => ({
   reconnectCount: 0,
 });
 
-let mockState: TerminalGroupState = {
-  groups: {
-    g1: { id: 'g1', tabs: [], activeTabId: null },
-    g2: { id: 'g2', tabs: [], activeTabId: null },
-    g3: { id: 'g3', tabs: [], activeTabId: null },
-  },
-  activeGroupId: 'g1',
-  gridLayout: { type: 'leaf', groupId: 'g1' },
-  nextGroupId: 4,
-  tabToGroupMap: {},
-};
+let mockState: TerminalGroupState;
 vi.mock('../lib/terminal-group-context', () => ({
   useTerminalGroups: () => ({
     state: mockState,
+    activePage: getActivePage(mockState),
     dispatch: mockDispatch,
     activeGroup: null,
     activeTab: null,
@@ -63,8 +54,11 @@ describe('GridRenderer', () => {
         g2: { id: 'g2', tabs: [], activeTabId: null },
         g3: { id: 'g3', tabs: [], activeTabId: null },
       },
-      activeGroupId: 'g1',
-      gridLayout: { type: 'leaf', groupId: 'g1' },
+      pages: ['g1', 'g2', 'g3'].map((id) => ({
+        id, activeGroupId: id, gridLayout: { type: 'leaf', groupId: id },
+      })),
+      activePageId: 'g1',
+      nextPageId: 4,
       nextGroupId: 4,
       tabToGroupMap: {},
     };
@@ -137,7 +131,7 @@ describe('GridRenderer', () => {
     mockState = {
       ...mockState,
       groups: { g1: mockState.groups.g1 },
-      gridLayout: { type: 'leaf', groupId: 'g1' },
+      pages: [getActivePage(mockState)],
     };
     const view = render(<StableTerminalGrid />);
     const originalGroupElement = view.container.querySelector('[data-group-id="g1"]');
@@ -173,12 +167,10 @@ describe('GridRenderer', () => {
 
     const tabs = [makeTab('t1'), makeTab('t2'), makeTab('t3')];
     mockState = {
+      ...createDefaultState(),
       groups: {
         '1': { id: '1', tabs, activeTabId: 't1' },
       },
-      activeGroupId: '1',
-      gridLayout: { type: 'leaf', groupId: '1' },
-      nextGroupId: 2,
       tabToGroupMap: { t1: '1', t2: '1', t3: '1' },
     };
 
@@ -240,13 +232,13 @@ describe('GridRenderer', () => {
     state = terminalGroupReducer(state, { type: 'SPLIT_GROUP', groupId: '1', direction: 'right' });
     state = terminalGroupReducer(state, {
       type: 'ADD_TAB',
-      groupId: state.activeGroupId,
+      groupId: getActivePage(state).activeGroupId,
       tab: makeTab('peer'),
     });
     const splitPageId = state.activePageId;
     state = terminalGroupReducer(state, {
       type: 'ADD_TAB',
-      groupId: state.activeGroupId,
+      groupId: getActivePage(state).activeGroupId,
       tab: makeTab('local'),
     });
     const localPageId = state.activePageId;
@@ -278,10 +270,8 @@ describe('GridRenderer', () => {
 
     const tab = makeTab('t1');
     mockState = {
+      ...createDefaultState(),
       groups: { '1': { id: '1', tabs: [tab], activeTabId: tab.id } },
-      activeGroupId: '1',
-      gridLayout: { type: 'leaf', groupId: '1' },
-      nextGroupId: 2,
       tabToGroupMap: { t1: '1' },
     };
     const view = render(<StableTerminalGrid />);
@@ -311,10 +301,8 @@ describe('GridRenderer', () => {
       headerHeight = 40;
       observers.length = 0;
       mockState = {
+        ...createDefaultState(),
         groups: { '1': { id: '1', tabs: [makeTab('t1')], activeTabId: 't1' } },
-        activeGroupId: '1',
-        gridLayout: { type: 'leaf', groupId: '1' },
-        nextGroupId: 2,
         tabToGroupMap: { t1: '1' },
       };
       vi.stubGlobal('ResizeObserver', class {
