@@ -7,18 +7,14 @@
 }
 
 .glass-menu {
-  background: var(--material-menu);
-  -webkit-backdrop-filter: var(--glass-filter);
-  backdrop-filter: var(--glass-filter);
+  background: var(--popover);
   border-radius: var(--radius-menu);
 }
 
-/* Floating layers fall back to opaque surfaces when the native material is off. */
-:root:not([data-native-material="true"]) .glass-menu,
-:root:not([data-native-material="true"]) .macos-sheet {
-  background: var(--popover);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+:root[data-native-material="true"] .glass-menu {
+  background: var(--material-menu);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
 }
 
 /* Command menus share a denser material without changing other floating layers. */
@@ -67,8 +63,12 @@
 }
 
 .macos-sheet {
-  background: var(--material-sheet);
+  background: var(--popover);
   border-radius: var(--radius-sheet);
+}
+
+:where(:root[data-native-material="true"]) .macos-sheet {
+  background: var(--material-sheet);
 }
 
 .macos-alert [data-slot="alert-dialog-header"] {
