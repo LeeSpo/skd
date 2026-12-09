@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => {
   class MockTerminal {
     cols = 80;
     rows = 24;
+    textarea = document.createElement('textarea');
     options: Record<string, unknown> = {};
     unicode = { activeVersion: '11' };
     buffer = {
@@ -945,6 +946,27 @@ describe('PtyTerminal activation', () => {
     expect(handler(new KeyboardEvent('keydown', { ...unknown, isComposing: false }))).toBe(true);
     expect(handler(new KeyboardEvent('keydown', { key: 'CapsLock', keyCode: 20, isComposing: true }))).toBe(true);
     expect(handler(new KeyboardEvent('keydown', { key: 'Process', keyCode: 229, isComposing: true }))).toBe(true);
+  });
+
+  it('normalizes a CapsLock commit on xterm’s textarea only while the terminal is mounted', () => {
+    const view = renderTerminal(true);
+    const textarea: HTMLTextAreaElement = mocks.terminals[0].textarea;
+
+    function commit() {
+      textarea.value = 'previous ';
+      textarea.dispatchEvent(new CompositionEvent('compositionstart'));
+      for (const [key, keyCode] of [['d', 229], ['s', 229], ['CapsLock', 20], ['Unidentified', 0]] as const) {
+        textarea.dispatchEvent(new KeyboardEvent('keydown', { key, keyCode, isComposing: true }));
+      }
+      textarea.value = 'previous d s';
+      textarea.dispatchEvent(new InputEvent('input', { data: 'd s', inputType: 'insertFromComposition' }));
+      textarea.dispatchEvent(new CompositionEvent('compositionend', { data: 'd s' }));
+      return textarea.value;
+    }
+
+    expect(commit()).toBe('previous ds');
+    view.unmount();
+    expect(commit()).toBe('previous d s');
   });
 
   it('lets xterm handle Command+V paste without duplicate custom send on macOS', async () => {
