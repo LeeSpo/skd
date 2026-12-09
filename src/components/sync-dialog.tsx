@@ -499,7 +499,7 @@ export function SyncDialog({
         <DialogHeader className="shrink-0">
           <DialogTitle className="flex items-center gap-2">
             <ArrowRightLeft className="h-5 w-5" />
-            Directory Synchronization
+            {t('syncDialog.labels.title')}
           </DialogTitle>
         </DialogHeader>
 
@@ -507,7 +507,7 @@ export function SyncDialog({
         <div className="grid grid-cols-2 gap-3 text-xs shrink-0">
           <div>
             <Label className="text-muted-foreground text-[10px]">
-              Local Directory
+              {t('syncDialog.labels.localDirectory')}
             </Label>
             <div className="mt-0.5 px-2 py-1 bg-muted/50 rounded text-xs font-mono truncate">
               {localPath}
@@ -515,7 +515,7 @@ export function SyncDialog({
           </div>
           <div>
             <Label className="text-muted-foreground text-[10px]">
-              Remote Directory
+              {t('syncDialog.labels.remoteDirectory')}
             </Label>
             <div className="mt-0.5 px-2 py-1 bg-muted/50 rounded text-xs font-mono truncate">
               {remotePath}
@@ -544,10 +544,10 @@ export function SyncDialog({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="local-to-remote">
-                    Local → Remote
+                    {t('syncDialog.labels.localToRemote')}
                   </SelectItem>
                   <SelectItem value="remote-to-local">
-                    Remote → Local
+                    {t('syncDialog.labels.remoteToLocal')}
                   </SelectItem>
                 </SelectContent>
               </Select>
@@ -555,7 +555,7 @@ export function SyncDialog({
 
             {/* Criteria */}
             <div className="flex items-center gap-2">
-              <Label className="text-xs whitespace-nowrap">Compare by</Label>
+              <Label className="text-xs whitespace-nowrap">{t('syncDialog.labels.compareBy')}</Label>
               <Select
                 value={config.criteria}
                 onValueChange={(v) =>
@@ -570,10 +570,10 @@ export function SyncDialog({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="size">Size only</SelectItem>
-                  <SelectItem value="modified">Date only</SelectItem>
+                  <SelectItem value="size">{t('syncDialog.labels.sizeOnly')}</SelectItem>
+                  <SelectItem value="modified">{t('syncDialog.labels.dateOnly')}</SelectItem>
                   <SelectItem value="size+modified">
-                    Size + Date
+                    {t('syncDialog.labels.sizeAndDate')}
                   </SelectItem>
                 </SelectContent>
               </Select>
@@ -592,7 +592,7 @@ export function SyncDialog({
                 disabled={isBusy}
               />
               <Label htmlFor="sync-recursive" className="text-xs">
-                Recursive (include subdirectories)
+                {t('syncDialog.labels.recursive')}
               </Label>
             </div>
 
@@ -607,7 +607,7 @@ export function SyncDialog({
                 disabled={isBusy}
               />
               <Label htmlFor="sync-delete" className="text-xs text-destructive">
-                Delete orphaned remote files
+                {t('syncDialog.labels.deleteOrphaned')}
               </Label>
             </div>
           </div>
@@ -615,7 +615,7 @@ export function SyncDialog({
           {/* Exclude patterns */}
           <div className="flex items-center gap-2">
             <Filter className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-            <Label className="text-xs whitespace-nowrap">Exclude</Label>
+            <Label className="text-xs whitespace-nowrap">{t('syncDialog.labels.exclude')}</Label>
             <input
               className="flex-1 h-7 text-xs bg-muted/50 rounded px-2 outline-none placeholder:text-muted-foreground/50"
               placeholder={t('syncDialog.excludePlaceholder')}
@@ -637,7 +637,7 @@ export function SyncDialog({
                   className="text-[10px] gap-1 h-5"
                 >
                   <Upload className="h-3 w-3 text-primary" />
-                  {summary.toUpload} upload
+                  {t('syncDialog.labels.uploadCount', { count: summary.toUpload })}
                 </Badge>
               )}
               {summary.toCreateDir > 0 && (
@@ -646,7 +646,7 @@ export function SyncDialog({
                   className="text-[10px] gap-1 h-5"
                 >
                   <FolderPlus className="h-3 w-3 text-warning" />
-                  {summary.toCreateDir} mkdir
+                  {t('syncDialog.labels.mkdirCount', { count: summary.toCreateDir })}
                 </Badge>
               )}
               {summary.toDelete > 0 && (
@@ -655,7 +655,7 @@ export function SyncDialog({
                   className="text-[10px] gap-1 h-5"
                 >
                   <Trash2 className="h-3 w-3 text-destructive" />
-                  {summary.toDelete} delete
+                  {t('syncDialog.labels.deleteCount', { count: summary.toDelete })}
                 </Badge>
               )}
               {summary.toDownload > 0 && (
@@ -664,7 +664,7 @@ export function SyncDialog({
                   className="text-[10px] gap-1 h-5"
                 >
                   <Download className="h-3 w-3 text-primary" />
-                  {summary.toDownload} download
+                  {t('syncDialog.labels.downloadCount', { count: summary.toDownload })}
                 </Badge>
               )}
               {summary.skipped > 0 && (
@@ -673,7 +673,7 @@ export function SyncDialog({
                   className="text-[10px] gap-1 h-5"
                 >
                   <Equal className="h-3 w-3" />
-                  {summary.skipped} identical
+                  {t('syncDialog.labels.identicalCount', { count: summary.skipped })}
                 </Badge>
               )}
               {summary.conflicts > 0 && (
@@ -682,11 +682,11 @@ export function SyncDialog({
                   className="text-[10px] gap-1 h-5 border-orange-400"
                 >
                   <AlertTriangle className="h-3 w-3 text-orange-500" />
-                  {summary.conflicts} conflict
+                  {t('syncDialog.labels.conflictCount', { count: summary.conflicts })}
                 </Badge>
               )}
               <span className="text-muted-foreground text-[10px] ml-auto">
-                {formatSize(summary.totalBytes)} total
+                {t('syncDialog.labels.total', { size: formatSize(summary.totalBytes) })}
               </span>
             </div>
 
@@ -700,7 +700,7 @@ export function SyncDialog({
                 disabled={isBusy}
               >
                 <CheckCheck className="h-3 w-3 mr-1" />
-                Select all
+                {t('syncDialog.labels.selectAll')}
               </Button>
               <Button
                 variant="ghost"
@@ -709,7 +709,7 @@ export function SyncDialog({
                 onClick={selectNone}
                 disabled={isBusy}
               >
-                Deselect all
+                {t('syncDialog.labels.deselectAll')}
               </Button>
               <div className="flex items-center gap-1 ml-auto">
                 <Checkbox
@@ -722,7 +722,7 @@ export function SyncDialog({
                   htmlFor="show-skipped"
                   className="text-[10px] text-muted-foreground"
                 >
-                  Show identical
+                  {t('syncDialog.labels.showIdentical')}
                 </Label>
               </div>
             </div>
@@ -741,16 +741,16 @@ export function SyncDialog({
                   <tr className="border-b text-muted-foreground">
                     <th className="px-1 py-0.5" />
                     <th className="text-left px-2 py-0.5 font-medium">
-                      Path
+                      {t('syncDialog.labels.path')}
                     </th>
                     <th className="text-center px-1 py-0.5 font-medium">
-                      Action
+                      {t('syncDialog.action')}
                     </th>
                     <th className="text-right px-2 py-0.5 font-medium">
-                      Local
+                      {t('syncDialog.labels.local')}
                     </th>
                     <th className="text-right px-2 py-0.5 font-medium">
-                      Remote
+                      {t('syncDialog.labels.remote')}
                     </th>
                   </tr>
                 </thead>
@@ -822,8 +822,8 @@ export function SyncDialog({
                         className="text-center py-6 text-muted-foreground"
                       >
                         {entries.length === 0
-                          ? "Run comparison to see differences"
-                          : "All files are identical ✓"}
+                          ? t('syncDialog.labels.runComparison')
+                          : t('syncDialog.labels.allIdentical')}
                       </td>
                     </tr>
                   )}
@@ -839,8 +839,8 @@ export function SyncDialog({
             <div className="flex items-center justify-between text-xs text-muted-foreground">
               <span>
                 {progress.phase === "comparing"
-                  ? "Comparing directories…"
-                  : `Syncing: ${progress.currentItem ?? ""}`}
+                  ? t('syncDialog.labels.comparing')
+                  : t('syncDialog.labels.currentItem', { name: progress.currentItem ?? '' })}
               </span>
               <span>
                 {progress.processedItems}/{progress.totalItems}
@@ -881,7 +881,7 @@ export function SyncDialog({
             <RefreshCw
               className={`h-4 w-4 mr-1 ${progress.phase === "comparing" ? "animate-spin" : ""}`}
             />
-            {compared ? "Re-compare" : "Compare"}
+            {compared ? t('syncDialog.labels.recompare') : t('syncDialog.labels.compare')}
           </Button>
           {compared && (
             <Button
@@ -893,7 +893,7 @@ export function SyncDialog({
               }
             >
               <Play className="h-4 w-4 mr-1" />
-              Sync ({entries.filter((e) => e.checked).length} items)
+              {t('syncDialog.labels.syncItems', { count: entries.filter((entry) => entry.checked).length })}
             </Button>
           )}
         </DialogFooter>

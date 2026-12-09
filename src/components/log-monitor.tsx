@@ -737,7 +737,7 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey }
                   size="sm"
                   className="h-7 px-1.5 text-xs shrink-0 gap-0.5"
                 >
-                  {refreshInterval}s
+                  {t('logMonitor.intervalSeconds', { seconds: refreshInterval })}
                   <ChevronDown className="h-2.5 w-2.5" />
                 </Button>
               </PopoverTrigger>

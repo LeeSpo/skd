@@ -1,6 +1,6 @@
 const DRAFT_KEY_PREFIX = 'skd-compose-draft-';
 
-function draftKey(connectionId: string): string {
+function draftKey(connectionId: string): `skd-compose-draft-${string}` {
   return `${DRAFT_KEY_PREFIX}${connectionId}`;
 }
 

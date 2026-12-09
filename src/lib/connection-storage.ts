@@ -426,7 +426,7 @@ export class ConnectionStorageManager {
       : connection);
 
     // Both keys are prepared before writing; restore the exact snapshots on failure.
-    const snapshots = [CONNECTIONS_STORAGE_KEY, FOLDERS_STORAGE_KEY]
+    const snapshots = ([CONNECTIONS_STORAGE_KEY, FOLDERS_STORAGE_KEY] as const)
       .map((key) => ({ key, value: localStorage.getItem(key) }));
     try {
       localStorage.setItem(FOLDERS_STORAGE_KEY, JSON.stringify(orderedFolders));

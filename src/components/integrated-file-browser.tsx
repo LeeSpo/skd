@@ -1448,7 +1448,7 @@ export function IntegratedFileBrowser(props: IntegratedFileBrowserProps) {
         ? [
             <ContextMenuItem key="open-folder" onClick={() => handleFileDoubleClick(file)}>
               <Folder className="mr-2 h-4 w-4" />
-              Open Folder
+              {t('fileBrowser.openFolder')}
             </ContextMenuItem>,
           ]
         : null;
@@ -1466,7 +1466,7 @@ export function IntegratedFileBrowser(props: IntegratedFileBrowserProps) {
             ? [
                 <ContextMenuItem key="paste" onClick={handlePasteFiles}>
                   <ClipboardPaste className="mr-2 h-4 w-4" />
-                  {t('fileBrowser.contextMenu.paste')} {clipboard.files.length} item(s)
+                  {t('fileBrowser.pasteItems', { count: clipboard.files.length })}
                 </ContextMenuItem>,
               ]
             : []),
@@ -1920,7 +1920,7 @@ export function IntegratedFileBrowser(props: IntegratedFileBrowserProps) {
                 <>
                   <ContextMenuItem onClick={handlePasteFiles}>
                     <ClipboardPaste className="mr-2 h-4 w-4" />
-                    {t('fileBrowser.contextMenu.paste')} {clipboard.files.length} item(s)
+                    {t('fileBrowser.pasteItems', { count: clipboard.files.length })}
                   </ContextMenuItem>
                   <ContextMenuSeparator />
                 </>

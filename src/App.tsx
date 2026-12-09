@@ -1452,7 +1452,7 @@ function AppContent() {
               {/* Terminal Grid Panel */}
               <ResizablePanel id="terminal-grid" order={1} defaultSize={layout.bottomPanelVisible ? 100 - bottomPanelSizing.size : 100} minSize={30}>
                 <TerminalCallbacksProvider value={terminalCallbacks}>
-                  <ErrorBoundary label="Terminal">
+                  <ErrorBoundary label={t('app.terminal')}>
                     <StableTerminalGrid />
                   </ErrorBoundary>
                 </TerminalCallbacksProvider>
@@ -1626,8 +1626,9 @@ function AppContent() {
 }
 
 export default function App() {
+  const { t } = useTranslation();
   return (
-    <ErrorBoundary label="skd">
+    <ErrorBoundary label={t('app.title')}>
       <LayoutProvider>
         <KeyboardInteractiveProvider>
           <ConnectionAttemptProvider>

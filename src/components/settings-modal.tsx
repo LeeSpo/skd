@@ -404,16 +404,16 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="vs-code-dark">VS Code Dark</SelectItem>
-                    <SelectItem value="monokai">Monokai</SelectItem>
-                    <SelectItem value="solarized-dark">Solarized Dark</SelectItem>
-                    <SelectItem value="solarized-light">Solarized Light</SelectItem>
-                    <SelectItem value="dracula">Dracula</SelectItem>
-                    <SelectItem value="one-dark">One Dark</SelectItem>
-                    <SelectItem value="nord">Nord</SelectItem>
-                    <SelectItem value="gruvbox-dark">Gruvbox Dark</SelectItem>
-                    <SelectItem value="tokyo-night">Tokyo Night</SelectItem>
-                    <SelectItem value="matrix">Matrix</SelectItem>
+                    <SelectItem value="vs-code-dark">{t('settings.terminal.themeNames.vs-code-dark')}</SelectItem>
+                    <SelectItem value="monokai">{t('settings.terminal.themeNames.monokai')}</SelectItem>
+                    <SelectItem value="solarized-dark">{t('settings.terminal.themeNames.solarized-dark')}</SelectItem>
+                    <SelectItem value="solarized-light">{t('settings.terminal.themeNames.solarized-light')}</SelectItem>
+                    <SelectItem value="dracula">{t('settings.terminal.themeNames.dracula')}</SelectItem>
+                    <SelectItem value="one-dark">{t('settings.terminal.themeNames.one-dark')}</SelectItem>
+                    <SelectItem value="nord">{t('settings.terminal.themeNames.nord')}</SelectItem>
+                    <SelectItem value="gruvbox-dark">{t('settings.terminal.themeNames.gruvbox-dark')}</SelectItem>
+                    <SelectItem value="tokyo-night">{t('settings.terminal.themeNames.tokyo-night')}</SelectItem>
+                    <SelectItem value="matrix">{t('settings.terminal.themeNames.matrix')}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -769,9 +769,9 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="2">2 spaces</SelectItem>
-                        <SelectItem value="4">4 spaces</SelectItem>
-                        <SelectItem value="8">8 spaces</SelectItem>
+                        <SelectItem value="2">{t('settings.editor.tabSpaces', { count: 2 })}</SelectItem>
+                        <SelectItem value="4">{t('settings.editor.tabSpaces', { count: 4 })}</SelectItem>
+                        <SelectItem value="8">{t('settings.editor.tabSpaces', { count: 8 })}</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>

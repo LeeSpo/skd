@@ -48,10 +48,12 @@ export function TerminalAppearancePreview({ appearance }: { appearance: Terminal
           />
         )}
         <div className="relative z-10">
+          {/* eslint-disable workspace/translated-jsx -- Literal sample terminal output. */}
           <div style={{ color: theme.green }}>user@host</div>
           <div>$ ls -la</div>
           <div style={{ color: theme.blue }}>drwxr-xr-x</div>
           <div style={{ color: theme.yellow }}>-rw-r--r--</div>
+          {/* eslint-enable workspace/translated-jsx */}
         </div>
       </div>
     </div>

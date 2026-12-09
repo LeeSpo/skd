@@ -3,6 +3,7 @@ import tseslint from 'typescript-eslint';
 import reactHooks from 'eslint-plugin-react-hooks';
 import reactRefresh from 'eslint-plugin-react-refresh';
 import globals from 'globals';
+import workspace from './scripts/eslint-workspace-rules.mjs';
 
 export default tseslint.config(
   // ── Ignores ──────────────────────────────────────────────
@@ -80,6 +81,32 @@ export default tseslint.config(
     files: ['src/components/ui/**'],
     rules: {
       'react-hooks/purity': 'off',
+    },
+  },
+
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['src/**/__tests__/**'],
+    plugins: { workspace },
+    rules: {
+      'workspace/storage-key-prefix': 'error',
+      'workspace/translated-jsx': 'error',
+    },
+  },
+  {
+    files: ['src/components/pty-terminal.tsx'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'CallExpression[callee.property.name="onData"] NewExpression[callee.name=/^(TextEncoder|TextDecoder)$/]',
+          message: 'Reuse terminal codecs across input events.',
+        },
+        {
+          selector: 'CallExpression[callee.property.name="onData"] CallExpression[callee.object.name="console"], CallExpression[callee.property.name="onData"] CallExpression[callee.name=/^terminal(Debug|Warn)$/]',
+          message: 'Keep the terminal input callback free of logging.',
+        },
+      ],
     },
   },
 

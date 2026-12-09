@@ -1,5 +1,6 @@
 {
   "common": {
+    "retry": "Retry",
     "cancel": "Cancel",
     "save": "Save",
     "delete": "Delete",
@@ -39,6 +40,12 @@
     "clear": "Clear"
   },
   "app": {
+    "terminal": "Terminal",
+    "boundary": {
+      "labeledError": "{{name}} encountered an error",
+      "error": "Something went wrong",
+      "detail": "An unexpected error occurred"
+    },
     "title": "skd",
     "connectionFailed": "Connection Failed",
     "connectionError": "Connection Error",
@@ -278,6 +285,18 @@
       "lineHeight": "Line Height: {{height}}",
       "letterSpacing": "Letter Spacing: {{spacing}}px",
       "colorTheme": "Color Theme",
+      "themeNames": {
+        "vs-code-dark": "VS Code Dark",
+        "monokai": "Monokai",
+        "solarized-dark": "Solarized Dark",
+        "solarized-light": "Solarized Light",
+        "dracula": "Dracula",
+        "one-dark": "One Dark",
+        "nord": "Nord",
+        "gruvbox-dark": "Gruvbox Dark",
+        "tokyo-night": "Tokyo Night",
+        "matrix": "Matrix"
+      },
       "cursorStyle": "Cursor Style",
       "scrollbackLines": "Scrollback Lines: {{count}}",
       "cursorBlink": "Cursor Blink",
@@ -304,6 +323,7 @@
       "fontFamily": "Font Family",
       "fontSize": "Font Size: {{size}}px",
       "tabSize": "Tab Size: {{size}} spaces",
+      "tabSpaces": "{{count}} spaces",
       "lineNumbers": "Line Numbers",
       "lineNumbersDesc": "Show line numbers in the gutter",
       "wordWrap": "Word Wrap",
@@ -571,6 +591,8 @@
     }
   },
   "fileBrowser": {
+    "openFolder": "Open Folder",
+    "pasteItems": "Paste {{count}} item(s)",
     "connectPrompt": "Connect to SSH to browse remote files",
     "disconnected": "Connection lost to {{name}}",
     "notConnected": "Not Connected",
@@ -780,6 +802,40 @@
     "checkFailedDesc": "Unable to check for updates. Please try again later."
   },
   "syncDialog": {
+    "labels": {
+      "title": "Directory Synchronization",
+      "localDirectory": "Local Directory",
+      "remoteDirectory": "Remote Directory",
+      "localToRemote": "Local → Remote",
+      "remoteToLocal": "Remote → Local",
+      "compareBy": "Compare by",
+      "sizeOnly": "Size only",
+      "dateOnly": "Date only",
+      "sizeAndDate": "Size + Date",
+      "recursive": "Recursive (include subdirectories)",
+      "deleteOrphaned": "Delete orphaned remote files",
+      "exclude": "Exclude",
+      "selectAll": "Select all",
+      "deselectAll": "Deselect all",
+      "showIdentical": "Show identical",
+      "path": "Path",
+      "local": "Local",
+      "remote": "Remote",
+      "uploadCount": "{{count}} upload",
+      "mkdirCount": "{{count}} mkdir",
+      "deleteCount": "{{count}} delete",
+      "downloadCount": "{{count}} download",
+      "identicalCount": "{{count}} identical",
+      "conflictCount": "{{count}} conflict",
+      "total": "{{size}} total",
+      "syncItems": "Sync ({{count}} items)",
+      "compare": "Compare",
+      "recompare": "Re-compare",
+      "runComparison": "Run comparison to see differences",
+      "allIdentical": "All files are identical ✓",
+      "comparing": "Comparing directories…",
+      "currentItem": "Syncing: {{name}}"
+    },
     "title": "Directory Sync",
     "description": "Compare and synchronize directories between local and remote systems.",
     "direction": "Direction",
@@ -1193,6 +1249,7 @@
     "gpuIndex": "GPU {{index}}"
   },
   "logMonitor": {
+    "intervalSeconds": "{{seconds}}s",
     "noSourcesDiscovered": "No log sources discovered",
     "failedToDiscoverSources": "Failed to discover log sources",
     "failedToLoadLog": "Failed to load log",
