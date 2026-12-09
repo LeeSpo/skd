@@ -4618,6 +4618,7 @@ dependencies = [
  "serde_json",
  "subtle",
  "suppaftp",
+ "syn 2.0.117",
  "sys-locale",
  "tauri",
  "tauri-build",

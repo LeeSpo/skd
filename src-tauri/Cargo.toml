@@ -48,6 +48,7 @@ trash = "5"
 
 [dev-dependencies]
 keyring = { version = "3.6", default-features = false }
+syn = { version = "2", features = ["full", "visit"] }
 
 # Performance optimization profiles
 [profile.release]
