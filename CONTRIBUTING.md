@@ -80,42 +80,6 @@ cargo clippy -- -D warnings
 
 ---
 
-## Technical & Coding Conventions
-
-### TypeScript & React Frontend
-
-- **Component & File Naming**: Use PascalCase for components (`PtyTerminal.tsx`, `GridRenderer.tsx`) and kebab-case for filenames (`pty-terminal.tsx`, `grid-renderer.tsx`).
-- **Path Alias**: Always use `@/` for imports relative to `src/` (e.g. `import { cn } from '@/lib/utils'`).
-- **Styling**: Tailwind CSS with Radix UI primitives (`@radix-ui/*`) and the `cn()` class-merging helper.
-- **Internationalization (i18n)**:
-  - All user-facing strings must use `react-i18next` (`useTranslation()`).
-  - Source strings are maintained in `src/locales/en.json`.
-  - **Never hardcode user-facing strings** in JSX, dialog titles, toast messages, tooltips, or placeholders.
-  - Do not translate protocol names (`"SSH"`, `"SFTP"`) or Rust error details.
-- **Terminal (xterm.js) Input Guidelines**:
-  - IME / Input Method: `attachCustomKeyEventHandler` must early-return `true` when `event.isComposing || event.keyCode === 229` to avoid swallowing or duplicating candidate selections (e.g. CJK typing).
-  - React Event Handling: Never call `e.preventDefault()` on keydown events that target xterm's hidden `<textarea>`.
-  - Performance: Avoid allocations (e.g. `new TextEncoder()`) and `console.log()` calls inside hot `onData` handlers.
-- **Tauri Window & Dialog Centering**:
-  - Standard shadcn `top-[50%] translate-y-[-50%]` centering can push tall dialogs outside the Tauri webview bounds. Override tall or dynamic dialogs with `!inset-0 !m-auto`.
-  - Avoid `h-fit` on flex containers with `flex-1` children, as it collapses children height to zero.
-
-### Rust Backend
-
-- **Structure**:
-  - Tauri commands: `src-tauri/src/commands.rs` (registered in `src-tauri/src/lib.rs`).
-  - SSH subsystem: `src-tauri/src/ssh/`.
-  - Local shell subsystem: `src-tauri/src/local_shell/`.
-  - Connection lifecycle & state: `src-tauri/src/connection_manager.rs`.
-  - PTY WebSocket streaming: `src-tauri/src/websocket_server.rs`.
-- **Error Handling**: Use `anyhow::Result` internally, and convert to `Result<T, String>` at the `#[tauri::command]` IPC interface. Avoid `unwrap()` or `expect()` in production paths.
-- **Concurrency & State**:
-  - Thread-safe state uses `Arc<RwLock<HashMap<...>>>`.
-  - PTY sessions stream bidirectional data over WebSocket (ports 9001–9010) using tagged `WsMessage` enums with generation counters (`StartPty`, `Input`, `Output`, `Resize`, `Close`) to prevent stale close races.
-  - Support `CancellationToken` for pending SSH connection cancellations.
-
----
-
 ## Version Bumping & Release Process
 
 Version numbers are synchronized across `package.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`.
@@ -164,12 +128,11 @@ Before pushing, edit `CHANGELOG.md` to document the actual changes, then amend t
    ```bash
    git checkout -b feat/my-new-feature
    ```
-2. Make your changes following the coding conventions above.
-3. Write or update unit tests to cover your changes.
-4. Run all local validation checks (linting, type checks, Vitest, Rust cargo tests/clippy/fmt).
-5. Format your commit messages using Conventional Commits (e.g. `feat:`, `fix:`, `refactor:`, `docs:`, `test:`, `chore:`).
-6. Push to your fork and submit a Pull Request to `main`.
-7. Provide a clear summary of your changes, motivation, user-visible impact, and verification steps in the PR description.
+2. Write or update unit tests to cover your changes.
+3. Run all local validation checks (linting, type checks, Vitest, Rust cargo tests/clippy/fmt).
+4. Format your commit messages using Conventional Commits (e.g. `feat:`, `fix:`, `refactor:`, `docs:`, `test:`, `chore:`).
+5. Push to your fork and submit a Pull Request to `main`.
+6. Provide a clear summary of your changes, motivation, user-visible impact, and verification steps in the PR description.
 
 ---
 
