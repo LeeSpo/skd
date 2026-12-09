@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import { resolveMonospaceFont } from '@/lib/monospace-fonts';
 import {
   getThemeAwareTerminalTheme,
   terminalBackgroundSize,
@@ -21,7 +22,7 @@ export function TerminalAppearancePreview({ appearance }: { appearance: Terminal
         aria-label={t('settings.appearance.preview')}
         className="relative overflow-hidden rounded p-3 font-mono text-sm"
         style={{
-          fontFamily: appearance.fontFamily,
+          fontFamily: resolveMonospaceFont(appearance.localFontFamily),
           fontSize: `${appearance.fontSize}px`,
           lineHeight: appearance.lineHeight,
           letterSpacing: `${appearance.letterSpacing}px`,

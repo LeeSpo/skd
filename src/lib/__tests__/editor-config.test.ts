@@ -1,16 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_EDITOR_CONFIG,
-  DEFAULT_EDITOR_FONT,
   isBracketMatchingEnabled,
   loadEditorConfig,
-  normalizeEditorFont,
 } from '../editor-config';
+import { DEFAULT_MONOSPACE_FONT, resolveMonospaceFont } from '../monospace-fonts';
 
 describe('editor config', () => {
-  it('defaults to an installed monospace stack', () => {
-    expect(DEFAULT_EDITOR_CONFIG.fontFamily).toBe(DEFAULT_EDITOR_FONT);
-    expect(DEFAULT_EDITOR_FONT).toBe('Menlo, Monaco, monospace');
+  afterEach(() => localStorage.removeItem('skd-editor-config'));
+
+  it('defaults to the shared multilingual stack', () => {
+    expect(DEFAULT_EDITOR_CONFIG.fontFamily).toBe(DEFAULT_MONOSPACE_FONT);
   });
 
   it('follows only the bracket-matching switch', () => {
@@ -25,11 +25,23 @@ describe('editor config', () => {
       bracketMatching: false,
     }));
 
-    expect(normalizeEditorFont("'JetBrains Mono', monospace")).toBe(DEFAULT_EDITOR_FONT);
     expect(loadEditorConfig()).toMatchObject({
-      fontFamily: DEFAULT_EDITOR_FONT,
+      fontFamily: DEFAULT_MONOSPACE_FONT,
       bracketMatching: false,
     });
-    localStorage.removeItem('skd-editor-config');
+    expect(loadEditorConfig().localFontFamily).toBeUndefined();
+  });
+
+  it('migrates the old Menlo default and preserves explicit legacy choices', () => {
+    localStorage.setItem('skd-editor-config', JSON.stringify({ fontFamily: 'Menlo, Monaco, monospace' }));
+    expect(loadEditorConfig().localFontFamily).toBeUndefined();
+
+    localStorage.setItem('skd-editor-config', JSON.stringify({ fontFamily: "'Courier New', monospace" }));
+    expect(loadEditorConfig().localFontFamily).toBe('Courier New');
+  });
+
+  it('quotes a local family as one CSS value and keeps the fallback stack', () => {
+    expect(resolveMonospaceFont('A "Mono"\\, B')).toBe(`"A \\"Mono\\"\\\\, B", ${DEFAULT_MONOSPACE_FONT}`);
+    expect(resolveMonospaceFont('Broken\nName')).toBe(DEFAULT_MONOSPACE_FONT);
   });
 });

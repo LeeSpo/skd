@@ -3878,3 +3878,20 @@ pub async fn get_window_appearance(
     .map_err(|error| error.to_string())?;
     receiver.await.map_err(|error| error.to_string())
 }
+
+#[tauri::command]
+pub async fn list_installed_monospace_fonts(
+    window: tauri::WebviewWindow,
+) -> Result<Vec<String>, String> {
+    if window.label() != "main" {
+        return Err("Installed fonts are only available in the main window".to_string());
+    }
+
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    window
+        .run_on_main_thread(move || {
+            let _ = sender.send(crate::installed_fonts::monospace_families());
+        })
+        .map_err(|error| error.to_string())?;
+    receiver.await.map_err(|error| error.to_string())?
+}

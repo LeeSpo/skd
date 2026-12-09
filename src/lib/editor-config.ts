@@ -5,11 +5,7 @@
  * Consumed by `CodeEditor`; theme lives in Settings → Appearance, text and behavior in Editor.
  */
 
-import {
-  COURIER_NEW_TERMINAL_FONT,
-  MACOS_MULTILINGUAL_TERMINAL_FONT,
-  MONACO_TERMINAL_FONT,
-} from './terminal-config';
+import { DEFAULT_MONOSPACE_FONT, migrateMonospaceFont } from './monospace-fonts';
 
 // ---------- Types ----------
 
@@ -20,6 +16,7 @@ export interface EditorConfig {
   fontSize: number;
   /** CSS font-family string */
   fontFamily: string;
+  localFontFamily?: string;
   /** Show line number gutter */
   lineNumbers: boolean;
   /** Soft-wrap long lines */
@@ -36,23 +33,10 @@ export interface EditorConfig {
 
 // ---------- Defaults ----------
 
-export const DEFAULT_EDITOR_FONT = "Menlo, Monaco, monospace";
-
-const SUPPORTED_EDITOR_FONTS = new Set<string>([
-  MACOS_MULTILINGUAL_TERMINAL_FONT,
-  DEFAULT_EDITOR_FONT,
-  MONACO_TERMINAL_FONT,
-  COURIER_NEW_TERMINAL_FONT,
-]);
-
-export function normalizeEditorFont(fontFamily: string): string {
-  return SUPPORTED_EDITOR_FONTS.has(fontFamily) ? fontFamily : DEFAULT_EDITOR_FONT;
-}
-
 export const DEFAULT_EDITOR_CONFIG: EditorConfig = {
   theme: "oneDark",
   fontSize: 14,
-  fontFamily: DEFAULT_EDITOR_FONT,
+  fontFamily: DEFAULT_MONOSPACE_FONT,
   lineNumbers: true,
   wordWrap: true,
   tabSize: 2,
@@ -76,7 +60,7 @@ export function loadEditorConfig(): EditorConfig {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<EditorConfig>;
       const merged = { ...DEFAULT_EDITOR_CONFIG, ...parsed };
-      return { ...merged, fontFamily: normalizeEditorFont(merged.fontFamily) };
+      return { ...merged, ...migrateMonospaceFont(merged) };
     }
   } catch {
     // Fall through to defaults

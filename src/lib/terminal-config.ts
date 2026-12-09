@@ -1,5 +1,6 @@
 // Terminal configuration and utilities
 import { ITerminalOptions, ITheme } from '@xterm/xterm';
+import { DEFAULT_MONOSPACE_FONT, migrateMonospaceFont, resolveMonospaceFont } from './monospace-fonts';
 import { normalizeColorPalette, PALETTE_TERMINAL_THEMES } from './utils';
 
 export interface TerminalConfig {
@@ -17,6 +18,7 @@ export interface TerminalConfig {
 export interface TerminalAppearanceSettings {
   fontSize: number;
   fontFamily: string;
+  localFontFamily?: string;
   lineHeight: number;
   letterSpacing: number;
   cursorStyle: 'block' | 'underline' | 'bar';
@@ -34,67 +36,14 @@ export interface TerminalAppearanceSettings {
   backgroundImagePosition: 'cover' | 'contain' | 'center' | 'tile';
 }
 
-/** Legacy default — Latin-only; missing glyphs for CJK/Emoji in xterm WebGL. */
-export const LEGACY_LATIN_ONLY_TERMINAL_FONT =
-  'Menlo, Monaco, "Courier New", monospace';
-
-/**
- * macOS system font stack with per-glyph fallback (Canvas renderer).
- * Matches Terminal.app behaviour: Menlo for Latin, Hiragino/PingFang for CJK.
- */
-export const MACOS_MULTILINGUAL_TERMINAL_FONT = [
-  'Menlo',
-  'Hiragino Kaku Gothic ProN',
-  'Hiragino Sans',
-  'PingFang SC',
-  'PingFang TC',
-  'Apple SD Gothic Neo',
-  'Yu Gothic UI',
-  'Apple Color Emoji',
-  'monospace',
-]
-  .map((f) => (f.includes(' ') ? `"${f}"` : f))
-  .join(', ');
-
-const LEGACY_LATIN_ONLY_FONT_VARIANTS = new Set([
-  LEGACY_LATIN_ONLY_TERMINAL_FONT,
-  "Menlo, Monaco, 'Courier New', monospace",
-]);
-
-export function isLegacyLatinOnlyFontFamily(fontFamily: string): boolean {
-  return LEGACY_LATIN_ONLY_FONT_VARIANTS.has(fontFamily);
-}
-
-/** Explicit Menlo choice. Distinct from the legacy default stack, which still migrates. */
-export const MENLO_TERMINAL_FONT = 'Menlo, monospace';
-export const MONACO_TERMINAL_FONT = 'Monaco, monospace';
-export const COURIER_NEW_TERMINAL_FONT = "'Courier New', monospace";
-
-const SUPPORTED_TERMINAL_FONTS = new Set<string>([
-  MACOS_MULTILINGUAL_TERMINAL_FONT,
-  MENLO_TERMINAL_FONT,
-  MONACO_TERMINAL_FONT,
-  COURIER_NEW_TERMINAL_FONT,
-]);
-
-export function isSupportedTerminalFont(fontFamily: string): boolean {
-  return SUPPORTED_TERMINAL_FONTS.has(fontFamily);
-}
-
 export function migrateAppearanceSettings(
   settings: TerminalAppearanceSettings,
 ): TerminalAppearanceSettings {
-  let migrated = { ...settings };
-
-  if (isLegacyLatinOnlyFontFamily(migrated.fontFamily) || !isSupportedTerminalFont(migrated.fontFamily)) {
-    migrated = { ...migrated, fontFamily: MACOS_MULTILINGUAL_TERMINAL_FONT };
-  }
-
-  if (migrated.useWebglRenderer === undefined) {
-    migrated = { ...migrated, useWebglRenderer: false };
-  }
-
-  return migrated;
+  return {
+    ...settings,
+    ...migrateMonospaceFont(settings),
+    useWebglRenderer: settings.useWebglRenderer ?? false,
+  };
 }
 
 /** Base64 of a larger file blows the localStorage quota and fails the whole save. */
@@ -386,7 +335,7 @@ export const terminalThemes: Record<string, ITheme> = {
 
 export const defaultAppearanceSettings: TerminalAppearanceSettings = {
   fontSize: 14,
-  fontFamily: MACOS_MULTILINGUAL_TERMINAL_FONT,
+  fontFamily: DEFAULT_MONOSPACE_FONT,
   lineHeight: 1.2,
   letterSpacing: 0,
   cursorStyle: 'block',
@@ -406,7 +355,7 @@ export const defaultAppearanceSettings: TerminalAppearanceSettings = {
 export const defaultTerminalOptions: ITerminalOptions = {
   cursorBlink: true,
   cursorStyle: 'block',
-  fontFamily: MACOS_MULTILINGUAL_TERMINAL_FONT,
+  fontFamily: DEFAULT_MONOSPACE_FONT,
   fontSize: 14,
   lineHeight: 1.2,
   letterSpacing: 0,
@@ -434,7 +383,7 @@ export function getTerminalOptions(appearance: TerminalAppearanceSettings): ITer
   return {
     ...defaultTerminalOptions,
     fontSize: appearance.fontSize,
-    fontFamily: appearance.fontFamily,
+    fontFamily: resolveMonospaceFont(appearance.localFontFamily),
     lineHeight: appearance.lineHeight,
     letterSpacing: appearance.letterSpacing,
     cursorStyle: appearance.cursorStyle,
@@ -593,7 +542,7 @@ export function getThemeAwareTerminalOptions(appearance: TerminalAppearanceSetti
   return {
     ...defaultTerminalOptions,
     fontSize: appearance.fontSize,
-    fontFamily: appearance.fontFamily,
+    fontFamily: resolveMonospaceFont(appearance.localFontFamily),
     lineHeight: appearance.lineHeight,
     letterSpacing: appearance.letterSpacing,
     cursorStyle: appearance.cursorStyle,

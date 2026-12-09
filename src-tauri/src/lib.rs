@@ -5,6 +5,7 @@ mod connection_manager;
 mod credential_store;
 mod file_move;
 mod ftp_client;
+mod installed_fonts;
 mod known_hosts;
 mod local_shell;
 mod native_file_drag;
@@ -332,6 +333,7 @@ pub fn run() {
         .manage(open_folders::OpenFolders::default())
         .invoke_handler(tauri::generate_handler![
             commands::get_window_appearance,
+            commands::list_installed_monospace_fonts,
             commands::take_open_folders,
             commands::read_clipboard_text,
             commands::write_clipboard_text,

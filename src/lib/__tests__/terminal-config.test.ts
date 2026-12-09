@@ -5,16 +5,15 @@ import {
   defaultTerminalOptions,
   getThemeAwareTerminalTheme,
   getTerminalOptions,
-  isLegacyLatinOnlyFontFamily,
-  LEGACY_LATIN_ONLY_TERMINAL_FONT,
   loadAppearanceSettings,
-  MACOS_MULTILINGUAL_TERMINAL_FONT,
-  MENLO_TERMINAL_FONT,
   terminalBackgroundSize,
   migrateAppearanceSettings,
   terminalThemes,
   terminalContainerBackground,
 } from '../terminal-config';
+import { DEFAULT_MONOSPACE_FONT } from '../monospace-fonts';
+
+const LEGACY_LATIN_ONLY_TERMINAL_FONT = 'Menlo, Monaco, "Courier New", monospace';
 
 describe('terminal multilingual font configuration', () => {
   beforeEach(() => {
@@ -26,10 +25,10 @@ describe('terminal multilingual font configuration', () => {
   });
 
   it('defaults to the macOS multilingual font stack', () => {
-    expect(defaultAppearanceSettings.fontFamily).toBe(MACOS_MULTILINGUAL_TERMINAL_FONT);
+    expect(defaultAppearanceSettings.fontFamily).toBe(DEFAULT_MONOSPACE_FONT);
     expect(defaultAppearanceSettings.useWebglRenderer).toBe(false);
     expect(defaultTerminalOptions.rescaleOverlappingGlyphs).toBe(true);
-    expect(defaultTerminalOptions.fontFamily).toBe(MACOS_MULTILINGUAL_TERMINAL_FONT);
+    expect(defaultTerminalOptions.fontFamily).toBe(DEFAULT_MONOSPACE_FONT);
   });
 
   it('forces Option-click selection so TUI mouse mode still allows copy', () => {
@@ -37,12 +36,6 @@ describe('terminal multilingual font configuration', () => {
     expect(getTerminalOptions(defaultAppearanceSettings).macOptionClickForcesSelection).toBe(true);
     expect(defaultTerminalOptions.altClickMovesCursor).toBe(false);
     expect(getTerminalOptions(defaultAppearanceSettings).altClickMovesCursor).toBe(false);
-  });
-
-  it('detects legacy Latin-only font stacks', () => {
-    expect(isLegacyLatinOnlyFontFamily(LEGACY_LATIN_ONLY_TERMINAL_FONT)).toBe(true);
-    expect(isLegacyLatinOnlyFontFamily("Menlo, Monaco, 'Courier New', monospace")).toBe(true);
-    expect(isLegacyLatinOnlyFontFamily(MACOS_MULTILINGUAL_TERMINAL_FONT)).toBe(false);
   });
 
   it('migrates saved Latin-only font settings to the multilingual stack', () => {
@@ -55,8 +48,8 @@ describe('terminal multilingual font configuration', () => {
     );
 
     const loaded = loadAppearanceSettings();
-    expect(loaded.fontFamily).toBe(MACOS_MULTILINGUAL_TERMINAL_FONT);
-    expect(getTerminalOptions(loaded).fontFamily).toBe(MACOS_MULTILINGUAL_TERMINAL_FONT);
+    expect(loaded.fontFamily).toBe(DEFAULT_MONOSPACE_FONT);
+    expect(getTerminalOptions(loaded).fontFamily).toBe(DEFAULT_MONOSPACE_FONT);
   });
 
   it('defaults useWebglRenderer when missing from saved settings', () => {
@@ -66,17 +59,18 @@ describe('terminal multilingual font configuration', () => {
     expect(loadAppearanceSettings().useWebglRenderer).toBe(false);
   });
 
-  it('preserves an explicit Menlo choice', () => {
-    const customFont = MENLO_TERMINAL_FONT;
+  it('preserves an explicit legacy Menlo choice as a local family', () => {
     localStorage.setItem(
       'terminalAppearance',
       JSON.stringify({
         ...defaultAppearanceSettings,
-        fontFamily: customFont,
+        fontFamily: 'Menlo, monospace',
       }),
     );
 
-    expect(loadAppearanceSettings().fontFamily).toBe(customFont);
+    const appearance = loadAppearanceSettings();
+    expect(appearance.localFontFamily).toBe('Menlo');
+    expect(getTerminalOptions(appearance).fontFamily).toBe(`"Menlo", ${DEFAULT_MONOSPACE_FONT}`);
   });
 
   it('replaces uninstalled font choices with the multilingual stack', () => {
@@ -85,7 +79,7 @@ describe('terminal multilingual font configuration', () => {
       fontFamily: "'JetBrains Mono', monospace",
     });
 
-    expect(migrated.fontFamily).toBe(MACOS_MULTILINGUAL_TERMINAL_FONT);
+    expect(migrated.fontFamily).toBe(DEFAULT_MONOSPACE_FONT);
   });
 
   it('uses a valid background-size for center and tile', () => {
@@ -102,7 +96,7 @@ describe('terminal multilingual font configuration', () => {
       useWebglRenderer: true,
     });
 
-    expect(migrated.fontFamily).toBe(MACOS_MULTILINGUAL_TERMINAL_FONT);
+    expect(migrated.fontFamily).toBe(DEFAULT_MONOSPACE_FONT);
     expect(migrated.useWebglRenderer).toBe(true);
   });
 

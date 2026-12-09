@@ -6,6 +6,7 @@ import { syntaxHighlighting, defaultHighlightStyle, indentOnInput, bracketMatchi
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { loadEditorConfig, EDITOR_CONFIG_CHANGED_EVENT, isBracketMatchingEnabled, type EditorConfig } from "@/lib/editor-config";
+import { resolveMonospaceFont } from "@/lib/monospace-fonts";
 
 type LanguageLoader = () => Promise<Extension | null>;
 
@@ -176,7 +177,7 @@ export function CodeEditor({
       EditorState.tabSize.of(editorConfig.tabSize),
       EditorView.theme({
         ".cm-scroller": {
-          fontFamily: editorConfig.fontFamily,
+          fontFamily: resolveMonospaceFont(editorConfig.localFontFamily),
           fontSize: `${editorConfig.fontSize}px`,
         },
       }),

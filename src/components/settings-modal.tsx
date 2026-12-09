@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { MonospaceFontSelect } from '@/components/monospace-font-select';
 import { TerminalAppearancePreview } from '@/components/terminal-appearance-preview';
 import { useBlocksTerminalTransparency } from '@/lib/use-window-appearance';
 import { DEFAULT_CONNECTION_TIMEOUT_SECS } from '@/lib/connection-settings';
+import { listInstalledMonospaceFonts } from '@/lib/monospace-fonts';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from './ui/dialog';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -34,10 +36,6 @@ import {
   loadAppearanceSettings,
   saveAppearanceSettings,
   dispatchTerminalAppearanceChanged,
-  MACOS_MULTILINGUAL_TERMINAL_FONT,
-  MENLO_TERMINAL_FONT,
-  MONACO_TERMINAL_FONT,
-  COURIER_NEW_TERMINAL_FONT,
   MAX_TERMINAL_BACKGROUND_IMAGE_BYTES,
   MIN_TERMINAL_SCROLLBACK,
   MAX_TERMINAL_SCROLLBACK,
@@ -66,7 +64,6 @@ import {
   saveEditorConfig,
   dispatchEditorConfigChanged,
   DEFAULT_EDITOR_CONFIG,
-  DEFAULT_EDITOR_FONT,
   EDITOR_THEMES,
   type EditorConfig,
 } from '@/lib/editor-config';
@@ -139,6 +136,7 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
   const { t } = useTranslation();
   const [terminalAppearance, setTerminalAppearance] = useState<TerminalAppearanceSettings>(defaultAppearanceSettings);
   const [editorConfig, setEditorConfig] = useState<EditorConfig>(DEFAULT_EDITOR_CONFIG);
+  const [installedFonts, setInstalledFonts] = useState<string[] | null>(null);
   const originalPaletteRef = useRef<ColorPalette>(getSavedColorPalette());
   const originalThemeRef = useRef<ThemeMode>(getSavedTheme());
   const preserveDraftRef = useRef(false);
@@ -187,6 +185,16 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
         // Ignore parsing errors
       }
     }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+
+    let cancelled = false;
+    void listInstalledMonospaceFonts().then((fonts) => {
+      if (!cancelled) setInstalledFonts(fonts);
+    });
+    return () => { cancelled = true; };
   }, [open]);
 
   const updateTerminalAppearance = <K extends keyof TerminalAppearanceSettings>(
@@ -587,36 +595,13 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
             </Button>
             <FormSection title={t('settings.terminal.appearance')} footer={t('settings.terminal.appearanceDesc')}>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="settings-terminal-fontFamily">{t('settings.terminal.fontFamily')}</Label>
-                    <Select
-                      value={terminalAppearance.fontFamily}
-                      onValueChange={(value) => updateTerminalAppearance('fontFamily', value)}
-                    >
-                      <SelectTrigger id="settings-terminal-fontFamily">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value={MACOS_MULTILINGUAL_TERMINAL_FONT}>
-                          {t('settings.terminal.fontSystemMultilingual')}
-                        </SelectItem>
-                        <SelectItem value={MENLO_TERMINAL_FONT}>
-                          {t('settings.terminal.fontMenlo')}
-                        </SelectItem>
-                        <SelectItem value={MONACO_TERMINAL_FONT}>
-                          {t('settings.terminal.fontMonaco')}
-                        </SelectItem>
-                        <SelectItem value={COURIER_NEW_TERMINAL_FONT}>
-                          {t('settings.terminal.fontCourierNew')}
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                    {terminalAppearance.fontFamily !== MACOS_MULTILINGUAL_TERMINAL_FONT && (
-                      <p className="text-xs text-muted-foreground">
-                        {t('settings.terminal.latinFontCjkWarning')}
-                      </p>
-                    )}
-                  </div>
+                  <MonospaceFontSelect
+                    id="settings-terminal-fontFamily"
+                    label={t('settings.terminal.fontFamily')}
+                    selected={terminalAppearance.localFontFamily}
+                    installedFonts={installedFonts}
+                    onChange={(name) => updateTerminalAppearance('localFontFamily', name)}
+                  />
                   <div className="space-y-2">
                     <Label id="settings-terminal-fontSize-label">{t('settings.terminal.fontSize', { size: terminalAppearance.fontSize })}</Label>
                     <Slider aria-labelledby="settings-terminal-fontSize-label"
@@ -721,31 +706,13 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
             <FormSection title={t('settings.editor.title')} footer={t('settings.editor.desc')}>
                 {/* Font */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="settings-editor-fontFamily">{t('settings.editor.fontFamily')}</Label>
-                    <Select
-                      value={editorConfig.fontFamily}
-                      onValueChange={(value) => setEditorConfig(prev => ({ ...prev, fontFamily: value }))}
-                    >
-                      <SelectTrigger id="settings-editor-fontFamily">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value={MACOS_MULTILINGUAL_TERMINAL_FONT}>
-                          {t('settings.terminal.fontSystemMultilingual')}
-                        </SelectItem>
-                        <SelectItem value={DEFAULT_EDITOR_FONT}>
-                          {t('settings.terminal.fontMenlo')}
-                        </SelectItem>
-                        <SelectItem value={MONACO_TERMINAL_FONT}>
-                          {t('settings.terminal.fontMonaco')}
-                        </SelectItem>
-                        <SelectItem value={COURIER_NEW_TERMINAL_FONT}>
-                          {t('settings.terminal.fontCourierNew')}
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
+                  <MonospaceFontSelect
+                    id="settings-editor-fontFamily"
+                    label={t('settings.editor.fontFamily')}
+                    selected={editorConfig.localFontFamily}
+                    installedFonts={installedFonts}
+                    onChange={(name) => setEditorConfig(prev => ({ ...prev, localFontFamily: name }))}
+                  />
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
