@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-09
+
+### Added
+
+- **Installed Monospace Fonts**: Editor and terminal appearance settings now list the monospace fonts installed on this Mac instead of a fixed Menlo/Monaco/Courier preset list. The editor and terminal keep independent font choices, earlier fixed-font selections are migrated automatically, and a saved font that is no longer installed falls back to the system multilingual font.
+- **Local Terminal Tabs from Dropped Folders**: Dropping a folder onto the workspace (or opening it with skd) now opens a local terminal tab rooted at that folder.
+
+### Fixed
+
+- **Floating Surface Materials**: Menus, command menus and sheets now use an opaque surface until the native macOS material is available, instead of always applying backdrop blur.
+- **Stale Terminal Session Restoration**: Removed restoration of stale terminal sessions, so reopened workspaces no longer resurrect outdated session state.
+
+
 ## [1.2.1] - 2026-11-21
 
 ### Fixed
