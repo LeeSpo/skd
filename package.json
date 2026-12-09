@@ -8,7 +8,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "test": "vitest --run",
-    "lint": "eslint src/",
+    "lint": "bun scripts/check-frontend-layout.mjs && eslint src/",
     "lint:fix": "eslint src/ --fix",
     "tauri": "tauri",
     "icon:gen": "tauri icon ./icon.png && rm -rf src-tauri/icons/android src-tauri/icons/ios src-tauri/icons/Square* src-tauri/icons/StoreLogo.png src-tauri/icons/icon.ico src-tauri/icons/64x64.png src-tauri/icons/icon.png",

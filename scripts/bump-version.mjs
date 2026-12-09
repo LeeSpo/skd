@@ -27,6 +27,14 @@ const log = {
 
 // Parse arguments
 const args = process.argv.slice(2);
+if (args.includes('--help') || args.includes('-h')) {
+  console.log('Usage: node scripts/bump-version.mjs [patch|minor|major] [--no-commit] [--skip-changelog]');
+  console.log('Synchronizes package.json, Cargo.toml, Cargo.lock and tauri.conf.json.');
+  console.log('Prompts before applying the bump. Defaults to patch.');
+  console.log('--no-commit       Update files without creating a commit.');
+  console.log('--skip-changelog  Leave CHANGELOG.md unchanged.');
+  process.exit(0);
+}
 const bumpType = args[0] || 'patch';
 const noCommit = args.includes('--no-commit');
 const skipChangelog = args.includes('--skip-changelog');

@@ -27,6 +27,9 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
 
+      - name: Verify version metadata
+        run: bun scripts/check-version.mjs
+
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
@@ -68,13 +71,10 @@ jobs:
         working-directory: src-tauri
         run: cargo test
 
-      # Keep Clippy and formatting advisory; failures remain visible in annotations.
       - name: Clippy
         working-directory: src-tauri
-        continue-on-error: true
         run: cargo clippy -- -D warnings
 
       - name: Format check
         working-directory: src-tauri
-        continue-on-error: true
         run: cargo fmt --check

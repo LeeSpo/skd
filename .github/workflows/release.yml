@@ -85,32 +85,7 @@ jobs:
       - name: Validate version matches tag
         env:
           EXPECTED_VERSION: ${{ needs.resolve.outputs.version }}
-        run: |
-          set -euo pipefail
-
-          PKG_VERSION=$(bun -e "console.log(require('./package.json').version)")
-          TAURI_VERSION=$(bun -e "console.log(require('./src-tauri/tauri.conf.json').version)")
-          CARGO_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)
-
-          echo "Expected (from tag): $EXPECTED_VERSION"
-          echo "package.json:        $PKG_VERSION"
-          echo "tauri.conf.json:     $TAURI_VERSION"
-          echo "Cargo.toml:          $CARGO_VERSION"
-
-          fail=0
-          if [ "$PKG_VERSION" != "$EXPECTED_VERSION" ]; then
-            echo "::error::package.json version ($PKG_VERSION) does not match tag version ($EXPECTED_VERSION)"
-            fail=1
-          fi
-          if [ "$TAURI_VERSION" != "$EXPECTED_VERSION" ]; then
-            echo "::error::tauri.conf.json version ($TAURI_VERSION) does not match tag version ($EXPECTED_VERSION)"
-            fail=1
-          fi
-          if [ "$CARGO_VERSION" != "$EXPECTED_VERSION" ]; then
-            echo "::error::Cargo.toml version ($CARGO_VERSION) does not match tag version ($EXPECTED_VERSION)"
-            fail=1
-          fi
-          exit "$fail"
+        run: bun scripts/check-version.mjs "$EXPECTED_VERSION"
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
