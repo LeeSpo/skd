@@ -13,7 +13,7 @@ let package = Package(
         .target(
             name: "SKDNative",
             dependencies: ["SkdRustFFI", .product(name: "SwiftTerm", package: "SwiftTerm")],
-            resources: [.copy("ChromeIcons")]
+            resources: [.copy("ChromeIcons"), .copy("Appearance.json"), .copy("AppIcon.png")]
         ),
         .executableTarget(name: "SKDNativeMain", dependencies: ["SKDNative"]),
         .executableTarget(
