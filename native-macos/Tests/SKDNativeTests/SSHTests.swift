@@ -34,6 +34,12 @@ struct Checks {
         print("Passed exec stdout, stderr and exit status.")
         try await sftpRoundTripsFiles()
         print("Passed SFTP list, stat, read, write, rename and delete.")
+        try await sftpAdapterRoundTripsAgainstFixture()
+        print("Passed the SFTP adapter round trip.")
+        try await localAdapterRoundTripsInATemporaryDirectory()
+        print("Passed the local adapter round trip.")
+        try await transferBindingCoalescesABurstOfDownloads()
+        print("Passed the coalesced transfer binding.")
         try pagesGroupsAndTabsFollowTauri()
         print("Passed page/group/tab order, split geometry and close semantics.")
         try await markedTextOnlySendsCommittedBytesToItsOwnTerminal()
@@ -773,4 +779,180 @@ private func connectionsAndSettingsFollowTauri() throws {
     for group in workspace.groups.values {
         for tab in group.tabs { tab.pane.disconnect() }
     }
+}
+
+@MainActor
+private func sftpAdapterRoundTripsAgainstFixture() async throws {
+    guard let executable = ProcessInfo.processInfo.environment["SKD_FIXTURE"] else {
+        throw TestFailure(message: "SSH fixture executable is missing")
+    }
+    let fixture = try Fixture(executable: executable)
+    defer { fixture.stop() }
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let session = try await connectToFixture(fixture, knownHosts: directory)
+    let adapter = try await SftpSession(connectionId: "fixture", ssh: session)
+    let root = FileManager.default.temporaryDirectory
+        .appending(path: "skd-adapter-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    try expect(adapter.capabilities == AdapterCapabilities(move: true, createFile: true, copy: true,
+                                                           permissions: true, transfer: true),
+               "Unexpected SFTP capabilities: \(adapter.capabilities)")
+    try expect(adapter.identity == ObjectIdentifier(adapter), "The session identity is not its own object")
+
+    let nested = root.appending(path: "nested", directoryHint: .isDirectory)
+    try await adapter.createDirectory(nested.path)
+    let payload = Data("skd adapter 往返 ✓".utf8)
+    let file = root.appending(path: "hello.txt")
+    try await adapter.createFile(file.path, data: payload)
+
+    let listing = try await adapter.list(root.path)
+    try expect(Set(listing.map(\.name)) == ["hello.txt", "nested"],
+               "list returned \(listing.map(\.name).sorted())")
+    let entry = try await adapter.stat(file.path)
+    try expect(entry.path == file.path && entry.name == "hello.txt" && !entry.isDirectory,
+               "stat returned \(entry)")
+    try expect(entry.size == UInt64(payload.count) && entry.permissions?.count == 9,
+               "stat returned \(entry.size) bytes and permissions \(entry.permissions ?? "nil")")
+    try expect(entry.owner == nil, "SFTP cannot report an owner")
+    try expect((try await adapter.readFile(file.path)) == payload, "readFile returned different bytes")
+
+    try await adapter.writeFile(nested.appending(path: "deep.txt").path, data: Data("deep".utf8))
+    let recursive = try await adapter.listRecursive(root.path, maxDepth: 2)
+    try expect(Set(recursive.map(\.relativePath)) == ["hello.txt", "nested", "nested/deep.txt"],
+               "listRecursive returned \(recursive.map(\.relativePath).sorted())")
+    try expect((try await adapter.listRecursive(root.path, maxDepth: 0)).isEmpty,
+               "A depth of 0 must list nothing")
+
+    let copy = root.appending(path: "copy.txt")
+    try await adapter.copy(file.path, to: copy.path)
+    try expect((try await adapter.readFile(copy.path)) == payload, "copy did not duplicate the bytes")
+
+    let renamed = root.appending(path: "renamed.txt")
+    try await adapter.rename(copy.path, to: renamed.path)
+    try expect(FileManager.default.fileExists(atPath: renamed.path), "rename did not move the file")
+
+    try await adapter.delete(renamed.path, isDirectory: false)
+    try await adapter.delete(nested.appending(path: "deep.txt").path, isDirectory: false)
+    try await adapter.delete(nested.path, isDirectory: true)
+    try expect((try await adapter.list(root.path)).map(\.name) == ["hello.txt"],
+               "delete left entries behind")
+
+    await adapter.close()
+    do {
+        _ = try await adapter.list(root.path)
+        throw TestFailure(message: "A closed session still listed a directory")
+    } catch RemoteSessionError.closed {
+    }
+    await session.close()
+}
+
+@MainActor
+private func localAdapterRoundTripsInATemporaryDirectory() async throws {
+    let root = FileManager.default.temporaryDirectory
+        .appending(path: "skd-local-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let adapter = LocalSession()
+    try expect(adapter.capabilities == AdapterCapabilities(move: true, createFile: true, copy: true,
+                                                           owner: true, permissions: true),
+               "Unexpected local capabilities: \(adapter.capabilities)")
+
+    let nested = root.appending(path: "nested", directoryHint: .isDirectory)
+    try await adapter.createDirectory(nested.path)
+    let payload = Data("skd local 往返 ✓".utf8)
+    let file = root.appending(path: "hello.txt")
+    try await adapter.createFile(file.path, data: payload)
+
+    let listing = try await adapter.list(root.path)
+    try expect(Set(listing.map(\.name)) == ["hello.txt", "nested"],
+               "list returned \(listing.map(\.name).sorted())")
+    let entry = try await adapter.stat(file.path)
+    try expect(!entry.isDirectory && entry.size == UInt64(payload.count), "stat returned \(entry)")
+    try expect(entry.owner != nil, "The local adapter must report an owner")
+    try expect(entry.permissions?.count == 9, "stat returned permissions \(entry.permissions ?? "nil")")
+    try expect(entry.modifiedUnix != nil, "stat must carry a Unix timestamp")
+    try expect((try await adapter.readFile(file.path)) == payload, "readFile returned different bytes")
+
+    try await adapter.writeFile(nested.appending(path: "deep.txt").path, data: Data("deep".utf8))
+    let recursive = try await adapter.listRecursive(root.path, maxDepth: 2)
+    try expect(Set(recursive.map(\.relativePath)) == ["hello.txt", "nested", "nested/deep.txt"],
+               "listRecursive returned \(recursive.map(\.relativePath).sorted())")
+
+    let copy = root.appending(path: "copy.txt")
+    try await adapter.copy(file.path, to: copy.path)
+    try expect((try await adapter.readFile(copy.path)) == payload, "copy did not duplicate the bytes")
+
+    let renamed = root.appending(path: "renamed.txt")
+    try await adapter.rename(copy.path, to: renamed.path)
+    try expect(!FileManager.default.fileExists(atPath: copy.path)
+               && FileManager.default.fileExists(atPath: renamed.path),
+               "rename did not move the file")
+
+    try await adapter.delete(renamed.path, isDirectory: false)
+    try await adapter.delete(nested.appending(path: "deep.txt").path, isDirectory: false)
+    try await adapter.delete(nested.path, isDirectory: true)
+    try expect((try await adapter.list(root.path)).map(\.name) == ["hello.txt"],
+               "delete left entries behind")
+
+    await adapter.close()
+}
+
+@MainActor
+private func transferBindingCoalescesABurstOfDownloads() async throws {
+    guard let executable = ProcessInfo.processInfo.environment["SKD_FIXTURE"] else {
+        throw TestFailure(message: "SSH fixture executable is missing")
+    }
+    let fixture = try Fixture(executable: executable)
+    defer { fixture.stop() }
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let session = try await connectToFixture(fixture, knownHosts: directory)
+    let adapter = try await SftpSession(connectionId: "fixture", ssh: session)
+    let root = FileManager.default.temporaryDirectory
+        .appending(path: "skd-transfer-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let payload = Data("skd transfer 往返 ✓".utf8)
+    let remote = root.appending(path: "remote.txt")
+    try await adapter.createFile(remote.path, data: payload)
+
+    let first = root.appending(path: "first.txt")
+    let second = root.appending(path: "second.txt")
+    let binding = try await TransferBinding(connectionId: "fixture", connectionName: "Fixture",
+                                            session: session)
+    defer { binding.close() }
+
+    for destination in [first, second] {
+        binding.enqueue(NativeTransferInput(
+            id: nil, connectionId: "fixture", connectionName: "Fixture", fileName: "remote.txt",
+            direction: .download, sourcePath: remote.path, destinationPath: destination.path,
+            totalBytes: UInt64(payload.count), source: .browser, ownerId: nil))
+    }
+
+    let queue = nativeTransferQueue()
+    var items: [NativeTransferItem] = []
+    let deadline = Date().addingTimeInterval(20)
+    while Date() < deadline {
+        items = queue.snapshot().items.filter { $0.connectionId == "fixture" }
+        if items.count == 2, items.allSatisfy({ $0.status == .completed || $0.status == .failed }) {
+            break
+        }
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    try expect(items.count == 2, "The batch did not produce two jobs: \(items.map(\.status))")
+    try expect(items.allSatisfy { $0.status == .completed },
+               "A download did not complete: \(items.map { "\($0.fileName): \($0.error ?? "ok")" })")
+    try expect(binding.error == nil, "The drain reported \(binding.error ?? "")")
+    try expect((try Data(contentsOf: first)) == payload && (try Data(contentsOf: second)) == payload,
+               "A downloaded file has the wrong bytes")
+
+    await adapter.close()
+    await session.close()
 }
