@@ -22,6 +22,10 @@ package enum SKDNativeApplication {
 package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     package let workspace: Workspace
     private var window: WorkspaceWindow?
+    private let openFolders = OpenFolders()
+    /// Whether `applicationDidFinishLaunching` ran; folders macOS asks the app
+    /// to open before that wait in the queue for it.
+    private var launched = false
 
     package init(workspace: Workspace? = nil) {
         self.workspace = workspace ?? Workspace()
@@ -57,9 +61,32 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if workspace.connections.connections.isEmpty {
             workspace.connections.importFromInstalledApp()
         }
-        if !workspace.hasAnyTabs { workspace.openLocalTerminal() }
+        // `useOpenFolders` in `src/lib/use-open-folders.ts` drains the queue on
+        // its first read: one local terminal per folder, and a plain one only
+        // when nothing else is open.
+        let folders = openFolders.takePending()
+        for path in folders { workspace.openLocalTerminal(initialDirectory: path) }
+        if folders.isEmpty && !workspace.hasAnyTabs { workspace.openLocalTerminal() }
         workspace.focus(groupId: workspace.activeGroup.id)
         NSApp.activate(ignoringOtherApps: true)
+        launched = true
+    }
+
+    /// `RunEvent::Opened` in `src-tauri/src/lib.rs`: a folder dropped on the
+    /// Dock icon or opened from Finder starts a local terminal there.
+    package func application(_ application: NSApplication, open urls: [URL]) {
+        guard openFolders.enqueue(urls), launched else { return }
+        revealWindow()
+        for path in openFolders.takePending() {
+            workspace.openLocalTerminal(initialDirectory: path)
+        }
+    }
+
+    /// `notify_main_window` in `src-tauri/src/open_folders.rs`.
+    private func revealWindow() {
+        NSApp.activate(ignoringOtherApps: true)
+        window?.deminiaturize(nil)
+        window?.makeKeyAndOrderFront(nil)
     }
 
     package func windowDidResize(_ notification: Notification) { window?.positionTrafficLights() }

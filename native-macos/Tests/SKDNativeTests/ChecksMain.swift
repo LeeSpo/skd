@@ -66,6 +66,8 @@ struct Checks {
         print("Passed compose payload shaping, per-connection drafts and terminal delivery.")
         try await terminalDropsInsertShellEscapedPaths()
         print("Passed shell escaping, terminal drop registration and dropped-path insertion.")
+        try await foldersOpenedByMacOSStartLocalTerminals()
+        print("Passed folder queueing and local terminals that start in the opened folder.")
         try connectionsAndSettingsFollowTauri()
         print("Passed saved connections, tab naming, menu wiring and settings persistence.")
     }

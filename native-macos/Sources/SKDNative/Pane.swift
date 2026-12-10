@@ -109,6 +109,8 @@ package final class Pane {
     private var bridge: Session?
     /// Invalidates a local start whose session is still being created when the pane is torn down.
     private var startToken: UUID?
+    /// The folder a local shell starts in, so a reconnect reopens the same one.
+    private var localDirectory: String?
     private var connectionTask: Task<Void, Never>?
     private var sendTask: Task<Void, Never>?
     /// Whether a session that ends on its own restarts; the workspace copies the
@@ -215,19 +217,22 @@ package final class Pane {
     }
 
     /// Starts a native local PTY session on the pane's own terminal, the way the
-    /// Tauri app opens a local shell tab.
-    package func startLocal() {
+    /// Tauri app opens a local shell tab. A folder macOS asked the app to open
+    /// becomes the shell's working directory.
+    package func startLocal(initialDirectory: String? = nil) {
         guard !busy, !connected else { return }
         busy = true
         fingerprint = nil
         status = "Connecting…"
+        localDirectory = initialDirectory
         let size = gridSize
         let token = UUID()
         startToken = token
         connectionTask = Task { [weak self] in
             do {
                 let session = Session.local(
-                    try await startNativeLocalSession(columns: size.columns, rows: size.rows))
+                    try await startNativeLocalSession(columns: size.columns, rows: size.rows,
+                                                      initialDirectory: initialDirectory))
                 guard let self, startToken == token, !Task.isCancelled else {
                     await session.close()
                     return
@@ -429,7 +434,7 @@ package final class Pane {
         if kind == .local {
             disconnect(message: "Reconnecting…")
             clearScreen()
-            startLocal()
+            startLocal(initialDirectory: localDirectory)
             return
         }
         if let onReconnect {

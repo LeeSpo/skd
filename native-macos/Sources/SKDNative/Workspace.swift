@@ -277,11 +277,21 @@ package final class Workspace {
 
     // MARK: - Tabs
 
-    package func openLocalTerminal() {
-        let tab = WorkspaceTab(id: "local-\(UUID().uuidString)", name: "Local", isLocal: true,
+    /// `openLocalTerminal` in `src/App.tsx`: a folder macOS asked the app to open
+    /// starts the shell there and names the tab after it.
+    package func openLocalTerminal(initialDirectory: String? = nil) {
+        let tab = WorkspaceTab(id: "local-\(UUID().uuidString)",
+                               name: initialDirectory.map(Self.folderName) ?? "Local", isLocal: true,
                                host: "localhost", username: "", status: .connecting, pane: Pane())
         addTab(tab)
-        tab.pane?.startLocal()
+        tab.pane?.startLocal(initialDirectory: initialDirectory)
+    }
+
+    /// `initialDirectory.replace(/\/+$/, '').split('/').pop() || '/'` there.
+    private static func folderName(of path: String) -> String {
+        let trimmed = path.replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+        let last = trimmed.split(separator: "/").last.map(String.init) ?? ""
+        return last.isEmpty ? "/" : last
     }
 
     package func newConnection() {

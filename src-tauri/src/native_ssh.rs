@@ -641,9 +641,11 @@ pub struct NativeLocalSession {
 pub async fn start_native_local_session(
     columns: u32,
     rows: u32,
+    initial_directory: Option<String>,
 ) -> Result<Arc<NativeLocalSession>, NativeSshError> {
     let (columns, rows) = local_grid(columns, rows);
-    let pty = crate::local_shell::create_local_pty_session(columns, rows, None)
+    let directory = initial_directory.as_deref().map(std::path::Path::new);
+    let pty = crate::local_shell::create_local_pty_session(columns, rows, directory)
         .map_err(NativeSshError::failed)?;
     Ok(Arc::new(NativeLocalSession {
         pty,
@@ -1357,7 +1359,7 @@ mod tests {
 
     #[tokio::test]
     async fn local_session_round_trip() {
-        let session = start_native_local_session(80, 24).await.unwrap();
+        let session = start_native_local_session(80, 24, None).await.unwrap();
         session.write(b"echo skd-native\n".to_vec()).await.unwrap();
 
         let seen = tokio::time::timeout(Duration::from_secs(15), async {
