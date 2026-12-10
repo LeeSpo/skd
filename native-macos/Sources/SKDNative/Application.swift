@@ -190,6 +190,7 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             }
         case "clear_screen": workspace.activePane?.clearScreen()
         case "settings": workspace.settingsOpen = true
+        case "port_forwarding": workspace.openPortForwarding()
         case "reconnect":
             if let tab = workspace.activeTab { workspace.reconnectTab(id: tab.id) }
         case "disconnect":
@@ -215,6 +216,8 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             return pane?.connected == true
         case "clear_screen":
             return pane?.connected == true
+        case "port_forwarding":
+            return workspace.activePortForwards != nil
         case "reconnect":
             if let files = workspace.activeFilePage { return files.status != .connecting }
             return pane.map { !$0.host.isEmpty && !$0.busy } ?? false

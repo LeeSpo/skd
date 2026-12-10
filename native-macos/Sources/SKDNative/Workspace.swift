@@ -156,6 +156,7 @@ package final class Workspace {
     package var zenMode = false
     package var settingsOpen = false
     package var connectionDialog: PendingConnection?
+    package private(set) var portForwardDialog: PortForwardSession?
     package let version = "1.3.0"
     /// Persisted with the rest of the layout, so the panel reopens where it was.
     package var bottomPanelVisible: Bool {
@@ -206,6 +207,7 @@ package final class Workspace {
     package var activeGroup: WorkspaceGroup { groups[activePage.activeGroupId] ?? groups.values.first! }
     package var activeTab: WorkspaceTab? { activeGroup.activeTab }
     package var activePane: Pane? { activeTab?.pane }
+    package var activePortForwards: PortForwardSession? { activePane?.portForwards }
     package var activeFilePage: DualPaneModel? { activeTab?.filePage }
     package var showsBottomPanel: Bool { activePane != nil && bottomPanelVisible }
     package var showsRightPanel: Bool { activePane != nil && rightPanelVisible }
@@ -265,6 +267,10 @@ package final class Workspace {
         connectionDialog = PendingConnection(editing: nil)
     }
 
+    package func openPortForwarding() { portForwardDialog = activePortForwards }
+
+    func closePortForwarding() { portForwardDialog = nil }
+
     package func editConnection(_ record: ConnectionRecord) {
         connectionDialog = PendingConnection(editing: record)
     }
@@ -317,7 +323,9 @@ package final class Workspace {
     /// ⌘S: persists the active remote tab.
     package func saveActiveConnection() {
         guard let tab = activeTab, !tab.isLocal, let request = tab.request else { return }
-        var record = request.record ?? ConnectionRecord(
+        let profileId = tab.originalConnectionId ?? request.record?.id ?? tab.id
+        var record = connections.connection(id: profileId) ?? request.record ?? ConnectionRecord(
+            id: profileId,
             name: tab.name.isEmpty ? request.host : tab.name,
             host: request.host, port: request.port, username: request.username,
             authMethod: request.authMethod)
@@ -626,7 +634,15 @@ package final class Workspace {
         if status == .connected, let pane = group.tabs[index].pane {
             group.tabs[index].host = pane.host
             group.tabs[index].username = pane.username
+            let tab = group.tabs[index]
+            let profileId = tab.originalConnectionId ?? tab.request?.record?.id ?? tab.id
+            let bookmarks = tab.originalConnectionId == nil
+                ? connections.portForwardBookmarks.filter { $0.connectionProfileId == profileId && $0.autoStart }
+                : []
+            pane.preparePortForwards(connectionId: tab.id, profileId: profileId,
+                                     name: group.displayName(of: tab), autoStart: bookmarks)
         }
+        if portForwardDialog?.isOpen == false { closePortForwarding() }
         refresh(group)
         if status == .connected && activeTab?.id == tabId { focus(groupId: group.id) }
     }

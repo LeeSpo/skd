@@ -49,6 +49,9 @@ struct WorkspaceChrome: View {
         .font(.system(size: 13))
         .foregroundStyle(colors.foreground)
         .ignoresSafeArea()
+        .onChange(of: workspace.activePortForwards?.id) { _, id in
+            if workspace.portForwardDialog?.id != id { workspace.closePortForwarding() }
+        }
     }
 
     /// One modal at a time, in the order the original can reach them.
@@ -78,6 +81,10 @@ struct WorkspaceChrome: View {
                                       onSubmit: { pane.respondKeyboardInteractive($0) },
                                       onCancel: { pane.disconnect() })
                 .id(challenge.id)
+        } else if let forwards = workspace.portForwardDialog {
+            PortForwardDialog(session: forwards, store: workspace.connections, colors: colors,
+                              onClose: { workspace.closePortForwarding() })
+                .id(forwards.id)
         } else if workspace.settingsOpen {
             SettingsDialog(settings: workspace.settings, appearance: workspace.appearance,
                            onClose: { workspace.settingsOpen = false })
@@ -129,7 +136,9 @@ struct WorkspaceChrome: View {
                 iconButton("Toggle Zen Mode", .maximize, colors: colors, selected: workspace.zenMode) {
                     workspace.zenMode.toggle()
                 }
-                iconButton("Port Forwarding…", .portForwarding, colors: colors, disabled: true) {}
+                iconButton("Port Forwarding…", .portForwarding, colors: colors,
+                           selected: workspace.portForwardDialog != nil,
+                           disabled: workspace.activePortForwards == nil) { workspace.openPortForwarding() }
                 iconButton("Options", .settings, colors: colors) { workspace.settingsOpen = true }
             }
         }

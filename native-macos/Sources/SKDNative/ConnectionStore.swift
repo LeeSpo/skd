@@ -188,6 +188,7 @@ package enum ConnectionDropPlacement: String, Sendable {
 package final class ConnectionStore {
     package private(set) var connections: [ConnectionRecord] = []
     package private(set) var folders: [ConnectionFolder] = []
+    package private(set) var portForwardBookmarks: [PortForwardBookmark] = []
     /// Directory holding `connections.json` and `folders.json`.
     package let directory: URL
 
@@ -201,6 +202,7 @@ package final class ConnectionStore {
     package func reload() {
         connections = Self.decode([ConnectionRecord].self, from: connectionsFileURL) ?? []
         folders = Self.decode([ConnectionFolder].self, from: foldersFileURL) ?? []
+        portForwardBookmarks = Self.decode([PortForwardBookmark].self, from: portForwardBookmarksFileURL) ?? []
         ensureRootFolder()
     }
 
@@ -222,8 +224,38 @@ package final class ConnectionStore {
         if connections.contains(where: { $0.id == id }) {
             connections.removeAll { $0.id == id }
             persistConnections()
+            removePortForwardBookmarks(for: [id])
         }
         deleteSecrets(for: id)
+    }
+
+    package func savePortForwardBookmark(_ bookmark: PortForwardBookmark) throws {
+        guard connection(id: bookmark.connectionProfileId) != nil else {
+            throw PortForwardError("Save the SSH connection before saving a bookmark.")
+        }
+        var updated = portForwardBookmarks
+        if let index = updated.firstIndex(where: { $0.id == bookmark.id }) {
+            updated[index] = bookmark
+        } else {
+            updated.append(bookmark)
+        }
+        try replacePortForwardBookmarks(updated)
+    }
+
+    package func deletePortForwardBookmark(id: String) throws {
+        try replacePortForwardBookmarks(portForwardBookmarks.filter { $0.id != id })
+    }
+
+    private func removePortForwardBookmarks(for profiles: Set<String>) {
+        let remaining = portForwardBookmarks.filter { !profiles.contains($0.connectionProfileId) }
+        if remaining.count != portForwardBookmarks.count {
+            try? replacePortForwardBookmarks(remaining)
+        }
+    }
+
+    private func replacePortForwardBookmarks(_ updated: [PortForwardBookmark]) throws {
+        try write(updated, to: portForwardBookmarksFileURL)
+        portForwardBookmarks = updated
     }
 
     /// `duplicateConnectionWithCredentials`: a new id, a fresh `createdAt` and a
@@ -326,6 +358,7 @@ package final class ConnectionStore {
         persistFolders()
         persistConnections()
         for record in removed { deleteSecrets(for: record.id) }
+        removePortForwardBookmarks(for: Set(removed.map(\.id)))
     }
 
     // MARK: - Ordering
@@ -557,6 +590,7 @@ package final class ConnectionStore {
 
     private var connectionsFileURL: URL { directory.appendingPathComponent("connections.json") }
     private var foldersFileURL: URL { directory.appendingPathComponent("folders.json") }
+    private var portForwardBookmarksFileURL: URL { directory.appendingPathComponent("port-forward-bookmarks.json") }
 
     private static func defaultDirectory() -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -579,11 +613,15 @@ package final class ConnectionStore {
     private func persistFolders() { persist(folders, to: foldersFileURL) }
 
     private func persist<T: Encodable>(_ value: T, to url: URL) {
+        try? write(value, to: url)
+    }
+
+    private func write<T: Encodable>(_ value: T, to url: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        guard let data = try? encoder.encode(value) else { return }
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? data.write(to: url, options: .atomic)
+        let data = try encoder.encode(value)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
     }
 
     /// `spliceGroup` in `src/lib/connection-order.ts`: `group` replaces every item

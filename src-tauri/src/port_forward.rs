@@ -13,6 +13,7 @@ use std::sync::Arc;
 use tokio::io::copy_bidirectional;
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
+use tokio::task::JoinHandle;
 use tokio::time::{timeout, Duration};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
@@ -57,20 +58,24 @@ pub struct LocalForwardInfo {
 }
 
 struct ActiveForward {
+    bookmark_id: Option<String>,
     info: Arc<RwLock<LocalForwardInfo>>,
     cancel: CancellationToken,
     session: Arc<Handle<Client>>,
+    listener: JoinHandle<()>,
 }
 
 /// Manages local port forwards keyed by SSH `connection_id`.
 pub struct PortForwardManager {
     forwards: Arc<RwLock<HashMap<String, HashMap<String, ActiveForward>>>>,
+    shutdown: CancellationToken,
 }
 
 impl PortForwardManager {
     pub fn new() -> Self {
         Self {
             forwards: Arc::new(RwLock::new(HashMap::new())),
+            shutdown: CancellationToken::new(),
         }
     }
 
@@ -90,26 +95,17 @@ impl PortForwardManager {
         } = config;
         validate_forward_params(&local_bind_host, remote_host.as_str(), remote_port)?;
 
-        if let Some(bookmark_id) = bookmark_id.as_deref() {
-            let map = self.forwards.read().await;
-            if let Some(existing) = map.get(&connection_id) {
-                for active in existing.values() {
-                    if active.info.read().await.bookmark_id.as_deref() == Some(bookmark_id) {
-                        return Err(anyhow!("This port forward bookmark is already active"));
-                    }
-                }
-            }
-        }
-
-        let bind_addr: SocketAddr = format!("{local_bind_host}:{local_port}")
+        let endpoint = if local_bind_host.contains(':') && !local_bind_host.starts_with('[') {
+            format!("[{local_bind_host}]:{local_port}")
+        } else {
+            format!("{local_bind_host}:{local_port}")
+        };
+        let bind_addr: SocketAddr = endpoint
             .parse()
-            .with_context(|| {
-                format!("Invalid local bind address: {local_bind_host}:{local_port}")
-            })?;
-
+            .with_context(|| format!("Invalid local bind address: {endpoint}"))?;
         let listener = TcpListener::bind(bind_addr)
             .await
-            .with_context(|| format!("Failed to bind local port {local_bind_host}:{local_port}"))?;
+            .with_context(|| format!("Failed to bind local port {bind_addr}"))?;
 
         let actual_port = listener
             .local_addr()
@@ -117,11 +113,11 @@ impl PortForwardManager {
             .unwrap_or(local_port);
 
         let id = next_forward_id();
-        let cancel = CancellationToken::new();
+        let cancel = self.shutdown.child_token();
         let info = LocalForwardInfo {
             id: id.clone(),
             connection_id: connection_id.clone(),
-            bookmark_id,
+            bookmark_id: bookmark_id.clone(),
             name,
             local_bind_host: local_bind_host.clone(),
             local_port: actual_port,
@@ -134,11 +130,21 @@ impl PortForwardManager {
         };
         let shared_info = Arc::new(RwLock::new(info));
 
+        let mut map = self.forwards.write().await;
+        let conn_map = map.entry(connection_id.clone()).or_default();
+        if let Some(bookmark_id) = &bookmark_id {
+            if conn_map
+                .values()
+                .any(|forward| forward.bookmark_id.as_ref() == Some(bookmark_id))
+            {
+                return Err(anyhow!("This port forward bookmark is already active"));
+            }
+        }
         let cancel_loop = cancel.clone();
         let remote_host_loop = remote_host.clone();
         let info_loop = Arc::clone(&shared_info);
         let session_loop = Arc::clone(&session);
-        tokio::spawn(async move {
+        let listener = tokio::spawn(async move {
             run_accept_loop(
                 listener,
                 session_loop,
@@ -150,14 +156,14 @@ impl PortForwardManager {
             .await;
         });
 
-        let mut map = self.forwards.write().await;
-        let conn_map = map.entry(connection_id.clone()).or_default();
         conn_map.insert(
             id.clone(),
             ActiveForward {
+                bookmark_id,
                 info: shared_info,
                 cancel,
                 session,
+                listener,
             },
         );
         drop(map);
@@ -174,25 +180,32 @@ impl PortForwardManager {
     }
 
     pub async fn stop(&self, connection_id: &str, forward_id: &str) -> Result<()> {
-        let mut map = self.forwards.write().await;
-        let Some(conn_map) = map.get_mut(connection_id) else {
-            return Err(anyhow!("No port forwards for connection"));
-        };
-        let Some(active) = conn_map.remove(forward_id) else {
-            return Err(anyhow!("Port forward not found"));
+        let active = {
+            let mut map = self.forwards.write().await;
+            let conn_map = map
+                .get_mut(connection_id)
+                .ok_or_else(|| anyhow!("No port forwards for connection"))?;
+            let active = conn_map
+                .remove(forward_id)
+                .ok_or_else(|| anyhow!("Port forward not found"))?;
+            if conn_map.is_empty() {
+                map.remove(connection_id);
+            }
+            active
         };
         active.cancel.cancel();
-        if conn_map.is_empty() {
-            map.remove(connection_id);
-        }
+        let _ = active.listener.await;
         Ok(())
     }
 
     pub async fn stop_all_for_connection(&self, connection_id: &str) {
-        let mut map = self.forwards.write().await;
-        if let Some(conn_map) = map.remove(connection_id) {
-            for (_, active) in conn_map {
+        let conn_map = self.forwards.write().await.remove(connection_id);
+        if let Some(conn_map) = conn_map {
+            for active in conn_map.values() {
                 active.cancel.cancel();
+            }
+            for (_, active) in conn_map {
+                let _ = active.listener.await;
             }
             debug!("Stopped all local forwards for connection {connection_id}");
         }
@@ -261,6 +274,12 @@ impl Default for PortForwardManager {
     }
 }
 
+impl Drop for PortForwardManager {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
+    }
+}
+
 pub fn validate_forward_params(
     local_bind_host: &str,
     remote_host: &str,
@@ -301,15 +320,13 @@ async fn run_accept_loop(
                         tokio::spawn(async move {
                             let originator = peer.ip().to_string();
                             let originator_port = u32::from(peer.port());
-                            match session
-                                .channel_open_direct_tcpip(
-                                    remote_host,
-                                    u32::from(remote_port),
-                                    originator,
-                                    originator_port,
-                                )
-                                .await
-                            {
+                            let channel = tokio::select! {
+                                _ = cancel.cancelled() => return,
+                                channel = session.channel_open_direct_tcpip(
+                                    remote_host, u32::from(remote_port), originator, originator_port,
+                                ) => channel,
+                            };
+                            match channel {
                                 Ok(channel) => {
                                     {
                                         let mut current = info.write().await;

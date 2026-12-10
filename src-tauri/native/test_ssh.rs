@@ -19,6 +19,7 @@ use std::time::Duration;
 use tokio::io::{
     AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt, ReadBuf,
 };
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
 mod test_ftp;
@@ -40,6 +41,7 @@ struct Fixture {
     password: Arc<String>,
     sftp_delay: Duration,
     sftp_only: bool,
+    forward_target: Option<u16>,
     pty: Option<ChannelId>,
     size: Option<PtySize>,
     shell: Option<Shell>,
@@ -80,6 +82,32 @@ impl Handler for Fixture {
         _: &mut Session,
     ) -> Result<()> {
         reply.accept().await;
+        Ok(())
+    }
+
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host: &str,
+        port: u32,
+        _: &str,
+        _: u32,
+        reply: ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<()> {
+        // Only the test HTTP service is exposed by the forwarding fixture.
+        let Some(target) = self.forward_target else {
+            return Ok(());
+        };
+        if host != "127.0.0.1" || port != u32::from(target) {
+            return Ok(());
+        }
+        let mut socket = TcpStream::connect(("127.0.0.1", target)).await?;
+        reply.accept().await;
+        tokio::spawn(async move {
+            let mut stream = channel.into_stream();
+            let _ = tokio::io::copy_bidirectional(&mut stream, &mut socket).await;
+        });
         Ok(())
     }
 
@@ -618,7 +646,7 @@ async fn main() -> Result<()> {
         .map(|value| value.parse::<u16>())
         .transpose()?
         .unwrap_or(0);
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     // Let the acceptance suite observe bytes in flight before loopback I/O finishes.
     let sftp_delay = std::env::var("SKD_FIXTURE_SFTP_DELAY_MS")
         .ok()
@@ -642,6 +670,26 @@ async fn main() -> Result<()> {
         password,
         key.public_key().fingerprint(HashAlg::Sha256)
     );
+    let forward_target = if std::env::var_os("SKD_FIXTURE_PORT_FORWARD").is_some() {
+        let http = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let port = http.local_addr()?.port();
+        println!("Forward target: {port}");
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = http.accept().await {
+                tokio::spawn(async move {
+                    let mut request = [0; 1024];
+                    if socket.read(&mut request).await.is_ok_and(|bytes| bytes > 0) {
+                        let _ = socket.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\nskd forwarded"
+                        ).await;
+                    }
+                });
+            }
+        });
+        Some(port)
+    } else {
+        None
+    };
     let config = Arc::new(russh::server::Config {
         auth_rejection_time: Duration::from_millis(100),
         keys: vec![key],
@@ -654,6 +702,7 @@ async fn main() -> Result<()> {
             password: password.clone(),
             sftp_delay,
             sftp_only,
+            forward_target,
             pty: None,
             size: None,
             shell: None,

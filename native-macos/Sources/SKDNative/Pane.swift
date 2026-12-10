@@ -103,6 +103,8 @@ package final class Pane {
     var onDisconnect: (() -> Void)?
     /// Lets the workspace restart a session whose credentials the pane no longer holds.
     var onReconnect: (() -> Void)?
+    private(set) var portForwards: PortForwardSession?
+    @ObservationIgnored private var portForwardCleanup: Task<Void, Never>?
     private var bridge: Session?
     /// Invalidates a local start whose session is still being created when the pane is torn down.
     private var startToken: UUID?
@@ -265,6 +267,16 @@ package final class Pane {
         return true
     }
 
+    func preparePortForwards(connectionId: String, profileId: String, name: String,
+                             autoStart bookmarks: [PortForwardBookmark]) {
+        guard connected, let ssh = sshSession, portForwards == nil else { return }
+        let forwards = PortForwardSession(connectionId: connectionId, profileId: profileId, name: name,
+                                          host: host, ssh: ssh, predecessor: portForwardCleanup)
+        portForwards = forwards
+        portForwardCleanup = nil
+        if !bookmarks.isEmpty { Task { await forwards.autoStart(bookmarks) } }
+    }
+
     /// Feeds session output into the terminal until the session ends or the pane moves on.
     private func pump(_ session: Session, closed message: String) async {
         while let bytes = await session.read() {
@@ -323,6 +335,10 @@ package final class Pane {
     }
 
     package func disconnect(message: String = "Disconnected") {
+        if let portForwards {
+            portForwardCleanup = portForwards.close()
+            self.portForwards = nil
+        }
         let session = bridge
         bridge = nil
         startToken = nil
