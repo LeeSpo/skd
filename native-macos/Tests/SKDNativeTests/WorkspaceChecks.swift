@@ -67,6 +67,85 @@ func pagesGroupsAndTabsFollowTauri() throws {
 }
 
 @MainActor
+func busyTerminalSessionsRequireConfirmation() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "skd-close-checks-\(UUID())")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let executable = try unwrap(ProcessInfo.processInfo.environment["SKD_FIXTURE"], "Missing SSH fixture")
+    let fixture = try Fixture(executable: executable, shellIntegrationHome: directory)
+    defer { fixture.stop() }
+
+    var prompts: [(BusySessionCloseAction, Int)] = []
+    var confirm = false
+    let workspace = Workspace(connections: ConnectionStore(directory: directory),
+                              settings: AppSettings(directory: directory),
+                              confirmBusyClose: { action, count in
+                                  prompts.append((action, count))
+                                  return confirm
+                              })
+    defer { workspace.closeAll() }
+    workspace.settings.hostKeyVerification = false
+    workspace.connect(ConnectionRequest(record: nil, host: fixture.request.host, port: Int(fixture.request.port),
+                                        username: fixture.request.username, authMethod: "password",
+                                        password: fixture.request.password, privateKeySource: "path", privateKeyPath: "",
+                                        privateKeyContent: "", passphrase: "", compression: true, keepAlive: true,
+                                        keepAliveInterval: 60, serverAliveCountMax: 3))
+
+    func waitFor(_ message: String, _ predicate: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(8)
+        while !predicate() && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try expect(predicate(), message)
+    }
+
+    let ssh = try unwrap(workspace.activeTab, "SSH did not create a tab")
+    let pane = try unwrap(ssh.pane, "SSH did not create a terminal")
+    try await waitFor("The SSH terminal did not connect") { workspace.activeTab?.status == .connected }
+    try expect(workspace.sendToActiveTerminal("sleep 2"), "The SSH terminal did not accept input")
+    try await waitFor("The real SSH shell emitted no command-start event") { pane.isCommandRunning }
+    try expect(workspace.closeActiveTab() && workspace.activeTab?.id == ssh.id,
+               "Cancelling Close must retain the active tab and consume the action")
+    try expect(prompts.count == 1 && prompts.last?.0 == .closeTabs && prompts.last?.1 == 1,
+               "Closing a busy tab must ask once")
+    try await waitFor("The real SSH shell emitted no command-finish event") { !pane.isCommandRunning }
+
+    pane.terminal.feed(text: "\u{1b}]63")
+    pane.terminal.feed(text: "3;C\u{1b}\\")
+    try await waitFor("A split OSC with a string terminator did not start the command") { pane.isCommandRunning }
+    pane.terminal.feed(text: "\u{1b}]633;P;Cwd=/tmp\u{7}\u{1b}]633;D;\u{7}")
+    workspace.openLocalTerminal()
+    try await waitFor("The local terminal did not connect") { workspace.activeTab?.status == .connected }
+    try expect(workspace.closeActiveTab() && prompts.count == 1 && pane.isCommandRunning,
+               "An idle tab must close without prompting or clearing another session's state")
+
+    // Keep the SSH session on a background page when quitting.
+    workspace.openLocalTerminal()
+    let app = NSApplication.shared
+    let delegate = AppDelegate(workspace: workspace)
+    try expect(delegate.applicationShouldTerminate(app) == .terminateCancel,
+               "Cancelling Quit must keep all sessions")
+    try expect(prompts.count == 2 && prompts.last?.0 == .quit && prompts.last?.1 == 1,
+               "Quit must count busy sessions on background pages")
+    confirm = true
+    try expect(delegate.applicationShouldTerminate(app) == .terminateNow && pane.isCommandRunning,
+               "Confirming Quit must allow termination before cleanup")
+
+    pane.terminal.feed(text: "\u{1b}]633;A\u{7}")
+    try await waitFor("OSC 633;A did not clear the command state") { !pane.isCommandRunning }
+    let promptCount = prompts.count
+    try expect(delegate.applicationShouldTerminate(app) == .terminateNow && prompts.count == promptCount,
+               "Quit must skip confirmation when no session is busy")
+
+    pane.terminal.feed(text: "\u{1b}]633;C\u{7}")
+    try await waitFor("A new command did not mark the session busy") { pane.isCommandRunning }
+    let group = try unwrap(workspace.groups.values.first { $0.tabs.contains { $0.id == ssh.id } }, "Missing SSH group")
+    workspace.closeTab(groupId: group.id, tabId: ssh.id)
+    try expect(prompts.count == promptCount + 1 && workspace.groups[group.id] == nil && !pane.isCommandRunning,
+               "Confirming Close must remove the tab and reset its command state")
+}
+
+@MainActor
 private final class TerminalInputCapture: TerminalViewDelegate {
     var bytes = Data()
     func send(source: TerminalView, data: ArraySlice<UInt8>) { bytes.append(contentsOf: data) }

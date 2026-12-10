@@ -23,6 +23,7 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     package let workspace: Workspace
     private var window: WorkspaceWindow?
     private let openFolders = OpenFolders()
+    private var isConfirmingTermination = false
     /// Whether `applicationDidFinishLaunching` ran; folders macOS asks the app
     /// to open before that wait in the queue for it.
     private var launched = false
@@ -97,6 +98,10 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     package func windowDidResignKey(_ notification: Notification) { workspace.appearance.isKey = false }
     package func windowDidExitFullScreen(_ notification: Notification) { window?.positionTrafficLights() }
 
+    package func windowShouldClose(_ sender: NSWindow) -> Bool {
+        workspace.confirmClosingBusySessions(.closeTabs)
+    }
+
     package func windowWillClose(_ notification: Notification) { workspace.closeAll() }
     package func applicationWillTerminate(_ notification: Notification) {
         workspace.editorWindows.closeAll()
@@ -105,14 +110,19 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     package func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     package func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if workspace.editorWindows.isSaving { return .terminateCancel }
-        guard workspace.editorWindows.hasUnsavedChanges else { return .terminateNow }
-        let alert = NSAlert()
-        alert.messageText = "Quit with unsaved remote files?"
-        alert.informativeText = "Quit will discard edits that have not been saved to the server."
-        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-        alert.addButton(withTitle: "Discard Changes and Quit")
-        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+        guard !isConfirmingTermination, !workspace.editorWindows.isSaving else { return .terminateCancel }
+        isConfirmingTermination = true
+        defer { isConfirmingTermination = false }
+
+        if workspace.editorWindows.hasUnsavedChanges {
+            let alert = NSAlert()
+            alert.messageText = "Quit with unsaved remote files?"
+            alert.informativeText = "Quit will discard edits that have not been saved to the server."
+            alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+            alert.addButton(withTitle: "Discard Changes and Quit")
+            guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+        }
+        return workspace.confirmClosingBusySessions(.quit) ? .terminateNow : .terminateCancel
     }
 
     // MARK: - Menu bar

@@ -9,18 +9,24 @@ final class Fixture {
 
     init(executable: String, port: UInt16? = nil, sftpDelay: Int? = nil,
          sftpOnly: Bool = false, ftpRoot: URL? = nil, portForwarding: Bool = false,
-         execTools: URL? = nil) throws {
+         execTools: URL? = nil, shellIntegrationHome: URL? = nil) throws {
         let pipe = Pipe()
         let process = Process()
         self.process = process
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = ftpRoot.map { ["--ftp", $0.path] } ?? port.map { [String($0)] } ?? []
-        if sftpDelay != nil || sftpOnly || portForwarding || execTools != nil {
+        if sftpDelay != nil || sftpOnly || portForwarding || execTools != nil || shellIntegrationHome != nil {
             var environment = ProcessInfo.processInfo.environment
             if let sftpDelay { environment["SKD_FIXTURE_SFTP_DELAY_MS"] = String(sftpDelay) }
             if sftpOnly { environment["SKD_FIXTURE_SFTP_ONLY"] = "1" }
             if portForwarding { environment["SKD_FIXTURE_PORT_FORWARD"] = "1" }
             if let execTools { environment["PATH"] = execTools.path + ":" + (environment["PATH"] ?? "/usr/bin:/bin") }
+            if let shellIntegrationHome {
+                environment["SKD_FIXTURE_SHELL_INTEGRATION"] = "1"
+                environment["SHELL"] = "/bin/zsh"
+                environment["HOME"] = shellIntegrationHome.path
+                environment["ZDOTDIR"] = shellIntegrationHome.path
+            }
             process.environment = environment
         }
         process.standardOutput = pipe

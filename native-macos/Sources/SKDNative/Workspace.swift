@@ -7,6 +7,29 @@ package enum TabStatus {
     case connected, connecting, disconnected, pending
 }
 
+package enum BusySessionCloseAction {
+    case closeTabs, quit
+
+    @MainActor fileprivate func confirm(count: Int) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        switch self {
+        case .closeTabs:
+            alert.messageText = "Command still running"
+            alert.informativeText = count == 1
+                ? "This session still has a command running. Close it anyway?"
+                : "\(count) sessions still have a command running. Close them anyway?"
+        case .quit:
+            alert.messageText = "Quit skd?"
+            let sessions = count == 1 ? "1 session still has" : "\(count) sessions still have"
+            alert.informativeText = "\(sessions) a command running. Quit anyway?"
+        }
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: self == .quit ? "Quit Anyway" : "Close Anyway").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+}
+
 /// One session inside a group, mirroring `TerminalTab` in
 /// `src/lib/terminal-group-types.ts`.
 @MainActor
@@ -188,6 +211,8 @@ package final class Workspace {
     private var nextPageId = 1
     @ObservationIgnored private var rootConstraints: [NSLayoutConstraint] = []
     @ObservationIgnored private var shownRoot: NSView?
+    @ObservationIgnored private var isConfirmingBusyClose = false
+    private let confirmBusyClose: (BusySessionCloseAction, Int) -> Bool
 
     /// One presentation of the connection dialog: a new connection, or an edit
     /// of a saved record.
@@ -196,10 +221,12 @@ package final class Workspace {
         package let editing: ConnectionRecord?
     }
 
-    package init(connections: ConnectionStore? = nil, settings: AppSettings? = nil) {
+    package init(connections: ConnectionStore? = nil, settings: AppSettings? = nil,
+                 confirmBusyClose: ((BusySessionCloseAction, Int) -> Bool)? = nil) {
         let settings = settings ?? AppSettings()
         self.connections = connections ?? ConnectionStore()
         self.settings = settings
+        self.confirmBusyClose = confirmBusyClose ?? { $0.confirm(count: $1) }
         appearance.theme = settings.theme
         appearance.palette = settings.palette
         let group = makeGroup()
@@ -528,12 +555,23 @@ package final class Workspace {
 
     package func closeActiveTab() -> Bool {
         guard let tab = activeTab else { return false }
+        // An active tab consumes the Close action even if the user cancels.
         closeTab(groupId: activeGroup.id, tabId: tab.id)
         return true
     }
 
     package func closeTab(groupId: String, tabId: String) {
-        guard let group = groups[groupId], let index = group.tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        guard let group = groups[groupId], let tab = group.tabs.first(where: { $0.id == tabId }) else { return }
+        closeTabs([tab], in: group)
+    }
+
+    private func closeTabs(_ tabs: [WorkspaceTab], in group: WorkspaceGroup) {
+        guard confirmClosingBusySessions(.closeTabs, among: tabs) else { return }
+        for tab in tabs { removeTab(group, tabId: tab.id) }
+    }
+
+    private func removeTab(_ group: WorkspaceGroup, tabId: String) {
+        guard let index = group.tabs.firstIndex(where: { $0.id == tabId }) else { return }
         let tab = group.tabs[index]
         tab.pane?.disconnect()
         tab.filePage?.disconnect()
@@ -547,15 +585,28 @@ package final class Workspace {
     }
 
     package func closeOtherTabs(groupId: String, tabId: String) {
-        guard let group = groups[groupId] else { return }
-        for tab in group.tabs where tab.id != tabId { closeTab(groupId: groupId, tabId: tab.id) }
+        guard let group = groups[groupId], group.tabs.contains(where: { $0.id == tabId }) else { return }
+        closeTabs(group.tabs.filter { $0.id != tabId }, in: group)
     }
 
     package func closeTabs(groupId: String, keeping: (Int) -> Bool) {
         guard let group = groups[groupId] else { return }
-        for (index, tab) in group.tabs.enumerated().reversed() where !keeping(index) {
-            closeTab(groupId: groupId, tabId: tab.id)
-        }
+        let tabs = group.tabs.enumerated().reversed().compactMap { keeping($0.offset) ? nil : $0.element }
+        closeTabs(tabs, in: group)
+    }
+
+    func confirmClosingBusySessions(_ action: BusySessionCloseAction) -> Bool {
+        confirmClosingBusySessions(action, among: groups.values.lazy.flatMap(\.tabs))
+    }
+
+    private func confirmClosingBusySessions(_ action: BusySessionCloseAction,
+                                            among tabs: some Sequence<WorkspaceTab>) -> Bool {
+        guard !isConfirmingBusyClose else { return false }
+        let count = tabs.count { $0.status == .connected && $0.pane?.isCommandRunning == true }
+        guard count > 0 else { return true }
+        isConfirmingBusyClose = true
+        defer { isConfirmingBusyClose = false }
+        return confirmBusyClose(action, count)
     }
 
     package func activateAdjacentTab(forward: Bool, wrapping: Bool) {

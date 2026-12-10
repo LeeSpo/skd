@@ -47,6 +47,8 @@ struct Checks {
         print("Passed workspace panel visibility, Zen mode and size persistence.")
         try pagesGroupsAndTabsFollowTauri()
         print("Passed page/group/tab order, split geometry and close semantics.")
+        try await busyTerminalSessionsRequireConfirmation()
+        print("Passed OSC 633 command tracking and busy session close and quit confirmation.")
         try await markedTextOnlySendsCommittedBytesToItsOwnTerminal()
         try focusChangeClearsOldComposition()
         print("Passed AppKit marked text, independent UTF-8 commits and focus cleanup.")

@@ -57,6 +57,52 @@ fn size(columns: u32, rows: u32) -> PtySize {
     }
 }
 
+impl Fixture {
+    fn start_shell(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+        mut command: CommandBuilder,
+    ) -> Result<()> {
+        let Some(size) = self.size.filter(|_| self.pty == Some(channel)) else {
+            session.channel_failure(channel)?;
+            return Ok(());
+        };
+        if self.shell.is_some() {
+            session.channel_failure(channel)?;
+            return Ok(());
+        }
+        let pair = native_pty_system().openpty(size)?;
+        command.env("TERM", "xterm-256color");
+        command.env("LC_ALL", "en_US.UTF-8");
+        command.cwd(std::env::temp_dir());
+        let mut reader = pair.master.try_clone_reader()?;
+        self.shell = Some(Shell {
+            writer: pair.master.take_writer()?,
+            child: pair.slave.spawn_command(command)?,
+            master: pair.master,
+        });
+        session.channel_success(channel)?;
+        let handle = session.handle();
+        let runtime = tokio::runtime::Handle::current();
+        tokio::task::spawn_blocking(move || {
+            let mut bytes = [0; 8192];
+            while let Ok(count) = reader.read(&mut bytes) {
+                if count == 0
+                    || runtime
+                        .block_on(handle.data(channel, bytes[..count].to_vec()))
+                        .is_err()
+                {
+                    break;
+                }
+            }
+            let _ = runtime.block_on(handle.eof(channel));
+            let _ = runtime.block_on(handle.close(channel));
+        });
+        Ok(())
+    }
+}
+
 impl Handler for Fixture {
     type Error = anyhow::Error;
 
@@ -133,44 +179,9 @@ impl Handler for Fixture {
     }
 
     async fn shell_request(&mut self, channel: ChannelId, session: &mut Session) -> Result<()> {
-        let Some(size) = self.size.filter(|_| self.pty == Some(channel)) else {
-            session.channel_failure(channel)?;
-            return Ok(());
-        };
-        if self.shell.is_some() {
-            session.channel_failure(channel)?;
-            return Ok(());
-        }
-        let pair = native_pty_system().openpty(size)?;
         let mut command = CommandBuilder::new("/bin/zsh");
         command.args(["-f", "-i"]);
-        command.env("TERM", "xterm-256color");
-        command.env("LC_ALL", "en_US.UTF-8");
-        command.cwd(std::env::temp_dir());
-        let mut reader = pair.master.try_clone_reader()?;
-        self.shell = Some(Shell {
-            writer: pair.master.take_writer()?,
-            child: pair.slave.spawn_command(command)?,
-            master: pair.master,
-        });
-        session.channel_success(channel)?;
-        let handle = session.handle();
-        let runtime = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move || {
-            let mut bytes = [0; 8192];
-            while let Ok(count) = reader.read(&mut bytes) {
-                if count == 0
-                    || runtime
-                        .block_on(handle.data(channel, bytes[..count].to_vec()))
-                        .is_err()
-                {
-                    break;
-                }
-            }
-            let _ = runtime.block_on(handle.eof(channel));
-            let _ = runtime.block_on(handle.close(channel));
-        });
-        Ok(())
+        self.start_shell(channel, session, command)
     }
 
     /// Runs the command under `/bin/sh`, streaming stdout as channel data and
@@ -185,9 +196,19 @@ impl Handler for Fixture {
             session.channel_failure(channel)?;
             return Ok(());
         }
+        let command = String::from_utf8_lossy(data);
+        if self.pty == Some(channel) {
+            if std::env::var_os("SKD_FIXTURE_SHELL_INTEGRATION").is_none() {
+                session.channel_failure(channel)?;
+                return Ok(());
+            }
+            let mut shell = CommandBuilder::new("/bin/sh");
+            shell.args(["-c", command.as_ref()]);
+            return self.start_shell(channel, session, shell);
+        }
         session.channel_success(channel)?;
         let handle = session.handle();
-        let command = String::from_utf8_lossy(data).to_string();
+        let command = command.into_owned();
         tokio::spawn(async move {
             let spawned = tokio::process::Command::new("/bin/sh")
                 .arg("-c")

@@ -616,6 +616,10 @@ async fn collect_command(
                 }
                 continue;
             }
+            Some(ChannelMsg::Failure) => {
+                let _ = channel.close().await;
+                anyhow::bail!("The SSH server rejected the exec request.");
+            }
             Some(ChannelMsg::Close) | None => {
                 server_closed = true;
                 break;
@@ -746,13 +750,38 @@ async fn confirm_pty_request(
     result
 }
 
+async fn open_pty_channel(
+    session: &client::Handle<Client>,
+    cols: u32,
+    rows: u32,
+    confirm_startup: bool,
+    startup_output: &mut Vec<u8>,
+) -> Result<Channel<client::Msg>> {
+    let mut channel = session.channel_open_session().await.map_err(|e| {
+        ConnectDiagnosticError::pty_failed(format!("Failed to open SSH channel for PTY: {e}"))
+    })?;
+    request_pty(&channel, cols, rows).await?;
+    if confirm_startup {
+        confirm_pty_request(&mut channel, "the PTY request", startup_output).await?;
+    }
+    Ok(channel)
+}
+
 impl SshClient {
-    // Changed to &self instead of &mut self to allow concurrent access
     pub async fn execute_command(&self, command: &str) -> Result<String> {
+        self.execute_command_with_timeout(command, self.command_timeout)
+            .await
+    }
+
+    async fn execute_command_with_timeout(
+        &self,
+        command: &str,
+        timeout: Option<Duration>,
+    ) -> Result<String> {
         let Some(session) = &self.session else {
             return Err(anyhow::anyhow!("Not connected"));
         };
-        let output = match self.command_timeout {
+        let output = match timeout {
             Some(timeout) => exec_capture(session, command, timeout).await?,
             None => exec_on_session(session, command).await?,
         };
@@ -781,7 +810,7 @@ impl SshClient {
     /// Create a persistent PTY shell session (like ttyd)
     /// This enables interactive commands like vim, less, more, top, etc.
     pub async fn create_pty_session(&self, cols: u32, rows: u32) -> Result<PtySession> {
-        self.open_pty(cols, rows, true).await
+        self.open_pty(cols, rows, false).await
     }
 
     #[cfg(feature = "native-prototype")]
@@ -810,35 +839,53 @@ impl SshClient {
         &self,
         cols: u32,
         rows: u32,
-        integrate_shell: bool,
+        confirm_startup: bool,
     ) -> Result<PtySession> {
         if let Some(session) = &self.session {
             // Integration setup is best-effort. Unsupported or restricted
             // hosts retain the original request_shell behavior.
-            let remote_launch = if integrate_shell {
-                self.prepare_remote_shell_integration().await
-            } else {
-                None
-            };
-
-            // Open a new SSH channel
-            let mut channel = session.channel_open_session().await.map_err(|e| {
-                ConnectDiagnosticError::pty_failed(format!(
-                    "Failed to open SSH channel for PTY: {e}"
-                ))
-            })?;
-
+            let integration_timeout = self
+                .command_timeout
+                .or_else(|| confirm_startup.then_some(Duration::from_secs(3)));
+            let remote_launch = self
+                .prepare_remote_shell_integration(integration_timeout)
+                .await;
             let mut startup_output = Vec::new();
-            request_pty(&channel, cols, rows).await?;
-            if !integrate_shell {
-                confirm_pty_request(&mut channel, "the PTY request", &mut startup_output).await?;
-            }
+            let mut channel =
+                match open_pty_channel(session, cols, rows, confirm_startup, &mut startup_output)
+                    .await
+                {
+                    Ok(channel) => channel,
+                    Err(error) => {
+                        if let Some(launch) = remote_launch {
+                            self.cleanup_remote_shell_integration(
+                                &launch.temp_dir,
+                                integration_timeout,
+                            )
+                            .await;
+                        }
+                        return Err(error);
+                    }
+                };
 
             // Start through the temporary startup config. Servers that reject
             // exec requests get a fresh channel with the standard shell flow.
             let mut active_remote_temp_dir = None;
             if let Some(launch) = remote_launch {
-                match channel.exec(true, launch.command.as_str()).await {
+                let exec = async {
+                    channel.exec(true, launch.command.as_str()).await?;
+                    if confirm_startup {
+                        confirm_pty_request(
+                            &mut channel,
+                            "the shell exec request",
+                            &mut startup_output,
+                        )
+                        .await?;
+                    }
+                    Ok::<(), anyhow::Error>(())
+                }
+                .await;
+                match exec {
                     Ok(()) => active_remote_temp_dir = Some(launch.temp_dir),
                     Err(error) => {
                         tracing::warn!(
@@ -846,29 +893,31 @@ impl SshClient {
                             error
                         );
                         let _ = channel.close().await;
-                        self.cleanup_remote_shell_integration(&launch.temp_dir)
-                            .await;
-                        channel = session.channel_open_session().await.map_err(|e| {
-                            ConnectDiagnosticError::pty_failed(format!(
-                                "Failed to reopen SSH channel for PTY: {e}"
-                            ))
-                        })?;
-                        request_pty(&channel, cols, rows).await?;
-                        channel.request_shell(true).await.map_err(|e| {
-                            ConnectDiagnosticError::pty_failed(format!(
-                                "Failed to start shell on PTY: {e}"
-                            ))
-                        })?;
+                        self.cleanup_remote_shell_integration(
+                            &launch.temp_dir,
+                            integration_timeout,
+                        )
+                        .await;
+                        startup_output.clear();
+                        channel = open_pty_channel(
+                            session,
+                            cols,
+                            rows,
+                            confirm_startup,
+                            &mut startup_output,
+                        )
+                        .await?;
                     }
                 }
-            } else {
+            }
+            if active_remote_temp_dir.is_none() {
                 channel.request_shell(true).await.map_err(|e| {
                     ConnectDiagnosticError::pty_failed(format!("Failed to start shell on PTY: {e}"))
                 })?;
-            }
-
-            if !integrate_shell {
-                confirm_pty_request(&mut channel, "the shell request", &mut startup_output).await?;
+                if confirm_startup {
+                    confirm_pty_request(&mut channel, "the shell request", &mut startup_output)
+                        .await?;
+                }
             }
 
             // Create channels for bidirectional communication (like ttyd's pty_buf)
@@ -972,8 +1021,13 @@ impl SshClient {
                 let _ = channel.close().await;
                 if let Some(temp_dir) = active_remote_temp_dir {
                     if let Some(command) = remote_cleanup_command(&temp_dir) {
-                        if let Err(error) = exec_on_session(&session_for_cleanup, &command).await
-                        {
+                        let result = match integration_timeout {
+                            Some(timeout) => {
+                                exec_capture(&session_for_cleanup, &command, timeout).await
+                            }
+                            None => exec_on_session(&session_for_cleanup, &command).await,
+                        };
+                        if let Err(error) = result {
                             tracing::warn!(
                                 "Failed to clean remote shell integration directory {}: {}",
                                 temp_dir,
@@ -996,8 +1050,14 @@ impl SshClient {
         }
     }
 
-    async fn prepare_remote_shell_integration(&self) -> Option<RemoteShellLaunch> {
-        let probe = match self.execute_command(REMOTE_SHELL_PROBE_COMMAND).await {
+    async fn prepare_remote_shell_integration(
+        &self,
+        timeout: Option<Duration>,
+    ) -> Option<RemoteShellLaunch> {
+        let probe = match self
+            .execute_command_with_timeout(REMOTE_SHELL_PROBE_COMMAND, timeout)
+            .await
+        {
             Ok(output) => output,
             Err(error) => {
                 tracing::debug!("Remote shell integration probe failed: {}", error);
@@ -1012,7 +1072,7 @@ impl SshClient {
             }
         };
         let prepare_output = match self
-            .execute_command(&remote_prepare_command(info.kind))
+            .execute_command_with_timeout(&remote_prepare_command(info.kind), timeout)
             .await
         {
             Ok(output) => output,
@@ -1029,15 +1089,16 @@ impl SshClient {
             Some(launch) => Some(launch),
             None => {
                 tracing::warn!("Remote shell integration returned an unsafe temporary path");
-                self.cleanup_remote_shell_integration(&temp_dir).await;
+                self.cleanup_remote_shell_integration(&temp_dir, timeout)
+                    .await;
                 None
             }
         }
     }
 
-    async fn cleanup_remote_shell_integration(&self, temp_dir: &str) {
+    async fn cleanup_remote_shell_integration(&self, temp_dir: &str, timeout: Option<Duration>) {
         if let Some(command) = remote_cleanup_command(temp_dir) {
-            if let Err(error) = self.execute_command(&command).await {
+            if let Err(error) = self.execute_command_with_timeout(&command, timeout).await {
                 tracing::warn!(
                     "Failed to clean remote shell integration directory {}: {}",
                     temp_dir,

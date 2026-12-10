@@ -390,7 +390,7 @@ impl NativeSshSession {
             if let Some((columns, rows)) = terminal_size {
                 report_stage(&observer, ConnectStage::RequestingPty);
                 return client
-                    .open_pty(columns.max(1), rows.max(1), false)
+                    .open_pty(columns.max(1), rows.max(1), true)
                     .await
                     .map(Some);
             }

@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import os
 import SwiftTerm
 import SwiftUI
 
@@ -53,6 +54,9 @@ package final class Pane {
     private(set) var status = "New SSH connection"
     private(set) var connected = false
     private(set) var busy = false
+    package var isCommandRunning: Bool { commandState?.withLock { $0 } ?? false }
+    @ObservationIgnored private var commandState: OSAllocatedUnfairLock<Bool>?
+    @ObservationIgnored private var commandObservation: TerminalOscObservation?
     private(set) var fingerprint: String?
     /// The fingerprint of the saved key when the server presented a different one.
     private(set) var expectedFingerprint: String?
@@ -255,6 +259,7 @@ package final class Pane {
 
     private func didConnect(_ session: Session, previousSize: GridSize) -> Bool {
         guard isCurrent(session) else { return false }
+        observeCommandState()
         busy = false
         connected = true
         hasEverConnected = true
@@ -271,6 +276,24 @@ package final class Pane {
         let size = gridSize
         if size != previousSize { resized(size) }
         return true
+    }
+
+    private func observeCommandState() {
+        // SwiftTerm delivers OSC events in order off the main actor. Each session
+        // gets its own state so late events cannot affect a replacement session.
+        let state = OSAllocatedUnfairLock(initialState: false)
+        commandState = state
+        commandObservation = terminal.observeOscEvents(codes: [633]) { event in
+            let payload = String(decoding: event.payload, as: UTF8.self)
+            switch payload {
+            case "C": state.withLock { $0 = true }
+            case "A", "D": state.withLock { $0 = false }
+            case _ where payload.hasPrefix("D;"):
+                let status = payload.dropFirst(2)
+                if !status.isEmpty, !status.contains(";") { state.withLock { $0 = false } }
+            default: break
+            }
+        }
     }
 
     func preparePortForwards(connectionId: String, profileId: String, name: String,
@@ -348,6 +371,8 @@ package final class Pane {
         }
         let session = bridge
         bridge = nil
+        commandObservation = nil
+        commandState = nil
         startToken = nil
         connectionTask?.cancel()
         connectionTask = nil
