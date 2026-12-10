@@ -705,6 +705,56 @@ func workspacePanelsKeepIndependentPreferences() throws {
 }
 
 @MainActor
+func workspaceBottomPanelResizesBelowTerminal() async throws {
+    let sizing = BottomPanelSizing(available: 756, savedSize: 30)
+    try expect(sizing.height() == 240, "Opening the panel must respect the minimum height")
+    try expect(sizing.height(translation: -60) == 300, "Dragging up must enlarge the bottom panel")
+    try expect(sizing.height(translation: -500) == 378, "The panel must stop at half of the workspace")
+    try expect(sizing.resizedPercent(translation: 60) == nil, "Dragging past the minimum should leave the saved percentage alone")
+    let small = BottomPanelSizing(available: 400, savedSize: 30)
+    try expect(small.height(translation: 100) == 200, "A short workspace must cap the minimum at half its height")
+
+    let workspace = temporaryWorkspace()
+    let directory = workspace.connections.directory
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let tab = WorkspaceTab(id: "bottom-panel-check", name: "Local", isLocal: true, host: "localhost",
+                           username: "", status: .pending, pane: Pane())
+    workspace.addTab(tab)
+    let window = WorkspaceWindow(contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800),
+                                 styleMask: [.borderless], backing: .buffered, defer: false)
+    window.installContent(WorkspaceChrome(workspace: workspace))
+    let content = try unwrap(window.contentView, "The workspace did not install its content")
+
+    func expectTerminalFrame(bottom: CGFloat) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        repeat {
+            content.layoutSubtreeIfNeeded()
+            let frame = workspace.container.convert(workspace.container.bounds, to: content)
+            if abs(frame.minY - bottom) < 1, abs(frame.maxY - 756) < 1 { return }
+            try await Task.sleep(for: .milliseconds(10))
+        } while ContinuousClock.now < deadline
+        let frame = workspace.container.convert(workspace.container.bounds, to: content)
+        throw TestFailure(message: "Expected terminal to span \(bottom)...756 above the bottom edge, got \(frame)")
+    }
+
+    try await expectTerminalFrame(bottom: 0)
+    workspace.bottomPanelVisible = true
+    try await expectTerminalFrame(bottom: 240)
+    workspace.settings.bottomPanelSize = try unwrap(sizing.resizedPercent(translation: -60), "Resize should produce a percentage")
+    workspace.settings.save()
+    try await expectTerminalFrame(bottom: 300)
+    let reloaded = BottomPanelSizing(available: 756, savedSize: AppSettings(directory: directory).bottomPanelSize)
+    try expect(abs(reloaded.height() - 300) < 0.01, "The dragged height must round-trip through settings")
+    try expect(abs(reloaded.height(translation: 30) - 270) < 0.01, "Dragging down must shrink the bottom panel")
+    workspace.bottomPanelVisible = false
+    try await expectTerminalFrame(bottom: 0)
+    workspace.bottomPanelVisible = true
+    workspace.bottomPanelTab = .compose
+    try await expectTerminalFrame(bottom: 300)
+    try expect(workspace.activePane === tab.pane, "Resizing and toggling the panel must preserve the terminal")
+}
+
+@MainActor
 func tabMovesAndBulkCloseKeepSessions() throws {
     let pane = CGRect(x: 0, y: 0, width: 200, height: 100)
     try expect(TabDropZone(point: CGPoint(x: 100, y: 50), in: pane) == .center,

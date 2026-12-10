@@ -2,16 +2,20 @@ import AppKit
 import SwiftUI
 
 @MainActor
-struct WorkspaceChrome: View {
+package struct WorkspaceChrome: View {
     @Bindable var workspace: Workspace
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var newTabMenuOpen = false
 
+    package init(workspace: Workspace) {
+        self.workspace = workspace
+    }
+
     private var showsSidebar: Bool { workspace.sidebarVisible && !workspace.zenMode }
 
-    var body: some View {
+    package var body: some View {
         let colors = ChromeColors(palette: workspace.appearance.palette, dark: scheme == .dark,
                                   reduceTransparency: reduceTransparency, increaseContrast: contrast == .increased)
         GeometryReader { geometry in
@@ -33,12 +37,16 @@ struct WorkspaceChrome: View {
                 }
                 VStack(spacing: 0) {
                     toolbar(colors)
-                    if workspace.showsBottomPanel {
-                        BottomPanelFrame(workspace: workspace, colors: colors,
-                                         available: geometry.size.height)
+                    GeometryReader { content in
+                        VStack(spacing: 0) {
+                            ExistingView(view: workspace.container)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            if workspace.showsBottomPanel {
+                                BottomPanelFrame(workspace: workspace, colors: colors,
+                                                 available: content.size.height)
+                            }
+                        }
                     }
-                    ExistingView(view: workspace.container)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 if workspace.showsRightPanel {
                     RightPanelFrame(workspace: workspace, colors: colors, available: geometry.size.width)
@@ -269,28 +277,41 @@ private struct RightPanelFrame: View {
     }
 }
 
-/// The bottom panel and its drag handle. It is a sibling of the terminal
-/// container rather than an ancestor, so `Workspace.show(_:)` and
-/// `replace(_:with:in:)` never see it.
+/// Mirrors the bounds in the Tauri workspace's `use-bottom-panel-sizing.ts`.
+package struct BottomPanelSizing {
+    private let available: CGFloat
+    private let savedSize: Double
+
+    package init(available: CGFloat, savedSize: Double) {
+        self.available = max(0, available)
+        self.savedSize = savedSize.isFinite ? savedSize : AppSettingsDefaults.bottomPanelSize
+    }
+
+    package func height(translation: CGFloat = 0) -> CGFloat {
+        let maximum = available / 2
+        let minimum = min(240, maximum)
+        let resting = min(maximum, max(minimum, available * savedSize / 100))
+        return min(maximum, max(minimum, resting - translation))
+    }
+
+    package func resizedPercent(translation: CGFloat) -> Double? {
+        let resizedHeight = height(translation: translation)
+        guard available > 0, resizedHeight != height() else { return nil }
+        return Double(resizedHeight / available) * 100
+    }
+}
+
 @MainActor
 private struct BottomPanelFrame: View {
     @Bindable var workspace: Workspace
     let colors: ChromeColors
     let available: CGFloat
-    @State private var dragStart: CGFloat?
-    @State private var dragHeight: CGFloat?
+    @GestureState private var translation: CGFloat = 0
+    @State private var isHoveringHandle = false
 
     private var pane: Pane? { workspace.activePane }
-    private var height: CGFloat {
-        dragHeight ?? Self.height(percent: workspace.settings.bottomPanelSize, available: available)
-    }
-
-    /// `use-bottom-panel-sizing.ts`: at most half the window, and never under
-    /// 240pt unless half the window is already smaller than that.
-    private static func height(percent: Double, available: CGFloat) -> CGFloat {
-        guard available > 0 else { return 240 }
-        let ceiling = available * 0.5
-        return min(ceiling, max(min(ceiling, 240), available * percent / 100))
+    private var sizing: BottomPanelSizing {
+        BottomPanelSizing(available: available, savedSize: workspace.settings.bottomPanelSize)
     }
 
     /// Changes whenever the browser has to look at another filesystem.
@@ -300,10 +321,12 @@ private struct BottomPanelFrame: View {
     }
 
     private static let headerHeight: CGFloat = 40
+    private static let handleHeight: CGFloat = 16
 
     var body: some View {
-        let contentHeight = max(0, height - 4 - Self.headerHeight)
+        let contentHeight = max(0, sizing.height(translation: translation) - Self.handleHeight - Self.headerHeight)
         VStack(spacing: 0) {
+            handle
             header
             Group {
                 if workspace.bottomPanelTab == .fileBrowser {
@@ -326,7 +349,6 @@ private struct BottomPanelFrame: View {
                 }
             }
             .frame(height: contentHeight)
-            handle
         }
         .task(id: sessionKey) { await attach() }
         .onChange(of: pane?.currentDirectory) { _, directory in
@@ -369,31 +391,31 @@ private struct BottomPanelFrame: View {
 
     private var handle: some View {
         Rectangle()
-            .fill(colors.hairline)
-            .frame(height: 4)
+            .fill(isHoveringHandle || translation != 0 ? Color(nsColor: colors.primary) : colors.hairline)
+            .frame(height: 1)
+            .frame(maxWidth: .infinity)
+            .frame(height: Self.handleHeight, alignment: .top)
+            .background(Color(nsColor: colors.background))
             .contentShape(Rectangle())
-            .onHover { inside in
-                if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
-            }
+            .onHover(perform: updateHandleHover)
+            .onDisappear { updateHandleHover(false) }
             .gesture(
-                DragGesture(coordinateSpace: .global)
-                    .onChanged { value in
-                        guard available > 0 else { return }
-                        let start = dragStart ?? height
-                        dragStart = start
-                        let proposed = start + value.translation.height
-                        dragHeight = Self.height(percent: Double(proposed / available * 100),
-                                                 available: available)
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .updating($translation) { value, translation, _ in
+                        translation = value.translation.height
                     }
-                    .onEnded { _ in
-                        if let dragHeight, available > 0 {
-                            workspace.settings.bottomPanelSize = Double(dragHeight / available * 100)
-                            workspace.settings.save()
-                        }
-                        dragStart = nil
-                        dragHeight = nil
+                    .onEnded { value in
+                        guard let percent = sizing.resizedPercent(translation: value.translation.height) else { return }
+                        workspace.settings.bottomPanelSize = percent
+                        workspace.settings.save()
                     }
             )
+    }
+
+    private func updateHandleHover(_ hovering: Bool) {
+        guard isHoveringHandle != hovering else { return }
+        isHoveringHandle = hovering
+        if hovering { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
     }
 
     private func attach() async {

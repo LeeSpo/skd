@@ -67,7 +67,7 @@ package final class AppSettings {
     package var nextTabShortcut: String = AppSettingsDefaults.nextTabShortcut
     package var previousTabShortcut: String = AppSettingsDefaults.previousTabShortcut
     package var bottomPanelVisible = AppSettingsDefaults.bottomPanelVisible
-    /// The bottom panel's height as a percentage of the window, the way
+    /// The bottom panel's height as a percentage of the workspace below the toolbar, the way
     /// `skd-layout-config` stores it.
     package var bottomPanelSize: Double = AppSettingsDefaults.bottomPanelSize
     package var rightPanelVisible = AppSettingsDefaults.rightPanelVisible
