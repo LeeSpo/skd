@@ -1,12 +1,16 @@
 use crate::connection_diagnostics::{
-    diagnostic_from_anyhow, DEFAULT_KEEPALIVE_INTERVAL_SECS,
+    diagnostic_from_anyhow, ConnectStage, DEFAULT_KEEPALIVE_INTERVAL_SECS,
 };
 use crate::known_hosts::{
     replace_host_key, trust_new_host_key, HOST_KEY_MISMATCH_PREFIX, UNKNOWN_HOST_KEY_PREFIX,
 };
+use crate::os_detect::{self, OsFamily, OsInfo, OsInfoCache};
 use crate::pty_session::PtySession;
 use crate::ssh::key_loader::{expand_tilde, read_private_key_file};
-use crate::ssh::{load_private_key_from_content, AuthMethod, SshClient, SshConfig};
+use crate::ssh::{
+    load_private_key_from_content, AuthMethod, KeyboardInteractiveChallenge,
+    KeyboardInteractiveResponder, SshClient, SshConfig, StageReporter,
+};
 use serde::Deserialize;
 use std::{
     path::PathBuf,
@@ -17,6 +21,7 @@ use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use tokio_util::sync::CancellationToken;
 
 const CHUNK_BYTES: usize = 64 * 1024;
+const OS_CACHE_KEY: &str = "native-session";
 
 #[derive(uniffi::Record)]
 pub struct NativeConnection {
@@ -32,6 +37,7 @@ pub enum NativeAuthMethod {
     Password { password: String },
     PublicKeyFile { path: String, passphrase: Option<String> },
     PublicKeyContent { content: String, passphrase: Option<String> },
+    KeyboardInteractive,
 }
 
 #[derive(uniffi::Record)]
@@ -40,6 +46,81 @@ pub struct NativeSshOptions {
     pub keep_alive_seconds: u64,
     pub auth_method: NativeAuthMethod,
     pub host_key_verification: bool,
+}
+
+/// One prompt of a keyboard-interactive challenge. `echo` is false for
+/// password-style prompts, which the UI must mask.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct NativeKeyboardInteractivePrompt {
+    pub prompt: String,
+    pub echo: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum NativeOsFamily {
+    Debian,
+    RedHat,
+    Alpine,
+    Suse,
+    Arch,
+    GenericLinux,
+    MacOs,
+    Bsd,
+    Unknown,
+}
+
+#[derive(uniffi::Record)]
+pub struct NativeOsInfo {
+    pub family: NativeOsFamily,
+    pub id: String,
+    pub pretty_name: String,
+    pub has_ss: bool,
+    pub has_procps_top: bool,
+    pub has_gnu_coreutils: bool,
+}
+
+impl From<OsInfo> for NativeOsInfo {
+    fn from(value: OsInfo) -> Self {
+        Self {
+            family: match value.family {
+                OsFamily::Debian => NativeOsFamily::Debian,
+                OsFamily::RedHat => NativeOsFamily::RedHat,
+                OsFamily::Alpine => NativeOsFamily::Alpine,
+                OsFamily::Suse => NativeOsFamily::Suse,
+                OsFamily::Arch => NativeOsFamily::Arch,
+                OsFamily::GenericLinux => NativeOsFamily::GenericLinux,
+                OsFamily::MacOS => NativeOsFamily::MacOs,
+                OsFamily::Bsd => NativeOsFamily::Bsd,
+                OsFamily::Unknown => NativeOsFamily::Unknown,
+            },
+            id: value.id,
+            pretty_name: value.pretty_name,
+            has_ss: value.has_ss,
+            has_procps_top: value.has_procps_top,
+            has_gnu_coreutils: value.has_gnu_coreutils,
+        }
+    }
+}
+
+/// Receives `ConnectStage::as_str()` values while a connection is established.
+#[uniffi::export(with_foreign)]
+pub trait NativeConnectObserver: Send + Sync {
+    fn stage(&self, stage: String);
+}
+
+/// Receives keyboard-interactive challenges while a connection authenticates.
+///
+/// The callback only delivers the challenge; the answers come back through
+/// `NativeSshSession::respond_keyboard_interactive`, so the foreign side can
+/// show a dialog without the bridge needing an async foreign trait.
+#[uniffi::export(with_foreign)]
+pub trait NativeKeyboardInteractiveObserver: Send + Sync {
+    fn challenge(
+        &self,
+        name: String,
+        instructions: String,
+        prompts: Vec<NativeKeyboardInteractivePrompt>,
+    );
 }
 
 #[derive(uniffi::Enum)]
@@ -54,6 +135,15 @@ pub enum NativeConnectResult {
     },
 }
 
+/// Everything one remote command produced, including the stderr and exit code
+/// that `execute_command` discards.
+#[derive(uniffi::Record)]
+pub struct NativeExecOutput {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: Option<u32>,
+}
+
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum NativeSshError {
     #[error("{message}")]
@@ -63,7 +153,7 @@ pub enum NativeSshError {
 }
 
 impl NativeSshError {
-    fn failed(message: impl ToString) -> Self {
+    pub(crate) fn failed(message: impl ToString) -> Self {
         Self::Failed {
             message: message.to_string(),
         }
@@ -88,6 +178,9 @@ struct State {
     active: Option<(SshClient, PtySession)>,
     connecting: bool,
     challenge: Option<HostKey>,
+    /// Delivers the answers for the keyboard-interactive challenge the bridge is
+    /// currently waiting on, if any.
+    keyboard_interactive: Option<mpsc::UnboundedSender<Vec<String>>>,
 }
 
 #[derive(uniffi::Object)]
@@ -95,6 +188,9 @@ pub struct NativeSshSession {
     path: PathBuf,
     state: Mutex<State>,
     io: TerminalIo,
+    /// One entry, keyed by [`OS_CACHE_KEY`]; cleared whenever a new connection
+    /// starts, because the same session object can be pointed at another host.
+    os_info: OsInfoCache,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -112,6 +208,7 @@ impl NativeSshSession {
             path,
             state: Mutex::new(State::default()),
             io: TerminalIo::default(),
+            os_info: OsInfoCache::new(),
         })
     }
 
@@ -122,7 +219,7 @@ impl NativeSshSession {
         rows: u32,
     ) -> Result<NativeConnectResult, NativeSshError> {
         let password = request.password.clone();
-        self.connect_with_options(
+        self.connect_with_observer(
             request,
             columns,
             rows,
@@ -132,17 +229,40 @@ impl NativeSshSession {
                 auth_method: NativeAuthMethod::Password { password },
                 host_key_verification: true,
             },
+            None,
+            None,
         )
         .await
     }
 
-    /// Connects with explicit authentication and host-key settings.
     pub async fn connect_with_options(
         &self,
         request: NativeConnection,
         columns: u32,
         rows: u32,
         options: NativeSshOptions,
+    ) -> Result<NativeConnectResult, NativeSshError> {
+        self.connect_with_observer(request, columns, rows, options, None, None)
+            .await
+    }
+
+    /// Connects with explicit authentication and host-key settings.
+    ///
+    /// The observer receives every SSH stage in order: `resolvingDns`,
+    /// `establishingTcp`, `sshHandshake`, `verifyingHostKey`, `authenticating`,
+    /// then `requestingPty` and `connected` from this bridge.
+    ///
+    /// `keyboard_interactive` is only consulted for
+    /// [`NativeAuthMethod::KeyboardInteractive`]. It receives each challenge and
+    /// the answers must arrive through [`Self::respond_keyboard_interactive`].
+    pub async fn connect_with_observer(
+        &self,
+        request: NativeConnection,
+        columns: u32,
+        rows: u32,
+        options: NativeSshOptions,
+        observer: Option<Arc<dyn NativeConnectObserver>>,
+        keyboard_interactive: Option<Arc<dyn NativeKeyboardInteractiveObserver>>,
     ) -> Result<NativeConnectResult, NativeSshError> {
         if request.host.is_empty()
             || request
@@ -164,12 +284,55 @@ impl NativeSshSession {
             state.connecting = true;
             state.challenge = None;
         }
+        self.os_info.remove(OS_CACHE_KEY).await;
         let NativeSshOptions {
             timeout_seconds,
             keep_alive_seconds,
             auth_method,
             host_key_verification,
         } = options;
+        // The shared client reports every stage up to and including
+        // `authenticating`; this bridge adds `requestingPty` and `connected`.
+        let stage_reporter: StageReporter = {
+            let observer = observer.clone();
+            Arc::new(move |stage: ConnectStage| {
+                if let Some(observer) = &observer {
+                    observer.stage(stage.as_str().to_string());
+                }
+            })
+        };
+        let (answers, pending_answers) = mpsc::unbounded_channel::<Vec<String>>();
+        if matches!(auth_method, NativeAuthMethod::KeyboardInteractive) {
+            self.state.lock().unwrap().keyboard_interactive = Some(answers);
+        }
+        let pending_answers = Arc::new(AsyncMutex::new(pending_answers));
+        let responder: Option<KeyboardInteractiveResponder> =
+            keyboard_interactive.map(|observer| {
+                let pending_answers = pending_answers.clone();
+                let responder: KeyboardInteractiveResponder =
+                    Arc::new(move |challenge: KeyboardInteractiveChallenge| {
+                        let observer = observer.clone();
+                        let pending_answers = pending_answers.clone();
+                        Box::pin(async move {
+                            observer.challenge(
+                                challenge.name,
+                                challenge.instructions,
+                                challenge
+                                    .prompts
+                                    .into_iter()
+                                    .map(|prompt| NativeKeyboardInteractivePrompt {
+                                        prompt: prompt.prompt,
+                                        echo: prompt.echo,
+                                    })
+                                    .collect(),
+                            );
+                            pending_answers.lock().await.recv().await.ok_or_else(|| {
+                                anyhow::anyhow!("The keyboard-interactive prompt was cancelled.")
+                            })
+                        })
+                    });
+                responder
+            });
         let mut client = Some(SshClient::new());
         let attempt = async {
             // Key material is resolved first so unusable keys fail before any
@@ -186,7 +349,10 @@ impl NativeSshSession {
             let Some(client) = client.as_mut() else {
                 return Err(anyhow::anyhow!("The connection was already closed."));
             };
-            client.connect_native(&config, self.path.clone()).await?;
+            client
+                .connect_native(&config, self.path.clone(), stage_reporter, responder)
+                .await?;
+            report_stage(&observer, ConnectStage::RequestingPty);
             client.open_pty(columns.max(1), rows.max(1), false).await
         };
         let result = tokio::select! {
@@ -203,6 +369,7 @@ impl NativeSshSession {
         let outcome = {
             let mut state = self.state.lock().unwrap();
             state.connecting = false;
+            state.keyboard_interactive = None;
             if self.io.closed.is_cancelled() {
                 if let Ok(pty) = result {
                     pty.cancel.cancel();
@@ -228,6 +395,7 @@ impl NativeSshSession {
         };
         match outcome {
             None => {
+                report_stage(&observer, ConnectStage::Connected);
                 Ok(NativeConnectResult::Connected)
             }
             Some(outcome) => {
@@ -254,6 +422,56 @@ impl NativeSshSession {
             trust_new_host_key(&self.path, &key.host, key.port, &key.key_type, &key.key_data)
         };
         stored.map_err(NativeSshError::failed)
+    }
+
+    /// Answers the keyboard-interactive challenge the bridge is waiting on.
+    /// Every challenge accepts exactly one response, so a second call fails.
+    pub fn respond_keyboard_interactive(
+        &self,
+        responses: Vec<String>,
+    ) -> Result<(), NativeSshError> {        let sender = self
+            .state
+            .lock()
+            .unwrap()
+            .keyboard_interactive
+            .take()
+            .ok_or_else(|| {
+                NativeSshError::failed("There is no pending keyboard-interactive prompt.")
+            })?;
+        sender.send(responses).map_err(|_| {
+            NativeSshError::failed("The connection is no longer waiting for a response.")
+        })
+    }
+
+    /// Runs one command on the session's existing connection and returns
+    /// everything it produced. The timeout keeps a command that never exits from
+    /// pinning the caller.
+    pub async fn exec(
+        &self,
+        command: String,
+        timeout_seconds: u64,
+    ) -> Result<NativeExecOutput, NativeSshError> {
+        let handle = self
+            .session_handle()
+            .ok_or_else(|| NativeSshError::failed("The SSH session is not connected."))?;
+        let output = crate::ssh::exec_capture(
+            &handle,
+            &command,
+            Duration::from_secs(timeout_seconds.clamp(1, 600)),
+        )
+        .await
+        .map_err(NativeSshError::failed)?;
+        Ok(NativeExecOutput {
+            stdout: output.stdout,
+            stderr: output.stderr,
+            exit_code: output.exit_code,
+        })
+    }
+
+    /// Opens an SFTP subsystem channel on this session's connection, so file
+    /// operations reuse the terminal's authentication.
+    pub async fn sftp(&self) -> Result<Arc<crate::native::sftp::NativeSftp>, NativeSshError> {
+        crate::native::sftp::NativeSftp::attach(self).await
     }
 
     /// Returns nil only after queued output is drained or the caller closes the session.
@@ -298,7 +516,21 @@ impl NativeSshSession {
         self.io.resize(&sender, columns, rows).await
     }
 
+    /// Detects the remote OS once per connection and caches it, the way the
+    /// Tauri commands share one detection per connection id.
+    pub async fn host_info(&self) -> Result<NativeOsInfo, NativeSshError> {
+        let client = self
+            .client()
+            .ok_or_else(|| NativeSshError::failed("The SSH session is not connected."))?;
+        let info = self
+            .os_info
+            .get_or_init(OS_CACHE_KEY, || async { os_detect::detect_os(&client).await })
+            .await;
+        Ok(info.into())
+    }
+
     pub async fn close(&self) {
+        self.os_info.remove(OS_CACHE_KEY).await;
         self.io.closed.cancel();
         let active = self.state.lock().unwrap().active.take();
         if let Some((mut client, pty)) = active {
@@ -315,6 +547,32 @@ impl Drop for NativeSshSession {
         if let Some((_, pty)) = self.state.get_mut().unwrap().active.take() {
             pty.cancel.cancel();
         }
+    }
+}
+
+impl NativeSshSession {
+    /// A handle to the live connection, cloned out so callers can await without
+    /// holding the state lock.
+    pub(crate) fn client(&self) -> Option<SshClient> {
+        self.state
+            .lock()
+            .unwrap()
+            .active
+            .as_ref()
+            .map(|(client, _)| client.clone())
+    }
+
+    /// The live SSH handle, so the transfer queue and port forwarding multiplex
+    /// over the same authenticated connection as the terminal.
+    pub(crate) fn session_handle(
+        &self,
+    ) -> Option<Arc<russh::client::Handle<crate::ssh::Client>>> {
+        self.state
+            .lock()
+            .unwrap()
+            .active
+            .as_ref()
+            .and_then(|(client, _)| client.session_handle())
     }
 }
 
@@ -460,6 +718,14 @@ fn resolve_auth_method(method: NativeAuthMethod) -> Result<AuthMethod, anyhow::E
                 passphrase,
             })
         }
+        NativeAuthMethod::KeyboardInteractive => Ok(AuthMethod::KeyboardInteractive),
+    }
+}
+
+/// Forwards a stage to the optional observer, if the caller supplied one.
+fn report_stage(observer: &Option<Arc<dyn NativeConnectObserver>>, stage: ConnectStage) {
+    if let Some(observer) = observer {
+        observer.stage(stage.as_str().to_string());
     }
 }
 
@@ -773,6 +1039,16 @@ mod tests {
 
     struct LoopbackServer;
 
+    struct RecordingObserver {
+        stages: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl NativeConnectObserver for RecordingObserver {
+        fn stage(&self, stage: String) {
+            self.stages.lock().unwrap().push(stage);
+        }
+    }
+
     impl Handler for LoopbackServer {
         type Error = anyhow::Error;
 
@@ -845,8 +1121,13 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let session = NativeSshSession::new(Some(directory.path().to_string_lossy().into_owned()))
             .unwrap();
+        let stages = Arc::new(Mutex::new(Vec::<String>::new()));
+        let observer: Arc<dyn NativeConnectObserver> = Arc::new(RecordingObserver {
+            stages: stages.clone(),
+        });
+
         let result = session
-            .connect_with_options(
+            .connect_with_observer(
                 NativeConnection {
                     host: "127.0.0.1".into(),
                     port,
@@ -861,10 +1142,24 @@ mod tests {
                     },
                     false,
                 ),
+                Some(observer),
+                None,
             )
             .await;
 
         assert!(matches!(result, Ok(NativeConnectResult::Connected)));
+        assert_eq!(
+            *stages.lock().unwrap(),
+            vec![
+                ConnectStage::ResolvingDns.as_str().to_string(),
+                ConnectStage::EstablishingTcp.as_str().to_string(),
+                ConnectStage::SshHandshake.as_str().to_string(),
+                ConnectStage::VerifyingHostKey.as_str().to_string(),
+                ConnectStage::Authenticating.as_str().to_string(),
+                ConnectStage::RequestingPty.as_str().to_string(),
+                ConnectStage::Connected.as_str().to_string(),
+            ]
+        );
         session.close().await;
     }
 

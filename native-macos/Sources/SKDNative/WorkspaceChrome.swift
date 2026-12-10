@@ -2,17 +2,13 @@ import SwiftUI
 
 @MainActor
 struct WorkspaceChrome: View {
-    let workspace: Workspace
+    @Bindable var workspace: Workspace
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @State private var search = ""
-    @State private var sidebarVisible = true
-    @State private var zenMode = false
-    @State private var connectionsExpanded = true
-    @State private var settingsOpen = false
+    @State private var newTabMenuOpen = false
 
-    private var showsSidebar: Bool { sidebarVisible && !zenMode }
+    private var showsSidebar: Bool { workspace.sidebarVisible && !workspace.zenMode }
 
     var body: some View {
         let colors = ChromeColors(palette: workspace.appearance.palette, dark: scheme == .dark,
@@ -21,7 +17,14 @@ struct WorkspaceChrome: View {
             let sidebarWidth = min(360, max(200, geometry.size.width * 0.18))
             HStack(spacing: 0) {
                 if showsSidebar {
-                    sidebar(colors)
+                    ConnectionSidebar(store: workspace.connections, colors: colors,
+                                      appearance: workspace.appearance,
+                                      activeConnectionId: workspace.activeConnectionId,
+                                      onConnect: { workspace.connect($0) },
+                                      onEdit: { workspace.editConnection($0) },
+                                      onNewConnection: { workspace.newConnection() },
+                                      onNewLocalTerminal: { workspace.openLocalTerminal() },
+                                      onToggleSidebar: { workspace.sidebarVisible = false })
                         .frame(width: sidebarWidth)
                         .overlay(alignment: .trailing) {
                             Rectangle().fill(colors.hairline).frame(width: 1)
@@ -33,56 +36,91 @@ struct WorkspaceChrome: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+            .overlay { overlays(colors) }
         }
         .font(.system(size: 13))
         .foregroundStyle(colors.foreground)
         .ignoresSafeArea()
     }
 
+    /// One modal at a time, in the order the original can reach them.
+    @ViewBuilder
+    private func overlays(_ colors: ChromeColors) -> some View {
+        if let pending = workspace.connectionDialog {
+            ZStack {
+                SwiftUI.Color.black.opacity(0.15)
+                ConnectionDialog(store: workspace.connections, editing: pending.editing,
+                                 appearance: workspace.appearance,
+                                 onConnect: { request in
+                                     workspace.connectionDialog = nil
+                                     workspace.connect(request)
+                                 },
+                                 onCancel: { workspace.connectionDialog = nil })
+                    .id(pending.id)
+            }
+        } else if let pane = workspace.paneAwaitingTrust {
+            HostKeyTrustDialog(host: pane.host, port: pane.port, fingerprint: pane.fingerprint ?? "",
+                               expectedFingerprint: pane.expectedFingerprint,
+                               colors: colors, isTrusting: pane.busy,
+                               onTrust: { pane.start(trusting: true) },
+                               onCancel: { pane.disconnect() })
+        } else if let pane = workspace.paneAwaitingKeyboardInteractive,
+                  let challenge = pane.keyboardInteractive {
+            KeyboardInteractiveDialog(host: pane.host, challenge: challenge, colors: colors,
+                                      onSubmit: { pane.respondKeyboardInteractive($0) },
+                                      onCancel: { pane.disconnect() })
+                .id(challenge.id)
+        } else if workspace.settingsOpen {
+            SettingsDialog(settings: workspace.settings, appearance: workspace.appearance,
+                           onClose: { workspace.settingsOpen = false })
+        }
+    }
+
     private func toolbar(_ colors: ChromeColors) -> some View {
         HStack(spacing: 8) {
             if !showsSidebar {
                 iconButton("Toggle Connection Manager", .showSidebar, colors: colors) {
-                    zenMode = false
-                    sidebarVisible = true
+                    workspace.zenMode = false
+                    workspace.sidebarVisible = true
                 }
-            }
-            HStack(spacing: 0) {
-                ForEach(workspace.panes, id: \.id) { pane in
-                    SessionCapsule(pane: pane, active: workspace.active === pane, colors: colors,
-                                   focus: { workspace.focus(pane) },
-                                   close: { workspace.focus(pane); workspace.closeActive() })
-                }
-            }
-            .frame(height: 28)
-            .background(colors.tabFill, in: RoundedRectangle(cornerRadius: 6))
-            .overlay {
-                RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(.white.opacity(colors.dark ? 0.06 : 0.45), lineWidth: 1)
-                    .allowsHitTesting(false)
-            }
-            .shadow(color: .black.opacity(colors.dark ? 0.22 : 0.08), radius: 1, y: 1)
-
-            menu("Open New Tab", .newTab, colors: colors, size: 14) {
-                Button("New SSH Connection") { workspace.newConnection() }
-                Divider()
-                Button("Split Right") { workspace.split(right: true) }
-                Button("Split Down") { workspace.split(right: false) }
             }
             HStack(spacing: 4) {
-                iconButton("Toggle Zen Mode", zenMode ? .minimize : .maximize, colors: colors, selected: zenMode) {
-                    zenMode.toggle()
+                if workspace.hasAnyTabs {
+                    ForEach(workspace.pages, id: \.id) { page in
+                        let sessions = workspace.sessions(of: page)
+                        if !sessions.isEmpty {
+                            PageCapsule(workspace: workspace, page: page, sessions: sessions, colors: colors)
+                        }
+                    }
+                    Button { newTabMenuOpen.toggle() } label: {
+                        ChromeIcon.newTab.view(size: 14)
+                    }
+                    .buttonStyle(ChromeButtonStyle(colors: colors, box: 28, selected: newTabMenuOpen))
+                    .padding(.horizontal, 4)
+                    .accessibilityLabel("Open New Tab")
+                    .help("Open New Tab")
+                    .popover(isPresented: $newTabMenuOpen, arrowEdge: .bottom) {
+                        NewTabMenuView(workspace: workspace, colors: colors, dismiss: { newTabMenuOpen = false })
+                    }
+                } else {
+                    Text("Workspace")
+                        .font(.system(size: 13, weight: .semibold))
+                        .padding(.leading, 4)
                 }
-                iconButton("Options", .settings, colors: colors, selected: settingsOpen) {
-                    settingsOpen.toggle()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 4) {
+                iconButton("Toggle Bottom Panel", .bottomPanelOpen, colors: colors, disabled: true) {}
+                iconButton("Toggle Monitor Panel", .rightPanelOpen, colors: colors, disabled: true) {}
+                iconButton("Toggle Zen Mode", .maximize, colors: colors, selected: workspace.zenMode) {
+                    workspace.zenMode.toggle()
                 }
-                .popover(isPresented: $settingsOpen, arrowEdge: .bottom) {
-                    AppearanceSettings(appearance: workspace.appearance, dismiss: { settingsOpen = false })
-                }
+                iconButton("Port Forwarding…", .portForwarding, colors: colors, disabled: true) {}
+                iconButton("Options", .settings, colors: colors) { workspace.settingsOpen = true }
             }
         }
         .padding(.horizontal, 12)
-        .padding(.leading, showsSidebar ? 0 : 68)
+        .padding(.leading, showsSidebar ? 0 : 80)
         .frame(height: 44)
         .background(colors.toolbarTint)
         .overlay(alignment: .bottom) {
@@ -90,199 +128,326 @@ struct WorkspaceChrome: View {
         }
     }
 
-    private func sidebar(_ colors: ChromeColors) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Spacer(minLength: 80)
-                iconButton("Toggle Connection Manager", .hideSidebar, colors: colors) { sidebarVisible = false }
-            }
-            .padding(.trailing, 8)
-            .frame(height: 44)
-
-            HStack(spacing: 4) {
-                Text("Connections")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(colors.muted)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                menu("Quick Connect", .quickConnect, colors: colors, size: 14) {
-                    ForEach(workspace.panes.filter { !$0.host.isEmpty }, id: \.id) { pane in
-                        Button(pane.sessionLabel) { workspace.focus(pane) }
-                    }
-                    Button("New SSH Connection") { workspace.newConnection() }
-                }
-                iconButton("New Connection", .add, colors: colors, size: 16) { workspace.newConnection() }
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 36)
-
-            HStack(spacing: 8) {
-                ChromeIcon.search.view(size: 14).foregroundStyle(colors.muted)
-                ZStack(alignment: .leading) {
-                    if search.isEmpty {
-                        Text("Search connections")
-                            .foregroundStyle(colors.muted)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-                    TextField("", text: $search)
-                        .textFieldStyle(.plain)
-                        .accessibilityLabel("Search connections")
-                }
-                .font(.system(size: 12))
-                if !search.isEmpty {
-                    iconButton("Clear Search", .close, colors: colors, size: 12, box: 18) { search = "" }
-                }
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 26)
-            .background(colors.foreground.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
-            .padding(.horizontal, 12)
-            .padding(.top, 4)
-            .padding(.bottom, 12)
-
-            let namedPanes = workspace.panes.filter { !$0.host.trimmingCharacters(in: .whitespaces).isEmpty }
-            ScrollView {
-                if namedPanes.isEmpty && search.isEmpty {
-                    VStack(spacing: 10) {
-                        ChromeIcon.server.view(size: 24).foregroundStyle(colors.muted)
-                        Text("No connections yet").font(.system(size: 13, weight: .medium))
-                        Button {
-                            workspace.newConnection()
-                        } label: {
-                            HStack(spacing: 6) {
-                                ChromeIcon.add.view(size: 14)
-                                Text("New Connection")
-                            }
-                        }
-                        .padding(.top, 6)
-                    }
-                    .padding(.top, 52)
-                    .padding(.horizontal, 12)
-                    .frame(maxWidth: .infinity)
-                } else {
-                    VStack(spacing: 0) {
-                        Button {
-                            connectionsExpanded.toggle()
-                        } label: {
-                            HStack(spacing: 8) {
-                                ChromeIcon.down.view(size: 14).rotationEffect(.degrees(connectionsExpanded ? 0 : -90))
-                                ChromeIcon.folder.view(size: 14)
-                                Text("All Connections").lineLimit(1)
-                                Spacer(minLength: 0)
-                            }
-                            .frame(height: 28)
-                            .padding(.horizontal, 8)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityValue(connectionsExpanded ? "Expanded" : "Collapsed")
-                        if connectionsExpanded {
-                            ForEach(namedPanes.filter { search.isEmpty || $0.sessionLabel.localizedCaseInsensitiveContains(search) },
-                                    id: \.id) { pane in
-                                Button { workspace.focus(pane) } label: {
-                                    HStack(spacing: 8) {
-                                        ChromeIcon.server.view(size: 14).foregroundStyle(colors.muted)
-                                        Text(pane.sessionLabel).lineLimit(1)
-                                        Spacer(minLength: 0)
-                                    }
-                                    .padding(.leading, 8)
-                                    .frame(height: 28)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .background {
-                                    if workspace.active === pane {
-                                        RoundedRectangle(cornerRadius: 6).fill(
-                                            workspace.appearance.isKey ? colors.selectedRow : colors.foreground.opacity(0.07)
-                                        )
-                                    }
-                                }
-                                .padding(.leading, 24)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                }
-            }
-            if workspace.active.connected {
-                Button("Disconnect") { workspace.active.disconnect() }
-                    .controlSize(.small)
-                    .padding(12)
-            }
-        }
-        .background(colors.materialTint)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Connections")
-    }
-
     private func iconButton(_ title: String, _ icon: ChromeIcon, colors: ChromeColors,
                             size: CGFloat = 17, box: CGFloat = 28, selected: Bool = false,
-                            action: @escaping () -> Void) -> some View {
+                            disabled: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) { icon.view(size: size) }
             .buttonStyle(ChromeButtonStyle(colors: colors, box: box, selected: selected))
+            .disabled(disabled)
+            .opacity(disabled ? 0.5 : 1)
             .accessibilityLabel(title)
             .help(title)
     }
-
-    private func menu<Items: View>(_ title: String, _ icon: ChromeIcon, colors: ChromeColors, size: CGFloat,
-                                   @ViewBuilder items: () -> Items) -> some View {
-        Menu(content: items) {
-            Group {
-                if let image = icon.menuImage(size: size) {
-                    Image(nsImage: image).renderingMode(.template)
-                }
-            }
-            .frame(width: 28, height: 28)
-            .foregroundStyle(colors.muted)
-            .contentShape(Rectangle())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .accessibilityLabel(title)
-        .help(title)
-    }
 }
 
+/// One titlebar segment per workspace page; a split page writes every visible
+/// pane into the same capsule, like `WorkspaceTabBar` in the Tauri app.
 @MainActor
-private struct SessionCapsule: View {
-    let pane: Pane
-    let active: Bool
+private struct PageCapsule: View {
+    let workspace: Workspace
+    let page: WorkspacePage
+    let sessions: [PaneSession]
     let colors: ChromeColors
-    let focus: () -> Void
-    let close: () -> Void
     @State private var hovered = false
 
+    private var owner: PaneSession? { sessions.first { $0.groupId == page.activeGroupId } }
+    private var active: Bool { workspace.activePageId == page.id }
+
     var body: some View {
-        Button(action: focus) {
-            Text(pane.sessionLabel)
-                .font(.system(size: 13, weight: active ? .medium : .regular))
-                .lineLimit(1)
-                .padding(.horizontal, 28)
-                .frame(maxWidth: .infinity)
-                .frame(height: 28)
-                .contentShape(Rectangle())
+        let primary = owner ?? sessions[0]
+        HStack(spacing: 0) {
+            ForEach(Array(sessions.enumerated()), id: \.element.groupId) { index, session in
+                if index > 0 {
+                    Rectangle().fill(SwiftUI.Color(nsColor: colors.border)).frame(width: 1)
+                }
+                paneLabel(session, isOwner: session.groupId == owner?.groupId)
+            }
+        }
+        .frame(height: 28)
+        .frame(minWidth: CGFloat(sessions.count) * 72, maxWidth: .infinity)
+        .background {
+            RoundedRectangle(cornerRadius: 6)
+                .fill(active ? colors.tabFill : (hovered ? colors.foreground.opacity(0.05) : SwiftUI.Color.clear))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(.white.opacity(colors.dark ? 0.06 : 0.45), lineWidth: 1)
+                .allowsHitTesting(false)
+                .opacity(active ? 1 : 0)
+        }
+        .shadow(color: .black.opacity(colors.dark ? 0.22 : 0.08), radius: 1, y: 1)
+        .onHover { hovered = $0 }
+        .help(workspace.displayName(of: primary.tab))
+        .contextMenu {
+            Button { workspace.reconnectTab(id: primary.tab.id) } label: { menuLabel("Reconnect", .refresh) }
+            Divider()
+            Button { workspace.duplicateTab(id: primary.tab.id) } label: { menuLabel("Duplicate Tab", .copy) }
+            Divider()
+            Button { workspace.closeTab(groupId: primary.groupId, tabId: primary.tab.id) } label: {
+                menuLabel("Close Tab", .close)
+            }
+            Divider()
+            Menu {
+                Button { workspace.moveActiveTabToNewGroup(right: true, first: false) } label: {
+                    menuLabel("Right", .arrowRight)
+                }
+                Button { workspace.moveActiveTabToNewGroup(right: true, first: true) } label: {
+                    menuLabel("Left", .arrowLeft)
+                }
+                Button { workspace.moveActiveTabToNewGroup(right: false, first: false) } label: {
+                    menuLabel("Down", .arrowDown)
+                }
+                Button { workspace.moveActiveTabToNewGroup(right: false, first: true) } label: {
+                    menuLabel("Up", .arrowUp)
+                }
+            } label: {
+                menuLabel("Move Tab to New Group", .moveRight)
+            }
+        }
+    }
+
+    private func menuLabel(_ title: String, _ icon: ChromeIcon) -> some View {
+        HStack(spacing: 8) {
+            if let image = icon.menuImage(size: 16) {
+                Image(nsImage: image).renderingMode(.template)
+            }
+            Text(title)
+        }
+    }
+
+    private func paneLabel(_ session: PaneSession, isOwner: Bool) -> some View {
+        let tab = session.tab
+        return Button {
+            workspace.activatePage(page.id)
+            if !isOwner { workspace.focus(groupId: session.groupId) }
+        } label: {
+            HStack(spacing: 6) {
+                if tab.status != .connected {
+                    Circle()
+                        .fill(tab.status == .connecting ? SwiftUI.Color(nsColor: .systemOrange)
+                              : tab.status == .pending ? SwiftUI.Color(nsColor: colors.primary)
+                              : SwiftUI.Color(nsColor: colors.destructive))
+                        .frame(width: 8, height: 8)
+                }
+                Text(workspace.displayName(of: tab))
+                    .font(.system(size: 13, weight: active ? .medium : .regular))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, isOwner ? 28 : 8)
+            .frame(height: 28)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .foregroundStyle(active ? colors.foreground : colors.muted)
         .overlay(alignment: .leading) {
-            if hovered {
-                Button(action: close) { ChromeIcon.close.view(size: 12).frame(width: 14, height: 14) }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(colors.muted)
-                    .accessibilityLabel("Close \(pane.sessionLabel)")
-                    .padding(.leading, 10)
-            } else {
-                ChromeIcon.terminal.view(size: 14)
-                    .foregroundStyle(colors.muted)
-                    .padding(.leading, 10)
-                    .allowsHitTesting(false)
+            if isOwner {
+                Group {
+                    if hovered {
+                        Button { workspace.closeTab(groupId: session.groupId, tabId: tab.id) } label: {
+                            ChromeIcon.close.view(size: 12).frame(width: 14, height: 14)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(colors.muted)
+                        .accessibilityLabel("Close \(workspace.displayName(of: tab))")
+                    } else {
+                        ChromeIcon.terminal.view(size: 14)
+                            .foregroundStyle(colors.muted)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .padding(.leading, 10)
             }
         }
-        .onHover { hovered = $0 }
-        .contextMenu {
-            Button("Close Pane", action: close)
+    }
+}
+
+/// `NewTabMenu` in `src/components/terminal/new-tab-menu.tsx`.
+@MainActor
+private struct NewTabMenuView: View {
+    let workspace: Workspace
+    let colors: ChromeColors
+    let dismiss: () -> Void
+    @State private var query = ""
+    @State private var activeIndex = -1
+    @FocusState private var searchFocused: Bool
+
+    private var all: [ConnectionRecord] {
+        workspace.connections.connections.sorted { $0.name.localizedCompare($1.name) == .orderedAscending }
+    }
+
+    private var recent: [ConnectionRecord] { workspace.connections.recent(limit: 5) }
+
+    private var searchResults: [ConnectionRecord] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return [] }
+        return all.filter {
+            $0.name.localizedCaseInsensitiveContains(needle)
+                || $0.host.localizedCaseInsensitiveContains(needle)
+                || $0.username.localizedCaseInsensitiveContains(needle)
         }
+    }
+
+    private var visible: [ConnectionRecord] {
+        query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? recent + all : searchResults
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                row("New Local Terminal", .terminal) { open { workspace.openLocalTerminal() } }
+                row("New Connection", .add) { open { workspace.newConnection() } }
+            }
+            .padding(4)
+
+            Divider()
+
+            HStack(spacing: 8) {
+                ChromeIcon.search.view(size: 14).foregroundStyle(colors.muted)
+                TextField("Search saved connections...", text: $query)
+                    .textFieldStyle(.plain)
+                    .focused($searchFocused)
+                    .onChange(of: query) { _, _ in activeIndex = -1 }
+                    .onKeyPress(.upArrow) { move(-1); return .handled }
+                    .onKeyPress(.downArrow) { move(1); return .handled }
+                    .onKeyPress(.return) {
+                        guard visible.indices.contains(activeIndex) else { return .ignored }
+                        open { workspace.connect(visible[activeIndex]) }
+                        return .handled
+                    }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .padding(8)
+            .overlay(alignment: .bottom) { Divider() }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        if searchResults.isEmpty {
+                            Text("No matching connections")
+                                .font(.system(size: 13))
+                                .foregroundStyle(colors.muted)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 24)
+                        } else {
+                            heading("Search Results")
+                            ForEach(Array(searchResults.enumerated()), id: \.element.id) { index, record in
+                                item(record, index: index)
+                            }
+                        }
+                    } else if all.isEmpty {
+                        Text("No saved connections")
+                            .font(.system(size: 13))
+                            .foregroundStyle(colors.muted)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 24)
+                    } else {
+                        if !recent.isEmpty {
+                            HStack(spacing: 6) {
+                                ChromeIcon.clock.view(size: 12)
+                                Text("Recent Connections")
+                            }
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(colors.muted)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            ForEach(Array(recent.enumerated()), id: \.element.id) { index, record in
+                                item(record, index: index)
+                            }
+                        }
+                        heading("All Connections")
+                        ForEach(Array(all.enumerated()), id: \.element.id) { index, record in
+                            item(record, index: recent.count + index)
+                        }
+                    }
+                }
+                .padding(4)
+            }
+            .frame(maxHeight: 420)
+        }
+        .frame(width: 340)
+        .onAppear { searchFocused = true }
+    }
+
+    private func open(_ action: () -> Void) {
+        dismiss()
+        action()
+    }
+
+    private func move(_ direction: Int) {
+        guard !visible.isEmpty else { return }
+        if activeIndex < 0 {
+            activeIndex = direction > 0 ? 0 : visible.count - 1
+        } else {
+            activeIndex = (activeIndex + direction + visible.count) % visible.count
+        }
+    }
+
+    private func heading(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(colors.muted)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+    }
+
+    private func item(_ record: ConnectionRecord, index: Int) -> some View {
+        Button { open { workspace.connect(record) } } label: {
+            HStack(alignment: .top, spacing: 8) {
+                ChromeIcon.server.view(size: 14)
+                    .foregroundStyle(colors.muted)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Text(record.name)
+                            .font(.system(size: 13, weight: .medium))
+                            .lineLimit(1)
+                        Text(record.protocolName)
+                            .font(.system(size: 11))
+                            .foregroundStyle(colors.muted)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(colors.foreground.opacity(0.08), in: RoundedRectangle(cornerRadius: 3))
+                    }
+                    Text(subtitle(of: record))
+                        .font(.system(size: 11))
+                        .foregroundStyle(colors.muted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background {
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(index == activeIndex ? colors.foreground.opacity(0.13) : SwiftUI.Color.clear)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func subtitle(of record: ConnectionRecord) -> String {
+        let user = record.username.isEmpty ? "" : "\(record.username)@"
+        let folder = record.folder.isEmpty || record.folder == ConnectionDefaults.rootFolderPath
+            ? "" : " · \(record.folder)"
+        return "\(user)\(record.host)\(folder)"
+    }
+
+    private func row(_ title: String, _ icon: ChromeIcon, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                icon.view(size: 16).foregroundStyle(colors.muted)
+                Text(title)
+            }
+            .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -309,34 +474,12 @@ private struct ChromeButtonBody<Label: View>: View {
 
     var body: some View {
         label
-            .foregroundStyle(pressed || selected ? colors.foreground : colors.muted)
+            .foregroundStyle(pressed || selected ? colors.foreground
+                             : hovering ? colors.foreground.opacity(0.74) : colors.muted)
             .frame(width: box, height: box)
             .background(colors.foreground.opacity(pressed ? 0.12 : selected ? 0.10 : hovering ? 0.04 : 0),
                         in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
             .onHover { hovering = $0 }
-    }
-}
-
-@MainActor
-private struct AppearanceSettings: View {
-    @Bindable var appearance: ChromeAppearance
-    let dismiss: () -> Void
-
-    var body: some View {
-        Form {
-            Picker("Application Theme", selection: $appearance.theme) {
-                ForEach(ChromeTheme.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            Picker("Workspace Color Palette", selection: $appearance.palette) {
-                ForEach(ChromePalette.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            Button("Done", action: dismiss)
-                .keyboardShortcut(.cancelAction)
-        }
-        .padding(16)
-        .frame(width: 335)
     }
 }

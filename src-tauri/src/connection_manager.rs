@@ -780,6 +780,7 @@ mod tests {
                         password: "test".into(),
                         anonymous: false,
                         ftps_enabled: false,
+                        tls_verify: true,
                     },
                     None,
                 )

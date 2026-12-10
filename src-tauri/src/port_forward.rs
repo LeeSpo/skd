@@ -31,7 +31,7 @@ fn next_forward_id() -> String {
 }
 
 /// Normalized configuration for starting a local port forward.
-pub(crate) struct LocalForwardConfig {
+pub struct LocalForwardConfig {
     pub bookmark_id: Option<String>,
     pub name: Option<String>,
     pub local_bind_host: String,
@@ -74,7 +74,7 @@ impl PortForwardManager {
         }
     }
 
-    pub(crate) async fn start_local(
+    pub async fn start_local(
         &self,
         connection_id: String,
         session: Arc<Handle<Client>>,

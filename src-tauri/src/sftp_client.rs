@@ -3,6 +3,7 @@ use russh::*;
 
 use russh_sftp::client::SftpSession;
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -59,12 +60,26 @@ pub struct FileEntry {
     pub name: String,
     pub size: u64,
     pub modified: Option<String>,
+    /// `modified` as a Unix timestamp, for callers that compare or sort by time.
+    /// FTP listings carry no year, so the parser infers one; it stays `None` when
+    /// the listing could not be dated at all.
+    pub modified_unix: Option<i64>,
     pub permissions: Option<String>,
     pub file_type: FileEntryType,
 }
 
 /// Backward-compatible alias for code that still references RemoteFileEntry.
 pub type RemoteFileEntry = FileEntry;
+
+/// One entry of a recursive listing, with its path relative to the walk root.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecursiveEntry {
+    pub relative_path: String,
+    pub size: u64,
+    pub mtime_unix: Option<i64>,
+    pub is_dir: bool,
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub enum FileEntryType {
@@ -162,6 +177,88 @@ impl StandaloneSftpClient {
         self.session.clone()
     }
 
+    /// Opens the SFTP subsystem on an already-authenticated SSH handle, with no
+    /// authentication and no PTY. One tab can then share a single connection
+    /// between its terminal, SFTP, exec and port forwards.
+    ///
+    /// The result must not call [`Self::disconnect`], which would tear down the
+    /// shared SSH session; dropping it closes only the SFTP channel.
+    pub async fn attach(session: Arc<client::Handle<SshHandler>>) -> Result<Self> {
+        let channel = session.channel_open_session().await?;
+        channel.request_subsystem(true, "sftp").await?;
+        let sftp = SftpSession::new(channel.into_stream()).await?;
+        Ok(Self {
+            session: Some(session),
+            sftp: Some(sftp),
+        })
+    }
+
+    /// Metadata for one path, without listing its parent directory.
+    pub async fn stat(&self, path: &str) -> Result<FileEntry> {
+        let sftp = self
+            .sftp
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("SFTP session not connected"))?;
+        let attrs = sftp
+            .metadata(path)
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to stat '{}': {}", path, e))?;
+
+        Ok(FileEntry {
+            name: path.rsplit('/').next().unwrap_or(path).to_string(),
+            size: attrs.size.unwrap_or(0),
+            modified: attrs.mtime.map(|t| chrono_from_unix_timestamp(t as u64)),
+            modified_unix: attrs.mtime.map(|t| t as i64),
+            permissions: attrs.permissions.map(format_permissions),
+            file_type: if attrs.is_dir() {
+                FileEntryType::Directory
+            } else if attrs.is_symlink() {
+                FileEntryType::Symlink
+            } else {
+                FileEntryType::File
+            },
+        })
+    }
+
+    /// Every entry under `path`, breadth-first, with paths relative to `path`.
+    /// Direct children are depth 1; nothing deeper than `max_depth` is returned,
+    /// so `max_depth` of 0 yields nothing and 1 yields only the children.
+    pub async fn list_recursive(
+        &self,
+        path: &str,
+        max_depth: usize,
+    ) -> Result<Vec<RecursiveEntry>> {
+        let mut results = Vec::new();
+        let mut pending: VecDeque<(String, usize)> = VecDeque::from([(path.to_string(), 0)]);
+        while let Some((current, depth)) = pending.pop_front() {
+            if depth >= max_depth {
+                continue;
+            }
+            for entry in self.list_dir(&current).await? {
+                let full_path = if current == "/" {
+                    format!("/{}", entry.name)
+                } else {
+                    format!("{}/{}", current, entry.name)
+                };
+                let is_dir = matches!(entry.file_type, FileEntryType::Directory);
+                results.push(RecursiveEntry {
+                    relative_path: full_path
+                        .strip_prefix(path)
+                        .unwrap_or(&full_path)
+                        .trim_start_matches('/')
+                        .to_string(),
+                    size: entry.size,
+                    mtime_unix: entry.modified_unix,
+                    is_dir,
+                });
+                if is_dir {
+                    pending.push_back((full_path, depth + 1));
+                }
+            }
+        }
+        Ok(results)
+    }
+
     // ===== File Operations =====
 
     /// List directory contents at `path`.
@@ -202,6 +299,7 @@ impl StandaloneSftpClient {
                 name,
                 size,
                 modified,
+                modified_unix: attrs.mtime.map(|t| t as i64),
                 permissions,
                 file_type,
             });
@@ -572,6 +670,7 @@ mod tests {
                 name: "entry".into(),
                 size: 1024,
                 modified: modified.map(str::to_owned),
+                modified_unix: None,
                 permissions: permissions.map(str::to_owned),
                 file_type,
             };
@@ -581,6 +680,7 @@ mod tests {
                     "name": "entry",
                     "size": 1024,
                     "modified": modified,
+                    "modified_unix": null,
                     "permissions": permissions,
                     "file_type": expected,
                 })

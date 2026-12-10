@@ -3,140 +3,618 @@ import Observation
 import SwiftTerm
 import SwiftUI
 
+package enum TabStatus {
+    case connected, connecting, disconnected, pending
+}
+
+/// One session inside a group, mirroring `TerminalTab` in
+/// `src/lib/terminal-group-types.ts`.
+@MainActor
+package struct WorkspaceTab {
+    package let id: String
+    package var name: String
+    package let isLocal: Bool
+    package var host: String
+    package var username: String
+    package var status: TabStatus
+    package let pane: Pane
+    /// The saved connection this tab came from, so duplicates share its base id.
+    package var originalConnectionId: String?
+    /// The request the session started with; reconnect, duplicate and
+    /// Save Connection reuse it instead of asking for credentials again.
+    package var request: ConnectionRequest?
+
+    package init(id: String, name: String, isLocal: Bool, host: String, username: String,
+                 status: TabStatus, pane: Pane,
+                 originalConnectionId: String? = nil, request: ConnectionRequest? = nil) {
+        self.id = id
+        self.name = name
+        self.isLocal = isLocal
+        self.host = host
+        self.username = username
+        self.status = status
+        self.pane = pane
+        self.originalConnectionId = originalConnectionId
+        self.request = request
+    }
+
+    package var displayName: String { name }
+}
+
+/// One visible pane of a page, mirroring `PaneSession`.
+@MainActor
+package struct PaneSession {
+    package let groupId: String
+    package let tab: WorkspaceTab
+    package let tabs: [WorkspaceTab]
+}
+
+package indirect enum GridNode {
+    case leaf(String)
+    case branch(horizontal: Bool, children: [GridNode])
+
+    package var leafIds: [String] {
+        switch self {
+        case .leaf(let id): [id]
+        case .branch(_, let children): children.flatMap(\.leafIds)
+        }
+    }
+
+    package func replacingLeaf(_ groupId: String, with replacement: GridNode) -> GridNode {
+        switch self {
+        case .leaf(let id): return id == groupId ? replacement : self
+        case .branch(let horizontal, let children):
+            return .branch(horizontal: horizontal, children: children.map { $0.replacingLeaf(groupId, with: replacement) })
+        }
+    }
+
+    package func removingLeaf(_ groupId: String) -> GridNode? {
+        guard leafIds.contains(groupId) else { return self }
+        switch self {
+        case .leaf: return nil
+        case .branch(let horizontal, let children):
+            let kept = children.compactMap { $0.removingLeaf(groupId) }
+            if kept.count == 1 { return kept[0] }
+            return .branch(horizontal: horizontal, children: kept)
+        }
+    }
+}
+
+@MainActor @Observable
+package final class WorkspaceGroup {
+    package let id: String
+    package var tabs: [WorkspaceTab] = []
+    package var activeTabId: String?
+    package let surface: GroupSurface
+
+    init(id: String) {
+        self.id = id
+        self.surface = GroupSurface(groupId: id)
+    }
+
+    package var activeTab: WorkspaceTab? { tabs.first { $0.id == activeTabId } }
+
+    /// `getTabDisplayName` in `src/lib/terminal-group-utils.ts`: tabs opened from
+    /// the same connection are numbered inside their group.
+    package func displayName(of tab: WorkspaceTab) -> String {
+        let base = tab.originalConnectionId ?? tab.id
+        let siblings = tabs.filter { ($0.originalConnectionId ?? $0.id) == base }
+        guard siblings.count > 1, let index = siblings.firstIndex(where: { $0.id == tab.id }) else {
+            return tab.name
+        }
+        return "\(tab.name) (\(index + 1))"
+    }
+}
+
+@MainActor @Observable
+package final class WorkspacePage {
+    package let id: String
+    package var grid: GridNode
+    package var activeGroupId: String
+    package var root: NSView
+
+    init(id: String, grid: GridNode, activeGroupId: String, root: NSView) {
+        self.id = id
+        self.grid = grid
+        self.activeGroupId = activeGroupId
+        self.root = root
+    }
+}
+
 @MainActor @Observable
 package final class Workspace {
     package let container = NSView()
     package let appearance = ChromeAppearance()
-    package private(set) var active: Pane
-    private(set) var panes: [Pane] = []
-    @ObservationIgnored private var root: NSView
+    package let connections: ConnectionStore
+    package let settings: AppSettings
+    package var sidebarVisible = true
+    package var zenMode = false
+    package var settingsOpen = false
+    package var connectionDialog: PendingConnection?
+    package let version = "1.3.0"
+    package private(set) var pages: [WorkspacePage] = []
+    package private(set) var groups: [String: WorkspaceGroup] = [:]
+    package private(set) var activePageId = ""
+    private var nextGroupId = 1
+    private var nextPageId = 1
     @ObservationIgnored private var rootConstraints: [NSLayoutConstraint] = []
+    @ObservationIgnored private var shownRoot: NSView?
 
-    package init() {
-        let surface = PaneSurface(appearance: appearance)
-        active = surface.pane
-        root = surface
-        attach(surface)
-        replaceRoot(with: surface)
-        panes = [surface.pane]
+    /// One presentation of the connection dialog: a new connection, or an edit
+    /// of a saved record.
+    package struct PendingConnection: Identifiable {
+        package let id = UUID()
+        package let editing: ConnectionRecord?
     }
 
-    private func attach(_ surface: PaneSurface) {
-        surface.pane.onConnect = { [weak self, weak surface] in
-            Task { @MainActor in
-                guard let self, let surface, self.active === surface.pane, surface.pane.connected else { return }
-                self.focus(surface)
-            }
+    package init(connections: ConnectionStore? = nil, settings: AppSettings? = nil) {
+        let settings = settings ?? AppSettings()
+        self.connections = connections ?? ConnectionStore()
+        self.settings = settings
+        appearance.theme = settings.theme
+        appearance.palette = settings.palette
+        let group = makeGroup()
+        let page = makePage(grid: .leaf(group.id), activeGroupId: group.id, root: group.surface)
+        pages = [page]
+        activePageId = page.id
+        show(page)
+    }
+
+    // MARK: - Queries
+
+    package var activePage: WorkspacePage { pages.first { $0.id == activePageId } ?? pages[0] }
+    package var activeGroup: WorkspaceGroup { groups[activePage.activeGroupId] ?? groups.values.first! }
+    package var activeTab: WorkspaceTab? { activeGroup.activeTab }
+    package var activePane: Pane? { activeTab?.pane }
+    package var hasAnyTabs: Bool { groups.values.contains { !$0.tabs.isEmpty } }
+    package var activeConnectionId: String? { activeTab?.originalConnectionId ?? activeTab?.request?.record?.id }
+
+    /// The pane waiting for its host key to be trusted, if any.
+    package var paneAwaitingTrust: Pane? {
+        for group in groups.values.sorted(by: { (Int($0.id) ?? 0) < (Int($1.id) ?? 0) }) {
+            if let tab = group.tabs.first(where: { $0.pane.fingerprint != nil }) { return tab.pane }
+        }
+        return nil
+    }
+
+    /// The pane waiting for a keyboard-interactive answer, if any.
+    package var paneAwaitingKeyboardInteractive: Pane? {
+        for group in groups.values.sorted(by: { (Int($0.id) ?? 0) < (Int($1.id) ?? 0) }) {
+            if let tab = group.tabs.first(where: { $0.pane.keyboardInteractive != nil }) { return tab.pane }
+        }
+        return nil
+    }
+
+    package var recentConnections: [WelcomeScreen.RecentConnection] {
+        connections.recent(limit: 8).map {
+            WelcomeScreen.RecentConnection(id: $0.id, name: $0.name, username: $0.username, host: $0.host)
         }
     }
 
-    package func split(right: Bool) {
-        addPane(right: right, inheritConnection: true)
+    package func displayName(of tab: WorkspaceTab) -> String {
+        groups.values.first { $0.tabs.contains { $0.id == tab.id } }?.displayName(of: tab) ?? tab.name
     }
 
-    func newConnection() {
-        if active.connected {
-            addPane(right: true, inheritConnection: false)
-        } else {
-            focus(active)
+    /// Active session of every pane of a page, in grid order.
+    package func sessions(of page: WorkspacePage) -> [PaneSession] {
+        page.grid.leafIds.compactMap { groupId in
+            guard let group = groups[groupId], let tab = group.activeTab else { return nil }
+            return PaneSession(groupId: groupId, tab: tab, tabs: group.tabs)
         }
     }
 
-    func focus(_ pane: Pane) {
-        if let surface = surfaces(in: root).first(where: { $0.pane === pane }) { focus(surface) }
+    // MARK: - Tabs
+
+    package func openLocalTerminal() {
+        let tab = WorkspaceTab(id: "local-\(UUID().uuidString)", name: "Local", isLocal: true,
+                               host: "localhost", username: "", status: .connecting, pane: Pane())
+        addTab(tab)
+        tab.pane.startLocal()
     }
 
-    private func addPane(right: Bool, inheritConnection: Bool) {
-        container.layoutSubtreeIfNeeded()
-        guard let current = surfaces(in: root).first(where: { $0.pane === active }) else { return }
-        let next = PaneSurface(appearance: appearance)
-        attach(next)
-        if inheritConnection {
-            next.pane.host = current.pane.host
-            next.pane.port = current.pane.port
-            next.pane.username = current.pane.username
-        }
-        let split = NSSplitView(frame: current.frame)
-        split.isVertical = right
-        split.dividerStyle = .thin
-        replace(current, with: split)
-        let bounds = split.bounds
-        let length = right ? bounds.width : bounds.height
-        let half = max(0, (length - split.dividerThickness) / 2)
-        let firstEdge: CGRectEdge = right ? .minXEdge : (split.isFlipped ? .minYEdge : .maxYEdge)
-        let (firstFrame, remainder) = bounds.divided(atDistance: half, from: firstEdge)
-        let (_, secondFrame) = remainder.divided(atDistance: split.dividerThickness, from: firstEdge)
-        current.translatesAutoresizingMaskIntoConstraints = true
-        current.autoresizingMask = []
-        next.autoresizingMask = []
-        current.frame = firstFrame
-        next.frame = secondFrame
-        split.addArrangedSubview(current)
-        split.addArrangedSubview(next)
-        split.adjustSubviews()
-        panes = surfaces(in: root).map(\.pane)
-        focus(next)
+    package func newConnection() {
+        connectionDialog = PendingConnection(editing: nil)
     }
 
-    package func closeActive() {
-        guard let current = surfaces(in: root).first(where: { $0.pane === active }) else { return }
-        current.pane.disconnect()
-        guard let split = current.superview as? NSSplitView,
-              let sibling = split.arrangedSubviews.first(where: { $0 !== current })
-        else {
-            let next = PaneSurface(appearance: appearance)
-            attach(next)
-            replaceRoot(with: next)
-            panes = [next.pane]
-            focus(next)
+    package func editConnection(_ record: ConnectionRecord) {
+        connectionDialog = PendingConnection(editing: record)
+    }
+
+    /// Opens a saved connection. Without stored credentials the dialog opens
+    /// pre-filled instead, exactly like `handleOpenSavedConnection`.
+    package func connect(_ record: ConnectionRecord) {
+        guard hasStoredCredentials(record) else {
+            connectionDialog = PendingConnection(editing: record)
             return
         }
-        split.removeArrangedSubview(sibling)
-        sibling.removeFromSuperview()
-        sibling.isHidden = false
-        replace(split, with: sibling)
-        panes = surfaces(in: root).map(\.pane)
-        if let next = surfaces(in: sibling).first { focus(next) }
+        connect(ConnectionRequest(
+            record: record, host: record.host, port: record.port, username: record.username,
+            authMethod: record.authMethod,
+            password: connections.secret(.password, for: record.id) ?? "",
+            privateKeySource: record.privateKeySource ?? "path",
+            privateKeyPath: record.privateKeyPath ?? "",
+            privateKeyContent: connections.secret(.privateKey, for: record.id) ?? "",
+            passphrase: connections.secret(.passphrase, for: record.id) ?? "",
+            compression: true, keepAlive: true,
+            keepAliveInterval: settings.keepAliveInterval, serverAliveCountMax: 3))
+    }
+
+    /// Opens a tab for a request built by the connection dialog.
+    package func connect(_ request: ConnectionRequest) {
+        let record = request.record
+        let existsAnywhere = record.map { record in
+            groups.values.flatMap(\.tabs).contains {
+                $0.id == record.id || $0.originalConnectionId == record.id
+            }
+        } ?? false
+        let sessionId = record.map { existsAnywhere ? "\($0.id)-dup-\(Int(Date().timeIntervalSince1970 * 1000))" : $0.id }
+            ?? "ssh-\(UUID().uuidString)"
+        let name = record?.name.isEmpty == false ? record!.name : request.host
+        let tab = WorkspaceTab(id: sessionId, name: name, isLocal: false, host: request.host,
+                               username: request.username, status: .connecting, pane: Pane(),
+                               originalConnectionId: existsAnywhere ? record?.id : nil,
+                               request: request)
+        addTab(tab)
+        if let record { connections.markConnected(record.id) }
+        startSession(for: tab)
+    }
+
+    /// ⌘S: persists the active SSH tab, the way the Tauri menu item was meant to.
+    package func saveActiveConnection() {
+        guard let tab = activeTab, !tab.isLocal, let request = tab.request else { return }
+        var record = request.record ?? ConnectionRecord(
+            name: tab.name.isEmpty ? request.host : tab.name,
+            host: request.host, port: request.port, username: request.username,
+            authMethod: request.authMethod)
+        record.host = request.host
+        record.port = request.port
+        record.username = request.username
+        record.authMethod = request.authMethod
+        record.privateKeySource = request.privateKeySource
+        record.privateKeyPath = request.privateKeyPath.isEmpty ? nil : request.privateKeyPath
+        // `store` replaces every secret of the connection, so the ones the tab
+        // no longer holds have to be read back first.
+        var secrets: [ConnectionSecretKind: String] = [:]
+        for kind in ConnectionSecretKind.allCases {
+            if let value = connections.secret(kind, for: record.id), !value.isEmpty { secrets[kind] = value }
+        }
+        if !request.password.isEmpty { secrets[.password] = request.password }
+        if !request.passphrase.isEmpty { secrets[.passphrase] = request.passphrase }
+        if !request.privateKeyContent.isEmpty { secrets[.privateKey] = request.privateKeyContent }
+        connections.store(secrets, for: record.id)
+        record.hasStoredPassword = secrets[.password] != nil
+        record.hasStoredPassphrase = secrets[.passphrase] != nil
+        record.hasStoredPrivateKey = secrets[.privateKey] != nil
+        record.hasStoredPublicKeyCredentials = secrets[.publicKeyCredentials] != nil
+        connections.upsert(record)
+    }
+
+    private func hasStoredCredentials(_ record: ConnectionRecord) -> Bool {
+        switch record.authMethod {
+        case "anonymous", "keyboard-interactive": return true
+        case "password": return record.hasStoredPassword
+        default:
+            return record.hasStoredPrivateKey || record.hasStoredPublicKeyCredentials
+                || !(record.privateKeyPath ?? "").isEmpty
+        }
+    }
+
+    private func authMethod(for request: ConnectionRequest) -> NativeAuthMethod {
+        switch request.authMethod {
+        case "publickey":
+            let passphrase = request.passphrase.isEmpty ? nil : request.passphrase
+            if request.privateKeySource == "paste", !request.privateKeyContent.isEmpty {
+                return .publicKeyContent(content: request.privateKeyContent, passphrase: passphrase)
+            }
+            return .publicKeyFile(path: request.privateKeyPath, passphrase: passphrase)
+        case "keyboard-interactive":
+            return .keyboardInteractive
+        default:
+            return .password(password: request.password)
+        }
+    }
+
+    /// Starts the session a tab was created for, with the app's connection settings.
+    private func startSession(for tab: WorkspaceTab) {
+        guard let request = tab.request else { return }
+        let pane = tab.pane
+        let auth = authMethod(for: request)
+        pane.host = request.host
+        pane.port = String(request.port)
+        pane.username = request.username
+        pane.password = request.password
+        pane.auth = auth
+        pane.start(auth: auth,
+                   hostKeyVerification: settings.hostKeyVerification,
+                   timeoutSeconds: UInt64(settings.connectionTimeout),
+                   keepAliveSeconds: UInt64(request.keepAlive ? request.keepAliveInterval
+                                                              : settings.keepAliveInterval))
+    }
+
+    /// `ADD_TAB`: an empty focused group takes the tab, otherwise a new page is opened.
+    package func addTab(_ tab: WorkspaceTab) {
+        let group = activeGroup
+        guard group.tabs.isEmpty else {
+            let fresh = makeGroup()
+            fresh.tabs = [tab]
+            fresh.activeTabId = tab.id
+            let page = makePage(grid: .leaf(fresh.id), activeGroupId: fresh.id, root: fresh.surface)
+            observe(tab)
+            refresh(fresh)
+            activatePage(page.id)
+            return
+        }
+        group.tabs.append(tab)
+        group.activeTabId = tab.id
+        observe(tab)
+        refresh(group)
+    }
+
+    package func duplicateActiveTab() {
+        guard let tab = activeTab else { return }
+        duplicateTab(id: tab.id)
+    }
+
+    package func duplicateTab(id: String) {
+        guard let tab = groups.values.flatMap(\.tabs).first(where: { $0.id == id }),
+              let group = groups.values.first(where: { $0.tabs.contains { $0.id == id } }) else { return }
+        let copy: WorkspaceTab
+        if tab.isLocal {
+            copy = WorkspaceTab(id: "local-\(UUID().uuidString)", name: tab.name, isLocal: true,
+                                host: tab.host, username: tab.username, status: .connecting, pane: Pane())
+        } else {
+            guard let request = tab.request else { return }
+            // The duplicate shares the source's base id so the group numbers it.
+            let base = tab.originalConnectionId ?? tab.id
+            copy = WorkspaceTab(id: "\(base)-dup-\(Int(Date().timeIntervalSince1970 * 1000))",
+                                name: tab.name, isLocal: false, host: tab.host, username: tab.username,
+                                status: .connecting, pane: Pane(),
+                                originalConnectionId: base, request: request)
+        }
+        group.tabs.append(copy)
+        group.activeTabId = copy.id
+        observe(copy)
+        refresh(group)
+        if copy.isLocal {
+            copy.pane.startLocal()
+        } else {
+            startSession(for: copy)
+        }
+    }
+
+    package func reconnectTab(id: String) {
+        guard let tab = groups.values.flatMap(\.tabs).first(where: { $0.id == id }) else { return }
+        guard !tab.isLocal, tab.request != nil else {
+            tab.pane.reconnect()
+            return
+        }
+        tab.pane.disconnect(message: "Reconnecting…")
+        tab.pane.clearScreen()
+        startSession(for: tab)
+    }
+
+    package func closeActiveTab() -> Bool {
+        guard let tab = activeTab else { return false }
+        closeTab(groupId: activeGroup.id, tabId: tab.id)
+        return true
+    }
+
+    package func closeTab(groupId: String, tabId: String) {
+        guard let group = groups[groupId], let index = group.tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        let tab = group.tabs[index]
+        tab.pane.disconnect()
+        group.surface.release(tabId)
+        group.tabs.remove(at: index)
+        if group.activeTabId == tabId {
+            group.activeTabId = group.tabs.indices.contains(index) ? group.tabs[index].id : group.tabs.last?.id
+        }
+        refresh(group)
+        if group.tabs.isEmpty { removeGroupIfPossible(group) }
+    }
+
+    package func closeOtherTabs(groupId: String, tabId: String) {
+        guard let group = groups[groupId] else { return }
+        for tab in group.tabs where tab.id != tabId { closeTab(groupId: groupId, tabId: tab.id) }
+    }
+
+    package func closeTabs(groupId: String, keeping: (Int) -> Bool) {
+        guard let group = groups[groupId] else { return }
+        for (index, tab) in group.tabs.enumerated().reversed() where !keeping(index) {
+            closeTab(groupId: groupId, tabId: tab.id)
+        }
+    }
+
+    package func activateAdjacentTab(forward: Bool, wrapping: Bool) {
+        let group = activeGroup
+        guard group.tabs.count > 1, let activeId = group.activeTabId,
+              let index = group.tabs.firstIndex(where: { $0.id == activeId }) else { return }
+        var next = index + (forward ? 1 : -1)
+        if wrapping {
+            next = (next + group.tabs.count) % group.tabs.count
+        } else {
+            guard group.tabs.indices.contains(next) else { return }
+        }
+        group.activeTabId = group.tabs[next].id
+        refresh(group)
+    }
+
+    /// `MOVE_TAB_TO_NEW_GROUP`: the source group keeps its pane even when it empties.
+    package func moveActiveTabToNewGroup(right: Bool, first: Bool) {
+        guard let tab = activeTab else { return }
+        let page = activePage
+        let source = activeGroup
+        let destination = makeGroup()
+        source.tabs.removeAll { $0.id == tab.id }
+        source.activeTabId = source.tabs.last?.id
+        destination.tabs = [tab]
+        destination.activeTabId = tab.id
+        insertSplit(in: page, groupId: source.id, newGroup: destination, horizontal: right, newFirst: first)
+        page.activeGroupId = destination.id
+        refresh(source)
+        refresh(destination)
+    }
+
+    // MARK: - Groups and pages
+
+    package func split(right: Bool) {
+        let page = activePage
+        let group = activeGroup
+        let fresh = makeGroup()
+        insertSplit(in: page, groupId: group.id, newGroup: fresh, horizontal: right, newFirst: false)
+        page.activeGroupId = fresh.id
+        refresh(fresh)
     }
 
     package func focus(index: Int) {
-        let panes = surfaces(in: root)
-        guard panes.indices.contains(index) else { return }
-        focus(panes[index])
+        let ids = activePage.grid.leafIds
+        guard ids.indices.contains(index) else { return }
+        focus(groupId: ids[index])
     }
 
-    func closeAll() {
-        for surface in surfaces(in: root) { surface.pane.disconnect() }
+    package func focus(groupId: String) {
+        guard let group = groups[groupId] else { return }
+        activateGroup(groupId)
+        guard let tab = group.activeTab else {
+            group.surface.window?.makeFirstResponder(group.surface)
+            return
+        }
+        if tab.pane.connected {
+            group.surface.window?.makeFirstResponder(tab.pane.terminal)
+        } else {
+            group.surface.window?.makeFirstResponder(group.surface)
+            tab.pane.formFocusRequest += 1
+        }
     }
 
-    func activate(responder: NSResponder?) {
+    package func activateGroup(_ groupId: String) {
+        guard let page = pages.first(where: { $0.grid.leafIds.contains(groupId) }) else { return }
+        page.activeGroupId = groupId
+        if page.id != activePageId { activatePage(page.id) }
+    }
+
+    package func activatePage(_ id: String) {
+        guard let page = pages.first(where: { $0.id == id }) else { return }
+        activePageId = id
+        show(page)
+    }
+
+    package func activate(responder: NSResponder?) {
         guard let view = responder as? NSView else { return }
         var ancestor: NSView? = view
         while let next = ancestor {
-            if let surface = next as? PaneSurface {
-                active = surface.pane
+            if let surface = next as? GroupSurface {
+                activateGroup(surface.groupId)
                 return
             }
             ancestor = next.superview
         }
     }
 
-    private func focus(_ surface: PaneSurface) {
-        active = surface.pane
-        if surface.pane.connected {
-            surface.window?.makeFirstResponder(surface.pane.terminal)
-        } else {
-            surface.window?.makeFirstResponder(surface)
-            surface.pane.formFocusRequest += 1
+    package func closeAll() {
+        for group in groups.values {
+            for tab in group.tabs { tab.pane.disconnect() }
         }
     }
 
-    private func surfaces(in view: NSView) -> [PaneSurface] {
-        if let surface = view as? PaneSurface { return [surface] }
-        return (view as? NSSplitView)?.arrangedSubviews.flatMap { surfaces(in: $0) } ?? []
+    // MARK: - Internals
+
+    private func makeGroup() -> WorkspaceGroup {
+        let group = WorkspaceGroup(id: String(nextGroupId))
+        nextGroupId += 1
+        group.surface.workspace = self
+        groups[group.id] = group
+        return group
     }
 
-    private func replace(_ view: NSView, with replacement: NSView) {
+    private func makePage(grid: GridNode, activeGroupId: String, root: NSView) -> WorkspacePage {
+        let page = WorkspacePage(id: String(nextPageId), grid: grid, activeGroupId: activeGroupId, root: root)
+        nextPageId += 1
+        pages.append(page)
+        return page
+    }
+
+    private func observe(_ tab: WorkspaceTab) {
+        tab.pane.autoReconnect = settings.autoReconnect
+        tab.pane.onConnect = { [weak self] in self?.updateStatus(of: tab.id, to: .connected) }
+        tab.pane.onDisconnect = { [weak self] in self?.updateStatus(of: tab.id, to: .disconnected) }
+        tab.pane.onReconnect = { [weak self] in self?.reconnectTab(id: tab.id) }
+    }
+
+    private func updateStatus(of tabId: String, to status: TabStatus) {
+        guard let group = groups.values.first(where: { $0.tabs.contains { $0.id == tabId } }),
+              let index = group.tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        group.tabs[index].status = status
+        if status == .connected {
+            group.tabs[index].host = group.tabs[index].pane.host
+            group.tabs[index].username = group.tabs[index].pane.username
+        }
+        refresh(group)
+        if status == .connected { focus(groupId: group.id) }
+    }
+
+    private func refresh(_ group: WorkspaceGroup) {
+        group.surface.show(group.activeTab, isLastGroup: groups.count == 1)
+    }
+
+    private func insertSplit(in page: WorkspacePage, groupId: String, newGroup: WorkspaceGroup,
+                             horizontal: Bool, newFirst: Bool) {
+        guard let current = surface(for: groupId, in: page) else { return }
+        container.layoutSubtreeIfNeeded()
+        let split = NSSplitView(frame: current.frame)
+        split.isVertical = horizontal
+        split.dividerStyle = .thin
+        replace(current, with: split, in: page)
+        let bounds = split.bounds
+        let length = horizontal ? bounds.width : bounds.height
+        let half = max(0, (length - split.dividerThickness) / 2)
+        let firstEdge: CGRectEdge = horizontal ? .minXEdge : (split.isFlipped ? .minYEdge : .maxYEdge)
+        let (firstFrame, remainder) = bounds.divided(atDistance: half, from: firstEdge)
+        let (_, secondFrame) = remainder.divided(atDistance: split.dividerThickness, from: firstEdge)
+        let fresh = newGroup.surface
+        current.translatesAutoresizingMaskIntoConstraints = true
+        current.autoresizingMask = []
+        fresh.autoresizingMask = []
+        current.frame = newFirst ? secondFrame : firstFrame
+        fresh.frame = newFirst ? firstFrame : secondFrame
+        if newFirst {
+            split.addArrangedSubview(fresh)
+            split.addArrangedSubview(current)
+        } else {
+            split.addArrangedSubview(current)
+            split.addArrangedSubview(fresh)
+        }
+        split.adjustSubviews()
+        let leaves: [GridNode] = newFirst ? [.leaf(newGroup.id), .leaf(groupId)] : [.leaf(groupId), .leaf(newGroup.id)]
+        page.grid = page.grid.replacingLeaf(groupId, with: .branch(horizontal: horizontal, children: leaves))
+    }
+
+    private func removeGroupIfPossible(_ group: WorkspaceGroup) {
+        guard groups.count > 1 else { return }
+        guard let page = pages.first(where: { $0.grid.leafIds.contains(group.id) }) else { return }
+        if page.grid.leafIds.count == 1 {
+            pages.removeAll { $0.id == page.id }
+            groups[group.id] = nil
+            if activePageId == page.id, let next = pages.last { activatePage(next.id) }
+            return
+        }
+        if let surface = surface(for: group.id, in: page),
+           let split = surface.superview as? NSSplitView,
+           let sibling = split.arrangedSubviews.first(where: { $0 !== surface }) {
+            split.removeArrangedSubview(surface)
+            surface.removeFromSuperview()
+            sibling.isHidden = false
+            replace(split, with: sibling, in: page)
+        }
+        page.grid = page.grid.removingLeaf(group.id) ?? page.grid
+        groups[group.id] = nil
+        if page.activeGroupId == group.id { page.activeGroupId = page.grid.leafIds.first ?? page.activeGroupId }
+    }
+
+    private func surface(for groupId: String, in page: WorkspacePage) -> NSView? {
+        groups[groupId]?.surface
+    }
+
+    private func replace(_ view: NSView, with replacement: NSView, in page: WorkspacePage) {
         if let parent = view.superview as? NSSplitView,
            let index = parent.arrangedSubviews.firstIndex(of: view) {
             let frame = view.frame
@@ -147,21 +625,29 @@ package final class Workspace {
             parent.insertArrangedSubview(replacement, at: index)
             parent.adjustSubviews()
         } else {
-            replaceRoot(with: replacement)
+            let old = page.root
+            page.root = replacement
+            if shownRoot === old {
+                NSLayoutConstraint.deactivate(rootConstraints)
+                old.removeFromSuperview()
+                shownRoot = nil
+                show(page)
+            }
         }
     }
 
-    private func replaceRoot(with view: NSView) {
+    private func show(_ page: WorkspacePage) {
+        guard shownRoot !== page.root else { return }
         NSLayoutConstraint.deactivate(rootConstraints)
-        root.removeFromSuperview()
-        root = view
-        view.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(view)
+        shownRoot?.removeFromSuperview()
+        shownRoot = page.root
+        page.root.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(page.root)
         rootConstraints = [
-            view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            view.topAnchor.constraint(equalTo: container.topAnchor),
-            view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            page.root.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            page.root.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            page.root.topAnchor.constraint(equalTo: container.topAnchor),
+            page.root.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ]
         NSLayoutConstraint.activate(rootConstraints)
         container.layoutSubtreeIfNeeded()
@@ -169,12 +655,101 @@ package final class Workspace {
 }
 
 @MainActor
-final class PaneSurface: NSView {
-    let pane = Pane()
-    override var acceptsFirstResponder: Bool { true }
-    init(appearance: ChromeAppearance) {
+package final class GroupSurface: NSView {
+    package let groupId: String
+    weak var workspace: Workspace?
+    private var hosts: [String: PaneSurface] = [:]
+    private var current: NSView?
+    private var pinnedConstraints: [NSLayoutConstraint] = []
+
+    init(groupId: String) {
+        self.groupId = groupId
         super.init(frame: .zero)
-        let hosting = NSHostingView(rootView: PaneContent(pane: pane, appearance: appearance))
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    package override var acceptsFirstResponder: Bool { true }
+
+    func show(_ tab: WorkspaceTab?, isLastGroup: Bool) {
+        let next: NSView
+        if let tab {
+            next = hosts[tab.id] ?? makeHost(tab)
+        } else {
+            next = makeEmptyView(isLastGroup: isLastGroup)
+        }
+        guard next !== current else { return }
+        NSLayoutConstraint.deactivate(pinnedConstraints)
+        current?.removeFromSuperview()
+        current = next
+        next.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(next)
+        pinnedConstraints = [
+            next.leadingAnchor.constraint(equalTo: leadingAnchor),
+            next.trailingAnchor.constraint(equalTo: trailingAnchor),
+            next.topAnchor.constraint(equalTo: topAnchor),
+            next.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ]
+        NSLayoutConstraint.activate(pinnedConstraints)
+    }
+
+    func release(_ tabId: String) {
+        hosts[tabId]?.removeFromSuperview()
+        hosts[tabId] = nil
+    }
+
+    private func makeHost(_ tab: WorkspaceTab) -> PaneSurface {
+        let workspace = self.workspace
+        let host = PaneSurface(pane: tab.pane,
+                               appearance: workspace?.appearance ?? ChromeAppearance(),
+                               settings: workspace?.settings ?? AppSettings(),
+                               isLocal: tab.isLocal,
+                               name: tab.name,
+                               onRetry: { [weak workspace] in workspace?.reconnectTab(id: tab.id) },
+                               onEdit: { [weak workspace] in
+                                   guard let workspace else { return }
+                                   if let record = workspace.connections.connection(id: tab.id)
+                                       ?? tab.request?.record {
+                                       workspace.editConnection(record)
+                                   } else {
+                                       workspace.newConnection()
+                                   }
+                               })
+        hosts[tab.id] = host
+        return host
+    }
+
+    private func makeEmptyView(isLastGroup: Bool) -> NSView {
+        guard let workspace else { return NSView() }
+        guard isLastGroup else {
+            return NSHostingView(rootView: EmptyGroupView(appearance: workspace.appearance))
+        }
+        return NSHostingView(rootView: WelcomeScreen(
+            appearance: workspace.appearance,
+            version: workspace.version,
+            recentConnections: workspace.recentConnections,
+            onNewConnection: { [weak workspace] in workspace?.newConnection() },
+            onNewLocalTerminal: { [weak workspace] in workspace?.openLocalTerminal() },
+            onOpenSettings: { [weak workspace] in workspace?.settingsOpen = true },
+            onQuickConnect: { [weak workspace] id in
+                guard let record = workspace?.connections.connection(id: id) else { return }
+                workspace?.connect(record)
+            }))
+    }
+}
+
+@MainActor
+final class PaneSurface: NSView {
+    let pane: Pane
+    override var acceptsFirstResponder: Bool { true }
+
+    init(pane: Pane, appearance: ChromeAppearance, settings: AppSettings, isLocal: Bool,
+         name: String, onRetry: @escaping () -> Void, onEdit: @escaping () -> Void) {
+        self.pane = pane
+        super.init(frame: .zero)
+        let hosting = NSHostingView(rootView: PaneContent(pane: pane, appearance: appearance,
+                                                          settings: settings, isLocal: isLocal,
+                                                          name: name, onRetry: onRetry, onEdit: onEdit))
         hosting.frame = bounds
         hosting.autoresizingMask = [.width, .height]
         addSubview(hosting)
@@ -185,24 +760,36 @@ final class PaneSurface: NSView {
 
 @MainActor
 private extension Pane {
-    func applyAppearance(_ colors: ChromeColors) {
-        let dark = colors.dark
-        terminal.nativeBackgroundColor = colors.terminalBackground
-        terminal.nativeForegroundColor = shade(dark ? 0xd4d4d4 : 0x1e1e1e)
-        terminal.caretColor = shade(dark ? 0xaeafad : 0x333333)
-        let palette = dark
-            ? [0x000000, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5,
-               0x666666, 0xf14c4c, 0x23d18b, 0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xe5e5e5]
-            : [0x000000, 0xcd3131, 0x00bc00, 0x949800, 0x0451a5, 0xbc05bc, 0x0598bc, 0x555555,
-               0x666666, 0xcd3131, 0x14ce14, 0xb5ba00, 0x0451a5, 0xbc05bc, 0x0598bc, 0xa5a5a5]
-        terminal.installColors(palette.map { hex in
-            SwiftTerm.Color(red: UInt16((hex >> 16) & 255) * 257,
-                            green: UInt16((hex >> 8) & 255) * 257,
-                            blue: UInt16(hex & 255) * 257)
+    func applyAppearance(_ colors: ChromeColors, settings: AppSettings, transparent: Bool) {
+        let theme = colors.terminalTheme(override: settings.terminalThemeId)
+        terminal.nativeBackgroundColor = transparent
+            ? theme.background.withAlphaComponent(CGFloat(settings.opacity) / 100)
+            : theme.background
+        terminal.nativeForegroundColor = theme.foreground
+        terminal.caretColor = theme.cursor
+        terminal.installColors(theme.ansi.map { color in
+            let rgb = color.usingColorSpace(.sRGB) ?? color
+            return SwiftTerm.Color(red: UInt16(rgb.redComponent * 255) * 257,
+                                   green: UInt16(rgb.greenComponent * 255) * 257,
+                                   blue: UInt16(rgb.blueComponent * 255) * 257)
         })
         terminal.collapseBrightColorsToBase = false
-        terminal.selectedTextBackgroundColor = dark
-            ? NSColor.white.withAlphaComponent(0.30) : shade(0x005ac8).withAlphaComponent(0.30)
+        terminal.selectedTextBackgroundColor = theme.selection
+        terminal.font = NSFont(name: settings.fontFamily ?? "Menlo", size: settings.fontSize)
+            ?? NSFont.monospacedSystemFont(ofSize: settings.fontSize, weight: .regular)
+        terminal.lineSpacing = CGFloat(settings.lineHeight)
+        terminal.changeScrollback(settings.scrollback)
+        terminal.setCursorStyle(CursorStyle(settings.cursorStyle, blink: settings.cursorBlink))
+    }
+}
+
+private extension CursorStyle {
+    init(_ style: String, blink: Bool) {
+        switch style {
+        case "underline": self = blink ? .blinkUnderline : .steadyUnderline
+        case "bar": self = blink ? .blinkBar : .steadyBar
+        default: self = blink ? .blinkBlock : .steadyBlock
+        }
     }
 }
 
@@ -214,64 +801,137 @@ struct ExistingView: NSViewRepresentable {
 }
 
 @MainActor
-private struct PaneContent: View {
-    @Bindable var pane: Pane
+private struct EmptyGroupView: View {
     let appearance: ChromeAppearance
     @Environment(\.colorScheme) private var scheme
-    @FocusState private var hostFocused: Bool
 
     var body: some View {
         let colors = ChromeColors(palette: appearance.palette, dark: scheme == .dark)
-        ZStack {
-            // Keep the same terminal instance through layout, theme and status updates.
-            ExistingView(view: pane.terminal)
-                .opacity(pane.connected ? 1 : 0)
-                .allowsHitTesting(pane.connected)
-                .accessibilityHidden(!pane.connected)
-            if !pane.connected {
-                Form {
-                    Text("SSH").font(.headline)
-                    Group {
-                        TextField("Host", text: $pane.host)
-                            .focused($hostFocused)
-                            .accessibilityIdentifier("ssh-host")
-                        TextField("Port", text: $pane.port)
-                        TextField("Username", text: $pane.username)
-                        SecureField("Password", text: $pane.password)
-                    }
-                    .disabled(pane.busy || pane.fingerprint != nil)
-                    Text(pane.status).font(.callout).foregroundStyle(.secondary)
-                    if let fingerprint = pane.fingerprint {
-                        Text(fingerprint).font(.system(.caption, design: .monospaced))
-                            .textSelection(.enabled)
-                        HStack {
-                            Button("Cancel") { pane.disconnect() }
-                            Button("Trust and Connect") { pane.start(trusting: true) }
-                        }
-                    } else if pane.busy {
-                        Button("Cancel") { pane.disconnect() }
-                    } else {
-                        Button("Connect") { pane.start() }
-                    }
-                }
-                .onSubmit {
-                    if pane.fingerprint == nil { pane.start() }
-                }
-                .onChange(of: pane.formFocusRequest) { _, _ in
-                    hostFocused = true
-                }
-                .frame(maxWidth: 330)
-                .padding(24)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(SwiftUI.Color(nsColor: colors.terminalBackground))
-        .onChange(of: colors, initial: true) { _, colors in pane.applyAppearance(colors) }
+        SwiftUI.Color(nsColor: colors.workspaceBackground)
     }
 }
 
-nonisolated func shade(_ hex: Int) -> NSColor {
-    NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255,
-            green: CGFloat((hex >> 8) & 255) / 255,
-            blue: CGFloat(hex & 255) / 255, alpha: 1)
+@MainActor
+private struct PaneContent: View {
+    @Bindable var pane: Pane
+    let appearance: ChromeAppearance
+    let settings: AppSettings
+    let isLocal: Bool
+    let name: String
+    let onRetry: () -> Void
+    let onEdit: () -> Void
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    /// Everything that changes how the terminal is drawn, so a single
+    /// `onChange` covers the palette, the settings dialog and the system appearance.
+    private struct Snapshot: Equatable {
+        let palette: ChromePalette
+        let dark: Bool
+        let reduceTransparency: Bool
+        let increaseContrast: Bool
+        let terminalThemeId: String
+        let fontFamily: String?
+        let fontSize: Double
+        let lineHeight: Double
+        let cursorStyle: String
+        let cursorBlink: Bool
+        let scrollback: Int
+        let transparent: Bool
+        let opacity: Double
+    }
+
+    private var transparent: Bool {
+        settings.allowTransparency && !reduceTransparency && contrast != .increased
+    }
+
+    private var snapshot: Snapshot {
+        Snapshot(palette: appearance.palette, dark: scheme == .dark,
+                 reduceTransparency: reduceTransparency, increaseContrast: contrast == .increased,
+                 terminalThemeId: settings.terminalThemeId, fontFamily: settings.fontFamily,
+                 fontSize: settings.fontSize, lineHeight: settings.lineHeight,
+                 cursorStyle: settings.cursorStyle, cursorBlink: settings.cursorBlink,
+                 scrollback: settings.scrollback, transparent: transparent, opacity: settings.opacity)
+    }
+
+    private var showsProgress: Bool { !pane.connected && (pane.busy || pane.fingerprint != nil) }
+
+    /// A session that ended on its own keeps its terminal; only a connection
+    /// that never came up shows the failure view.
+    private var showsFailure: Bool {
+        !pane.connected && !pane.busy && pane.fingerprint == nil
+            && pane.connectStage != "connected" && pane.status != "New SSH connection"
+    }
+
+    private var attempt: ConnectionAttempt {
+        if pane.fingerprint != nil {
+            return ConnectionAttempt(currentStage: pane.connectStage, status: .awaitingHostKey)
+        }
+        if pane.busy {
+            return ConnectionAttempt(currentStage: pane.connectStage, status: .connecting)
+        }
+        return ConnectionAttempt(currentStage: nil, failedStage: pane.connectStage,
+                                 status: .failed, message: pane.status)
+    }
+
+    var body: some View {
+        let colors = ChromeColors(palette: appearance.palette, dark: scheme == .dark,
+                                  reduceTransparency: reduceTransparency,
+                                  increaseContrast: contrast == .increased)
+        let showsTerminal = pane.connected || isLocal
+        ZStack {
+            // Keep the same terminal instance through layout, theme and status updates.
+            ExistingView(view: pane.terminal)
+                .opacity(showsTerminal ? 1 : 0)
+                .allowsHitTesting(showsTerminal)
+                .accessibilityHidden(!showsTerminal)
+            if !isLocal {
+                if showsFailure {
+                    ConnectionFailureView(attempt: attempt, colors: colors,
+                                          onRetry: onRetry, onEdit: onEdit)
+                } else if showsProgress {
+                    progress(colors)
+                }
+            }
+            if pane.searchVisible {
+                TerminalSearchBar(isVisible: $pane.searchVisible, colors: colors,
+                                  onFind: { query, caseSensitive, regex, forward in
+                                      if forward {
+                                          pane.findNext(query: query, caseSensitive: caseSensitive, regex: regex)
+                                      } else {
+                                          pane.findPrevious(query: query, caseSensitive: caseSensitive, regex: regex)
+                                      }
+                                  },
+                                  onClose: { pane.clearSearch() })
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(transparent ? SwiftUI.Color.clear
+                    : SwiftUI.Color(nsColor: colors.terminalTheme(override: settings.terminalThemeId).background))
+        .onChange(of: snapshot, initial: true) { _, _ in
+            pane.applyAppearance(colors, settings: settings, transparent: transparent)
+        }
+    }
+
+    private func progress(_ colors: ChromeColors) -> some View {
+        ZStack {
+            SwiftUI.Color(nsColor: colors.background)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Connecting to \(name)")
+                    .font(.system(size: 13, weight: .medium))
+                ConnectionProgressSegments(attempt: attempt, colors: colors)
+            }
+            .frame(maxWidth: 576, alignment: .leading)
+            .padding(20)
+            .background(SwiftUI.Color(nsColor: colors.background))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(SwiftUI.Color(nsColor: colors.border), lineWidth: 1)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
+            .padding(24)
+        }
+    }
 }

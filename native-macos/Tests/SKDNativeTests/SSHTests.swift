@@ -13,19 +13,46 @@ private func expect(_ result: Bool, _ message: String) throws {
     guard result else { throw TestFailure(message: message) }
 }
 
+/// Keeps the checks out of the prototype's real container.
+@MainActor
+private func temporaryWorkspace() -> Workspace {
+    let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+        .appending(path: "skd-native-checks-\(UUID().uuidString)", directoryHint: .isDirectory)
+    return Workspace(connections: ConnectionStore(directory: directory),
+                     settings: AppSettings(directory: directory))
+}
+
 @main
 struct Checks {
     @MainActor static func main() async throws {
         _ = NSApplication.shared
         try await sshBridgeAgainstLocalPTY()
         print("Passed SSH authentication, host trust, PTY resize, Unicode, EOF and reconnect.")
-        try layoutRetainsExistingTerminalAcrossSplits()
-        print("Passed right/down split geometry, focus and terminal reuse.")
+        try await connectStagesArriveInOrder()
+        print("Passed all seven SSH connect stages in order.")
+        try await execReportsBothStreamsAndTheExitStatus()
+        print("Passed exec stdout, stderr and exit status.")
+        try await sftpRoundTripsFiles()
+        print("Passed SFTP list, stat, read, write, rename and delete.")
+        try pagesGroupsAndTabsFollowTauri()
+        print("Passed page/group/tab order, split geometry and close semantics.")
         try await markedTextOnlySendsCommittedBytesToItsOwnTerminal()
         try focusChangeClearsOldComposition()
         print("Passed AppKit marked text, independent UTF-8 commits and focus cleanup.")
         try chromeMatchesOriginalMaterialAndAssets()
         print("Passed AppKit material, light/dark and accessibility colors, and Lucide assets.")
+        try palettesDecodeEveryTauriVariant()
+        print("Passed palette decoding for the five Tauri palettes.")
+        try menuBarMatchesTauri()
+        print("Passed menu titles, accelerators and enablement.")
+        try shortcutsMatchTauri()
+        print("Passed split, focus and sidebar shortcuts.")
+        try rebindingShortcutsChangesBehaviour()
+        print("Passed rebinding the close and tab shortcuts.")
+        try reconnectingALocalTabDoesNotRecurse()
+        print("Passed reconnecting a local tab.")
+        try connectionsAndSettingsFollowTauri()
+        print("Passed saved connections, tab naming, menu wiring and settings persistence.")
     }
 }
 
@@ -167,53 +194,221 @@ private func sshBridgeAgainstLocalPTY() async throws {
     fixture.stop()
     let changed = try Fixture(executable: executable, port: fixture.request.port)
     let third = try NativeSshSession(knownHostsDirectory: directory.path)
-    do {
-        _ = try await third.connect(request: changed.request, columns: 80, rows: 24)
-        throw TestFailure(message: "A changed host key was accepted")
-    } catch let error as NativeSshError {
-        try expect(sshMessage(error).contains("host key has changed"), "Changed host key returned the wrong error")
+    let challenge = try await third.connect(request: changed.request, columns: 80, rows: 24)
+    guard case .hostKeyChanged(let fingerprint, let expectedFingerprint) = challenge else {
+        throw TestFailure(message: "A changed host key must ask for confirmation")
     }
+    try expect(!fingerprint.isEmpty && !expectedFingerprint.isEmpty,
+               "A changed host key must report both fingerprints")
+    try await third.trustHost()
     await third.close()
+
+    let fourth = try NativeSshSession(knownHostsDirectory: directory.path)
+    try expect(try await fourth.connect(request: changed.request, columns: 80, rows: 24) == .connected,
+               "Trusting a changed key must replace the saved entry")
+    await fourth.close()
+    changed.stop()
+}
+
+private final class StageRecorder: NativeConnectObserver, @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [String] = []
+
+    func stage(stage: String) {
+        lock.lock()
+        recorded.append(stage)
+        lock.unlock()
+    }
+
+    var stages: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
+}
+
+private func connectStagesArriveInOrder() async throws {
+    guard let executable = ProcessInfo.processInfo.environment["SKD_FIXTURE"] else {
+        throw TestFailure(message: "SSH fixture executable is missing")
+    }
+    let fixture = try Fixture(executable: executable)
+    defer { fixture.stop() }
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let session = try NativeSshSession(knownHostsDirectory: directory.path)
+    let recorder = StageRecorder()
+    let options = NativeSshOptions(timeoutSeconds: 20, keepAliveSeconds: 60,
+                                   authMethod: .password(password: fixture.request.password),
+                                   hostKeyVerification: false)
+    let result = try await session.connectWithObserver(request: fixture.request, columns: 80, rows: 24,
+                                                       options: options, observer: recorder,
+                                                       keyboardInteractive: nil)
+    try expect(result == .connected, "The fixture did not connect")
+    await session.close()
+    try expect(recorder.stages == ["resolvingDns", "establishingTcp", "sshHandshake",
+                                   "verifyingHostKey", "authenticating", "requestingPty",
+                                   "connected"],
+               "Unexpected connect stages: \(recorder.stages)")
+}
+
+/// Connects without a known-hosts entry, so a check only needs the fixture's
+/// own credentials.
+private func connectToFixture(_ fixture: Fixture, knownHosts: URL) async throws -> NativeSshSession {
+    let session = try NativeSshSession(knownHostsDirectory: knownHosts.path)
+    let options = NativeSshOptions(timeoutSeconds: 20, keepAliveSeconds: 60,
+                                   authMethod: .password(password: fixture.request.password),
+                                   hostKeyVerification: false)
+    let result = try await session.connectWithObserver(request: fixture.request, columns: 80, rows: 24,
+                                                       options: options, observer: nil,
+                                                       keyboardInteractive: nil)
+    try expect(result == .connected, "The fixture did not connect")
+    return session
+}
+
+private func execReportsBothStreamsAndTheExitStatus() async throws {
+    guard let executable = ProcessInfo.processInfo.environment["SKD_FIXTURE"] else {
+        throw TestFailure(message: "SSH fixture executable is missing")
+    }
+    let fixture = try Fixture(executable: executable)
+    defer { fixture.stop() }
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let session = try await connectToFixture(fixture, knownHosts: directory)
+    let failed = try await session.exec(
+        command: "printf 'out-%s\\n' ok; printf 'err-%s\\n' bad >&2; exit 3", timeoutSeconds: 20)
+    try expect(failed.stdout.contains("out-ok"), "exec lost stdout: \(failed.stdout)")
+    try expect(failed.stderr.contains("err-bad"), "exec lost stderr: \(failed.stderr)")
+    try expect(failed.exitCode == 3, "exec reported \(failed.exitCode.map(String.init) ?? "nil") instead of 3")
+
+    let succeeded = try await session.exec(command: "printf 'only-stdout'", timeoutSeconds: 20)
+    try expect(succeeded.exitCode == 0, "A successful command did not exit 0")
+    try expect(succeeded.stdout == "only-stdout" && succeeded.stderr.isEmpty,
+               "A successful command mixed its streams: \(succeeded)")
+
+    let host = try await session.hostInfo()
+    try expect(host.family != .unknown, "The remote OS family was not detected")
+    try expect(!host.id.isEmpty && !host.prettyName.isEmpty, "The remote OS probe returned no identity")
+    await session.close()
+}
+
+private func sftpRoundTripsFiles() async throws {
+    guard let executable = ProcessInfo.processInfo.environment["SKD_FIXTURE"] else {
+        throw TestFailure(message: "SSH fixture executable is missing")
+    }
+    let fixture = try Fixture(executable: executable)
+    defer { fixture.stop() }
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let session = try await connectToFixture(fixture, knownHosts: directory)
+    let sftp = try await session.sftp()
+
+    let root = FileManager.default.temporaryDirectory
+        .appending(path: "skd-sftp-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let nested = root.appending(path: "nested", directoryHint: .isDirectory)
+    try await sftp.createDir(path: nested.path)
+
+    let payload = Data("skd sftp 往返 ✓".utf8)
+    let file = root.appending(path: "hello.txt")
+    let written = try await sftp.writeFile(path: file.path, data: payload)
+    try expect(written == UInt64(payload.count), "writeFile reported \(written) bytes")
+    try expect((try await sftp.readFile(path: file.path)) == payload, "readFile returned different bytes")
+
+    let entry = try await sftp.stat(path: file.path)
+    try expect(entry.name == "hello.txt" && !entry.isDir && entry.size == UInt64(payload.count),
+               "stat returned \(entry)")
+    try expect(entry.modifiedUnix != nil, "stat must carry a Unix timestamp")
+
+    let listing = try await sftp.listDir(path: root.path)
+    try expect(Set(listing.map(\.name)) == ["hello.txt", "nested"],
+               "listDir returned \(listing.map(\.name).sorted())")
+    try expect(listing.first { $0.name == "nested" }?.isDir == true, "listDir did not mark the directory")
+
+    let deep = nested.appending(path: "deep.txt")
+    _ = try await sftp.writeFile(path: deep.path, data: Data("deep".utf8))
+    let recursive = try await sftp.listRecursive(path: root.path, maxDepth: 2)
+    try expect(Set(recursive.map(\.relativePath)) == ["hello.txt", "nested", "nested/deep.txt"],
+               "listRecursive returned \(recursive.map(\.relativePath).sorted())")
+    try expect(recursive.allSatisfy { $0.mtimeUnix != nil }, "listRecursive must carry timestamps")
+
+    let renamed = root.appending(path: "renamed.txt")
+    try await sftp.rename(oldPath: file.path, newPath: renamed.path)
+    try expect(FileManager.default.fileExists(atPath: renamed.path), "rename did not move the file")
+
+    try await sftp.deleteFile(path: renamed.path)
+    try expect(!FileManager.default.fileExists(atPath: renamed.path), "deleteFile left the file behind")
+    try await sftp.deleteFile(path: deep.path)
+    try await sftp.deleteDir(path: nested.path)
+    try expect(!FileManager.default.fileExists(atPath: nested.path), "deleteDir left the directory behind")
+
+    await session.close()
 }
 
 @MainActor
-private func layoutRetainsExistingTerminalAcrossSplits() throws {
-    let workspace = Workspace()
+private func pagesGroupsAndTabsFollowTauri() throws {
+    let workspace = temporaryWorkspace()
     workspace.container.frame = CGRect(x: 0, y: 0, width: 960, height: 600)
-    let first = workspace.active
+    try expect(!workspace.hasAnyTabs, "A fresh workspace must start without tabs")
+    try expect(workspace.pages.count == 1 && workspace.groups.count == 1, "The default state is one page and one group")
+
+    workspace.openLocalTerminal()
+    try expect(workspace.hasAnyTabs, "The local terminal did not create a tab")
+    let firstGroup = workspace.activeGroup.id
+    try expect(workspace.activeGroup.tabs.count == 1, "An empty focused group must take the new tab")
+
     workspace.split(right: true)
-    let second = workspace.active
-    try expect(first !== second, "Right split did not create a pane")
-    let rightSplit = workspace.container.subviews.first as? NSSplitView
-    try expect(rightSplit?.arrangedSubviews.count == 2, "Right split does not contain two views")
-    try expect(rightSplit?.arrangedSubviews.allSatisfy { $0.frame.width > 300 } == true, "Right split collapsed a pane")
+    let rightGroup = workspace.activeGroup.id
+    try expect(rightGroup != firstGroup, "Splitting right did not create a group")
+    try expect(workspace.activePage.grid.leafIds == [firstGroup, rightGroup], "Right split order differs")
+    try expect(workspace.activeGroup.tabs.isEmpty, "A split must create an empty group")
     workspace.split(right: false)
-    let third = workspace.active
-    try expect(second !== third, "Down split did not create a pane")
-    guard let downSplit = rightSplit?.arrangedSubviews.last as? NSSplitView,
-          downSplit.arrangedSubviews.count == 2 else {
-        throw TestFailure(message: "Down split is missing its two views")
-    }
-    let (firstY, secondY) = (downSplit.arrangedSubviews[0].frame.midY, downSplit.arrangedSubviews[1].frame.midY)
-    try expect(downSplit.isFlipped ? firstY < secondY : firstY > secondY, "New pane is not below the original")
-    workspace.focus(index: 0)
-    try expect(workspace.active === first, "Focus did not move to the original pane")
-    workspace.focus(index: 2)
-    try expect(workspace.active === third, "Focus did not move to the last pane")
-    workspace.closeActive()
-    try expect(workspace.active === second, "Closing a split did not focus its sibling")
-    workspace.focus(index: 0)
-    try expect(workspace.active.terminal === first.terminal, "Original terminal was replaced")
-    workspace.focus(index: 1)
-    workspace.closeActive()
+    let downGroup = workspace.activeGroup.id
+    try expect(workspace.activePage.grid.leafIds == [firstGroup, rightGroup, downGroup],
+               "Splitting down must append the new pane inside the split")
     workspace.container.layoutSubtreeIfNeeded()
-    let survivor = workspace.container.subviews.first
-    try expect(workspace.active === first, "Closing the last split changed the remaining session")
-    try expect(survivor?.frame == workspace.container.bounds,
-               "Remaining pane frame: \(String(describing: survivor?.frame)); container: \(workspace.container.bounds)")
-    try expect(survivor?.isHidden == false, "Remaining pane was hidden")
-    try expect(survivor?.subviews.first?.frame.size == workspace.container.bounds.size,
-               "Remaining pane's hosting view frame: \(String(describing: survivor?.subviews.first?.frame))")
+    let rightSplit = workspace.activePage.root as? NSSplitView
+    try expect(rightSplit?.arrangedSubviews.allSatisfy { $0.frame.width > 300 } == true, "A split collapsed a pane")
+
+    workspace.focus(index: 0)
+    try expect(workspace.activeGroup.id == firstGroup, "Focus did not move to the first group")
+    workspace.focus(groupId: downGroup)
+    workspace.openLocalTerminal()
+    try expect(workspace.activeGroup.tabs.count == 1, "The empty split must take the new tab")
+    try expect(workspace.pages.count == 1, "Filling an empty group must not open a page")
+
+    _ = workspace.closeActiveTab()
+    try expect(!workspace.activePage.grid.leafIds.contains(downGroup), "Closing the last tab must drop the group")
+    try expect(workspace.activePage.grid.leafIds.count == 2, "The split did not collapse")
+
+    workspace.focus(groupId: firstGroup)
+    workspace.openLocalTerminal()
+    try expect(workspace.pages.count == 2, "A tab in a non-empty group must open a new page")
+    try expect(workspace.activePageId == workspace.pages.last?.id, "The new page must become active")
+    try expect(workspace.sessions(of: workspace.activePage).count == 1, "The new page must show one session")
+
+    workspace.activatePage(workspace.pages[0].id)
+    let sourceGroup = workspace.activeGroup.id
+    let movedTab = workspace.activeTab?.id
+    let panesBeforeMove = workspace.activePage.grid.leafIds.count
+    workspace.moveActiveTabToNewGroup(right: true, first: false)
+    try expect(workspace.activeGroup.id != sourceGroup, "Moving a tab must focus the new group")
+    try expect(workspace.activeGroup.tabs.first?.id == movedTab, "The moved tab did not land in the new group")
+    try expect(workspace.groups[sourceGroup]?.tabs.isEmpty == true, "The source group must keep an empty pane")
+    try expect(workspace.activePage.grid.leafIds.count == panesBeforeMove + 1,
+               "Moving a tab must split its own group")
+    try expect(workspace.activePage.grid.leafIds.contains(workspace.activeGroup.id),
+               "The new group must belong to the page")
+
+    let empty = temporaryWorkspace()
+    try expect(!empty.closeActiveTab(), "Closing without a tab must report that nothing was closed")
+    for group in workspace.groups.values {
+        for tab in group.tabs { tab.pane.disconnect() }
+    }
 }
 
 @MainActor
@@ -281,7 +476,7 @@ private func chromeMatchesOriginalMaterialAndAssets() throws {
     try expect(visualEffect.blendingMode == .behindWindow, "Expected behind-window blending")
     try expect(visualEffect.state == .followsWindowActiveState, "Expected AppKit to follow window activation")
 
-    let workspace = Workspace()
+    let workspace = temporaryWorkspace()
     workspace.appearance.attach(to: window)
     try expect(window.appearance?.name == .darkAqua, "Dark theme did not reach AppKit")
     workspace.appearance.theme = .light
@@ -303,8 +498,279 @@ private func chromeMatchesOriginalMaterialAndAssets() throws {
                "Missing or invalid Lucide SVG resource")
 }
 
+@MainActor
+private func palettesDecodeEveryTauriVariant() throws {
+    let appearance = temporaryWorkspace().appearance
+    try expect(appearance.theme == .dark && appearance.palette == .system, "Defaults differ from Tauri")
+
+    let palettes = ChromeResources.appearance.palettes
+    try expect(Set(palettes.keys) == Set(ChromePalette.allCases.map(\.rawValue)),
+               "Appearance.json does not cover the five palettes")
+    try expect(palettes["system"]?.terminal == "vs-code-dark" && palettes["graphite"]?.terminal == "one-dark"
+               && palettes["midnight"]?.terminal == "tokyo-night" && palettes["nordic"]?.terminal == "nord"
+               && palettes["cupertino"]?.terminal == "vs-code-dark",
+               "Palette terminal themes differ from PALETTE_TERMINAL_THEMES")
+
+    for palette in ChromePalette.allCases {
+        for dark in [true, false] {
+            let colors = ChromeColors(palette: palette, dark: dark)
+            try expect(colors.sidebar.alphaComponent == 1 && colors.terminalBackground.alphaComponent == 1,
+                       "\(palette.rawValue) \(dark ? "dark" : "light") tokens did not decode")
+        }
+    }
+    try expect(ChromeColors(palette: .system, dark: true).sidebar == rgb(0x2a2a2a), "System dark sidebar differs")
+    try expect(ChromeColors(palette: .cupertino, dark: false).sidebar == rgb(0xeeeef0), "Cupertino light sidebar differs")
+
+    let translucent = ChromeColorValue.color("rgb(255 255 255 / 0.85)")
+    try expect(translucent.redComponent == 1 && translucent.alphaComponent == 0.85, "rgb() parsing differs")
+    try expect(ChromeColorValue.color("var(--system-accent, #0a84ff)") == NSColor.controlAccentColor,
+               "The system accent token must follow macOS")
+}
+
+@MainActor
+private func menuBarMatchesTauri() throws {
+    let delegate = AppDelegate(workspace: temporaryWorkspace())
+    let submenus = delegate.buildMenu().items.compactMap(\.submenu)
+    try expect(submenus.map(\.title) == ["skd Native", "File", "Edit", "Tools", "Connection", "Window"],
+               "Menu bar submenus differ from Tauri")
+
+    func entries(_ title: String) -> [String] {
+        (submenus.first { $0.title == title }?.items ?? []).map { $0.isSeparatorItem ? "—" : $0.title }
+    }
+    try expect(entries("File") == ["New Connection...", "New Local Terminal", "—", "Save Connection", "Close"],
+               "File menu differs")
+    try expect(entries("Edit") == ["Undo", "Redo", "—", "Cut", "Copy", "Paste", "—", "Select All", "—",
+                                   "Find...", "Clear Screen"], "Edit menu differs")
+    try expect(entries("Tools") == ["Options...", "—", "Check for Updates"], "Tools menu differs")
+    try expect(entries("Connection") == ["New Tab", "Duplicate Tab", "—", "Next Tab", "Previous Tab", "—",
+                                         "Reconnect", "Disconnect", "—", "Port Forwarding…"],
+               "Connection menu differs")
+    try expect(entries("Window") == ["Minimize", "Zoom", "Enter Full Screen"], "Window menu differs")
+
+    func item(_ id: String) throws -> NSMenuItem {
+        guard let item = submenus.flatMap(\.items).first(where: { $0.identifier?.rawValue == id }) else {
+            throw TestFailure(message: "Missing menu item \(id)")
+        }
+        return item
+    }
+    func expectAccelerator(_ id: String, _ key: String, _ mask: NSEvent.ModifierFlags) throws {
+        let item = try item(id)
+        try expect(item.keyEquivalent == key && item.keyEquivalentModifierMask == mask,
+                   "\(id) accelerator is \(item.keyEquivalent) with mask \(item.keyEquivalentModifierMask)")
+    }
+    try expectAccelerator("new_connection", "n", [.command])
+    try expectAccelerator("new_local_terminal", "l", [.command, .shift])
+    try expectAccelerator("save_connection", "s", [.command])
+    try expectAccelerator("close_connection", "w", [.command])
+    try expectAccelerator("find", "f", [.command])
+    try expectAccelerator("clear_screen", "l", [.command])
+    try expectAccelerator("new_tab", "t", [.command])
+    try expectAccelerator("clone_tab", "d", [.command])
+    try expectAccelerator("reconnect", f5KeyEquivalent, [])
+    for id in ["settings", "check_updates", "next_tab", "prev_tab", "disconnect", "port_forwarding"] {
+        try expectAccelerator(id, "", [])
+    }
+
+    for id in ["new_connection", "new_tab", "new_local_terminal", "close_connection", "settings"] {
+        try expect(delegate.validateMenuItem(try item(id)), "\(id) must stay enabled")
+    }
+    for id in ["save_connection", "find", "check_updates", "clone_tab", "next_tab",
+               "prev_tab", "port_forwarding", "clear_screen", "reconnect", "disconnect"] {
+        try expect(!delegate.validateMenuItem(try item(id)), "\(id) must be disabled without a session")
+    }
+    try expect(NSApp.servicesMenu != nil && NSApp.windowsMenu != nil, "Services and Window menus are not wired")
+}
+
+@MainActor
+private func shortcutsMatchTauri() throws {
+    let workspace = temporaryWorkspace()
+    let window = WorkspaceWindow(contentRect: CGRect(x: 0, y: 0, width: 960, height: 600),
+                                 styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.workspace = workspace
+    workspace.container.frame = CGRect(x: 0, y: 0, width: 960, height: 600)
+    window.contentView?.addSubview(workspace.container)
+    workspace.openLocalTerminal()
+
+    func key(_ characters: String, _ keyCode: UInt16, _ modifiers: NSEvent.ModifierFlags) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                         windowNumber: 0, context: nil, characters: characters,
+                         charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode)!
+    }
+
+    let firstGroup = workspace.activeGroup.id
+    window.sendEvent(key("\\", 42, [.control]))
+    try expect(workspace.activePage.grid.leafIds.count == 2, "Ctrl+\\ did not split right")
+    try expect(workspace.activeGroup.id != firstGroup, "The new pane did not take focus")
+    window.sendEvent(key("|", 42, [.control, .shift]))
+    try expect(workspace.activePage.grid.leafIds.count == 3, "Ctrl+Shift+\\ did not split down")
+    window.sendEvent(key("1", 18, [.control]))
+    try expect(workspace.activeGroup.id == firstGroup, "Ctrl+1 did not focus the first group")
+
+    window.sendEvent(key("b", 11, [.command]))
+    try expect(!workspace.sidebarVisible, "⌘B did not hide the sidebar")
+    guard let terminal = workspace.activeTab?.pane.terminal else {
+        throw TestFailure(message: "The focused group has no terminal")
+    }
+    try expect(window.makeFirstResponder(terminal), "Cannot focus the terminal")
+    window.sendEvent(key("b", 11, [.command]))
+    try expect(!workspace.sidebarVisible, "⌘B must be ignored while the terminal has focus")
+    window.sendEvent(key("\\", 42, [.control]))
+    try expect(workspace.activePage.grid.leafIds.count == 4, "Ctrl+\\ must still split under the terminal")
+
+    workspace.focus(groupId: firstGroup)
+    workspace.duplicateActiveTab()
+    let tabs = workspace.activeGroup.tabs.map(\.id)
+    try expect(tabs.count == 2, "Duplicating a local tab must add it to the same group")
+    window.sendEvent(key("\t", 48, [.control]))
+    try expect(workspace.activeGroup.activeTabId == tabs[0], "⌃Tab did not wrap to the first tab")
+    window.sendEvent(key("\t", 48, [.control, .shift]))
+    try expect(workspace.activeGroup.activeTabId == tabs[1], "⌃⇧Tab did not move back")
+    workspace.activateAdjacentTab(forward: true, wrapping: false)
+    try expect(workspace.activeGroup.activeTabId == tabs[1], "The menu item must clamp at the last tab")
+
+    for group in workspace.groups.values {
+        for tab in group.tabs { tab.pane.disconnect() }
+    }
+}
+
+@MainActor
+private func rebindingShortcutsChangesBehaviour() throws {
+    let workspace = temporaryWorkspace()
+    let window = WorkspaceWindow(contentRect: CGRect(x: 0, y: 0, width: 960, height: 600),
+                                 styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.workspace = workspace
+    workspace.container.frame = CGRect(x: 0, y: 0, width: 960, height: 600)
+    window.contentView?.addSubview(workspace.container)
+    workspace.openLocalTerminal()
+    workspace.duplicateActiveTab()
+    let tabs = workspace.activeGroup.tabs.map(\.id)
+    try expect(tabs.count == 2, "Duplicating a local tab must add it to the same group")
+
+    func key(_ characters: String, _ keyCode: UInt16, _ modifiers: NSEvent.ModifierFlags) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                         windowNumber: 0, context: nil, characters: characters,
+                         charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode)!
+    }
+
+    workspace.settings.nextTabShortcut = "⌘+]"
+    workspace.settings.previousTabShortcut = "⌘+["
+    window.sendEvent(key("\t", 48, [.control]))
+    try expect(workspace.activeGroup.activeTabId == tabs[1], "⌃Tab must be inert once next tab is rebound")
+    window.sendEvent(key("]", 30, [.command]))
+    try expect(workspace.activeGroup.activeTabId == tabs[0], "⌘] did not wrap to the first tab")
+    window.sendEvent(key("[", 33, [.command]))
+    try expect(workspace.activeGroup.activeTabId == tabs[1], "⌘[ did not move back")
+
+    // The Close menu item owns ⌘W, so the default binding must not close here too.
+    window.sendEvent(key("w", 13, [.command]))
+    try expect(workspace.activeGroup.tabs.count == 2, "⌘W must stay with the Close menu item")
+    workspace.settings.closeTabShortcut = "⌘+⇧+W"
+    window.sendEvent(key("W", 13, [.command, .shift]))
+    try expect(workspace.activeGroup.tabs.count == 1, "The rebound close shortcut did not close a tab")
+
+    for group in workspace.groups.values {
+        for tab in group.tabs { tab.pane.disconnect() }
+    }
+}
+
+@MainActor
+private func reconnectingALocalTabDoesNotRecurse() throws {
+    let workspace = temporaryWorkspace()
+    workspace.container.frame = CGRect(x: 0, y: 0, width: 960, height: 600)
+    workspace.openLocalTerminal()
+    guard let tab = workspace.activeTab else {
+        throw TestFailure(message: "The local terminal did not create a tab")
+    }
+    // `Workspace.reconnectTab` calls back into `Pane.reconnect`, which must not
+    // delegate through `onReconnect` a second time.
+    workspace.reconnectTab(id: tab.id)
+    try expect(workspace.activeGroup.tabs.count == 1, "Reconnecting must keep the tab")
+    tab.pane.disconnect()
+}
+
 private func rgb(_ hex: Int) -> NSColor {
     NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255,
             green: CGFloat((hex >> 8) & 255) / 255,
             blue: CGFloat(hex & 255) / 255, alpha: 1)
+}
+
+@MainActor
+private func connectionsAndSettingsFollowTauri() throws {
+    let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+        .appending(path: "skd-native-checks-\(UUID().uuidString)", directoryHint: .isDirectory)
+    let workspace = Workspace(connections: ConnectionStore(directory: directory),
+                              settings: AppSettings(directory: directory))
+    let delegate = AppDelegate(workspace: workspace)
+
+    workspace.newConnection()
+    try expect(workspace.connectionDialog != nil, "New Connection must open the dialog")
+    try expect(!workspace.hasAnyTabs, "New Connection must not create a tab")
+    workspace.connectionDialog = nil
+
+    let record = ConnectionRecord(id: "checks-1", name: "Prod", host: "prod.example.com",
+                                  port: 2222, username: "root")
+    workspace.connections.upsert(record)
+    try expect(workspace.connections.connections.count == 1, "The record was not stored")
+    try expect(workspace.connections.search("prod").count == 1, "Search must match the host")
+    try expect(ConnectionStore(directory: directory).connections.contains { $0.id == record.id },
+               "Connections did not round-trip through the store's own file")
+    workspace.connections.markConnected(record.id)
+    try expect(workspace.connections.recent(limit: 5).first?.id == record.id,
+               "Recent connections must follow lastConnected")
+
+    workspace.connect(record)
+    try expect(workspace.connectionDialog?.editing?.id == record.id,
+               "A connection without stored credentials must open the dialog")
+    workspace.connectionDialog = nil
+
+    // Tabs of one connection are numbered inside their group, like
+    // `getTabDisplayName`; `addTab` would put the second one on a new page.
+    let request = ConnectionRequest(record: record, host: record.host, port: record.port,
+                                    username: record.username, authMethod: "password",
+                                    password: "", privateKeySource: "path", privateKeyPath: "",
+                                    privateKeyContent: "", passphrase: "", compression: true,
+                                    keepAlive: true, keepAliveInterval: 60, serverAliveCountMax: 3)
+    let first = WorkspaceTab(id: record.id, name: record.name, isLocal: false, host: record.host,
+                             username: record.username, status: .pending, pane: Pane(), request: request)
+    workspace.addTab(first)
+    let second = WorkspaceTab(id: "\(record.id)-dup-1", name: record.name, isLocal: false,
+                              host: record.host, username: record.username, status: .pending,
+                              pane: Pane(), originalConnectionId: record.id, request: request)
+    let group = workspace.activeGroup
+    group.tabs.append(second)
+    group.activeTabId = second.id
+    try expect(workspace.displayName(of: first) == "Prod (1)",
+               "Tabs of one connection must be numbered from the first one")
+    try expect(workspace.displayName(of: second) == "Prod (2)", "Duplicates must be numbered")
+
+    let items = delegate.buildMenu().items.compactMap(\.submenu).flatMap(\.items)
+    func item(_ id: String) throws -> NSMenuItem {
+        guard let item = items.first(where: { $0.identifier?.rawValue == id }) else {
+            throw TestFailure(message: "Missing menu item \(id)")
+        }
+        return item
+    }
+    try expect(delegate.validateMenuItem(try item("save_connection")),
+               "Save Connection must be enabled for an SSH tab")
+    try expect(delegate.validateMenuItem(try item("clone_tab")),
+               "Duplicate Tab must be enabled for an SSH tab")
+    try expect(!delegate.validateMenuItem(try item("find")),
+               "Find must stay disabled without a live session")
+
+    let settings = AppSettings(directory: directory)
+    settings.fontSize = 18
+    settings.terminalThemeId = "dracula"
+    settings.theme = .light
+    settings.save()
+    let reloaded = AppSettings(directory: directory)
+    try expect(reloaded.fontSize == 18 && reloaded.terminalThemeId == "dracula" && reloaded.theme == .light,
+               "Settings did not round-trip through the prototype's own container")
+    try expect(Workspace(settings: reloaded).appearance.theme == .light,
+               "The workspace must adopt the saved theme")
+
+    for group in workspace.groups.values {
+        for tab in group.tabs { tab.pane.disconnect() }
+    }
 }

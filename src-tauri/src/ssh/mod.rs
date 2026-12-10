@@ -107,6 +107,7 @@ pub type KeyboardInteractiveResponder = Arc<
         + Sync,
 >;
 
+#[derive(Clone)]
 pub struct SshClient {
     session: Option<Arc<client::Handle<Client>>>,
 }
@@ -525,14 +526,24 @@ async fn establish_session(
     Ok(ssh_session)
 }
 
-async fn execute_command_on_session(
+/// Everything one remote command produced. `execute_command` keeps its old
+/// contract of returning stdout only; this keeps stderr and the exit code too.
+#[derive(Debug, Clone)]
+pub struct ExecOutput {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: Option<u32>,
+}
+
+async fn exec_on_session(
     session: &Arc<client::Handle<Client>>,
     command: &str,
-) -> Result<String> {
+) -> Result<ExecOutput> {
     let mut channel = session.channel_open_session().await?;
     channel.exec(true, command).await?;
 
-    let mut output = String::new();
+    let mut stdout = String::new();
+    let mut stderr = String::new();
     let mut code = None;
     let mut eof_received = false;
     let mut server_closed = false;
@@ -540,7 +551,11 @@ async fn execute_command_on_session(
     loop {
         match channel.wait().await {
             Some(ChannelMsg::Data { ref data }) => {
-                output.push_str(&String::from_utf8_lossy(data));
+                stdout.push_str(&String::from_utf8_lossy(data));
+            }
+            // `SSH_EXTENDED_DATA_STDERR`; anything else is left alone.
+            Some(ChannelMsg::ExtendedData { ref data, ext: 1 }) => {
+                stderr.push_str(&String::from_utf8_lossy(data));
             }
             Some(ChannelMsg::ExitStatus { exit_status }) => {
                 code = Some(exit_status);
@@ -566,11 +581,23 @@ async fn execute_command_on_session(
         let _ = channel.close().await;
     }
 
-    match code {
-        Some(0) => Ok(output),
-        None if !output.is_empty() => Ok(output),
-        _ => Err(anyhow::anyhow!("Command failed with code: {:?}", code)),
-    }
+    Ok(ExecOutput {
+        stdout,
+        stderr,
+        exit_code: code,
+    })
+}
+
+/// Runs `command` on an existing session and gives up after `timeout`, so a
+/// remote command that never exits cannot pin the caller forever.
+pub async fn exec_capture(
+    session: &Arc<client::Handle<Client>>,
+    command: &str,
+    timeout: Duration,
+) -> Result<ExecOutput> {
+    tokio::time::timeout(timeout, exec_on_session(session, command))
+        .await
+        .map_err(|_| anyhow::anyhow!("The command timed out after {timeout:?}."))?
 }
 
 async fn request_pty(channel: &Channel<client::Msg>, cols: u32, rows: u32) -> Result<()> {
@@ -595,10 +622,14 @@ async fn await_channel_success(channel: &mut Channel<client::Msg>, operation: &s
 impl SshClient {
     // Changed to &self instead of &mut self to allow concurrent access
     pub async fn execute_command(&self, command: &str) -> Result<String> {
-        if let Some(session) = &self.session {
-            execute_command_on_session(session, command).await
-        } else {
-            Err(anyhow::anyhow!("Not connected"))
+        let Some(session) = &self.session else {
+            return Err(anyhow::anyhow!("Not connected"));
+        };
+        let output = exec_on_session(session, command).await?;
+        match output.exit_code {
+            Some(0) => Ok(output.stdout),
+            None if !output.stdout.is_empty() => Ok(output.stdout),
+            code => Err(anyhow::anyhow!("Command failed with code: {:?}", code)),
         }
     }
 
@@ -628,13 +659,15 @@ impl SshClient {
         &mut self,
         config: &SshConfig,
         known_hosts_path: PathBuf,
+        on_stage: StageReporter,
+        keyboard_interactive_responder: Option<KeyboardInteractiveResponder>,
     ) -> Result<()> {
         self.session = Some(Arc::new(
             establish_session(
                 config,
                 crate::connection_diagnostics::default_tcp_timeout(),
-                Arc::new(|_| {}),
-                None,
+                on_stage,
+                keyboard_interactive_responder,
                 Some(known_hosts_path),
             )
             .await?,
@@ -804,8 +837,7 @@ impl SshClient {
                 let _ = channel.close().await;
                 if let Some(temp_dir) = active_remote_temp_dir {
                     if let Some(command) = remote_cleanup_command(&temp_dir) {
-                        if let Err(error) =
-                            execute_command_on_session(&session_for_cleanup, &command).await
+                        if let Err(error) = exec_on_session(&session_for_cleanup, &command).await
                         {
                             tracing::warn!(
                                 "Failed to clean remote shell integration directory {}: {}",

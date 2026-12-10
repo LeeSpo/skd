@@ -12,7 +12,6 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tauri::{AppHandle, Emitter};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -20,6 +19,9 @@ pub const QUEUE_EVENT: &str = "transfer-queue-changed";
 type Session = Arc<russh::client::Handle<Client>>;
 pub type EventCallback = Arc<dyn Fn(JobEvent) + Send + Sync>;
 pub type ProgressCallback = Arc<dyn Fn(TransferProgress) + Send + Sync>;
+/// Receives every snapshot the queue publishes. The Tauri build injects an
+/// `AppHandle` emitter, the UniFFI build a foreign observer.
+pub type Sink = Arc<dyn Fn(Snapshot) + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -174,7 +176,7 @@ struct State {
 }
 pub struct TransferQueue {
     state: Mutex<State>,
-    app: Mutex<Option<AppHandle>>,
+    sink: Mutex<Option<Sink>>,
 }
 fn now() -> u64 {
     SystemTime::now()
@@ -194,13 +196,13 @@ impl Default for TransferQueue {
     fn default() -> Self {
         Self {
             state: Mutex::new(State::default()),
-            app: Mutex::new(None),
+            sink: Mutex::new(None),
         }
     }
 }
 impl TransferQueue {
-    pub fn set_app(&self, app: AppHandle) {
-        *self.app.lock().unwrap() = Some(app);
+    pub fn set_sink(&self, sink: Sink) {
+        *self.sink.lock().unwrap() = Some(sink);
     }
     pub fn snapshot(&self) -> Snapshot {
         let s = self.state.lock().unwrap();
@@ -217,8 +219,8 @@ impl TransferQueue {
         }
     }
     fn publish(&self, snapshot: Snapshot) {
-        if let Some(app) = self.app.lock().unwrap().as_ref() {
-            let _ = app.emit(QUEUE_EVENT, snapshot);
+        if let Some(sink) = self.sink.lock().unwrap().as_ref() {
+            sink(snapshot);
         }
     }
     pub fn bind(self: &Arc<Self>, id: String, session: Session) {
@@ -641,5 +643,7 @@ impl TransferQueue {
     }
 }
 
-#[cfg(test)]
+// The suite drives `crate::commands::queued_path_transfer`, which only exists
+// in the Tauri build.
+#[cfg(all(test, feature = "tauri-app"))]
 mod tests;

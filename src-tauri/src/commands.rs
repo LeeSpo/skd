@@ -12,6 +12,10 @@ use crate::os_detect::{self, OsInfo};
 use crate::port_forward::{LocalForwardConfig, LocalForwardInfo};
 use crate::sftp_client::{FileEntry, FileEntryType, SftpAuthMethod, SftpConfig};
 use crate::ssh::{AuthMethod, SshConfig};
+pub use crate::monitoring::{
+    DiskInfo, GpuDetectionResult, GpuStats, LogSource, NetworkBandwidth, NetworkConnection,
+    NetworkInterface, ProcessInfo, SystemStats,
+};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,19 +37,6 @@ pub struct ConnectRequest {
     pub tcp_timeout_secs: Option<u64>,
     #[serde(default)]
     pub keepalive_interval_secs: Option<u64>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct MemoryStats {
-    pub total: u64,
-    pub used: u64,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct SystemStats {
-    pub cpu_percent: f64,
-    pub memory: MemoryStats,
-    pub swap: MemoryStats,
 }
 
 #[derive(Debug, Serialize)]
@@ -463,38 +454,7 @@ pub async fn get_system_stats(
     // Detect OS for distro-aware commands
     let os_info = get_os_info(&connection_id, &client, state.inner()).await;
 
-    // CPU usage (percentage)
-    let cpu_cmd = os_info.cpu_cmd();
-    let cpu_percent = client
-        .execute_command(cpu_cmd)
-        .await
-        .ok()
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .unwrap_or(0.0);
-
-    // Memory stats (in MB)
-    let mem_cmd = os_info.memory_cmd();
-    let mem_output = client.execute_command(mem_cmd).await.unwrap_or_default();
-    let mut mem_parts = mem_output.split_whitespace();
-    let memory = MemoryStats {
-        total: mem_parts.next().and_then(|s| s.parse().ok()).unwrap_or(0),
-        used: mem_parts.next().and_then(|s| s.parse().ok()).unwrap_or(0),
-    };
-
-    // Swap stats (in MB)
-    let swap_cmd = os_info.swap_cmd();
-    let swap_output = client.execute_command(swap_cmd).await.unwrap_or_default();
-    let mut swap_parts = swap_output.split_whitespace();
-    let swap = MemoryStats {
-        total: swap_parts.next().and_then(|s| s.parse().ok()).unwrap_or(0),
-        used: swap_parts.next().and_then(|s| s.parse().ok()).unwrap_or(0),
-    };
-
-    Ok(SystemStats {
-        cpu_percent,
-        memory,
-        swap,
-    })
+    Ok(crate::monitoring::system_stats(&client, &os_info).await)
 }
 
 #[tauri::command]
@@ -1032,15 +992,6 @@ pub async fn copy_file(
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ProcessInfo {
-    pub pid: String,
-    pub user: String,
-    pub cpu: String,
-    pub mem: String,
-    pub command: String,
-}
-
 #[derive(Debug, Serialize)]
 pub struct ProcessListResponse {
     pub success: bool,
@@ -1063,36 +1014,14 @@ pub async fn get_processes(
 
     // Use OS-aware process listing command
     let os_info = get_os_info(&connection_id, &client, state.inner()).await;
-    let sort_option = match sort_by.as_deref() {
-        Some("mem") => "mem",
-        _ => "cpu",
-    };
-    let command = os_info.process_cmd(sort_option);
 
-    match client.execute_command(&command).await {
-        Ok(output) => {
-            let mut processes = Vec::new();
-
-            // Parse ps output (skip header line)
-            for line in output.lines().skip(1) {
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.len() >= 11 {
-                    processes.push(ProcessInfo {
-                        user: parts[0].to_string(),
-                        pid: parts[1].to_string(),
-                        cpu: parts[2].to_string(),
-                        mem: parts[3].to_string(),
-                        command: parts[10..].join(" "),
-                    });
-                }
-            }
-
-            Ok(ProcessListResponse {
-                success: true,
-                processes: Some(processes),
-                error: None,
-            })
-        }
+    match crate::monitoring::processes(&client, &os_info, sort_by.as_deref().unwrap_or("cpu")).await
+    {
+        Ok(processes) => Ok(ProcessListResponse {
+            success: true,
+            processes: Some(processes),
+            error: None,
+        }),
         Err(e) => Ok(ProcessListResponse {
             success: false,
             processes: None,
@@ -1202,42 +1131,11 @@ pub async fn list_log_files(
 
 // ── Enhanced Log Monitor Commands ──
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct LogSource {
-    pub id: String,
-    pub name: String,
-    pub source_type: String, // "file" | "journal" | "docker"
-    pub path: String,
-    pub category: String, // "system" | "auth" | "kernel" | "service" | "container" | "application" | ...
-    pub size_human: Option<String>,
-}
-
 #[derive(Debug, Serialize)]
 pub struct LogSourcesResponse {
     pub success: bool,
     pub sources: Vec<LogSource>,
     pub error: Option<String>,
-}
-
-fn categorize_log_file(name: &str) -> String {
-    let lower = name.to_lowercase();
-    if lower.contains("auth") || lower.contains("secure") || lower.contains("faillog") {
-        "auth".into()
-    } else if lower.contains("kern") || lower.contains("dmesg") {
-        "kernel".into()
-    } else if lower.contains("syslog") || lower.contains("messages") || lower.contains("boot") {
-        "system".into()
-    } else if lower.contains("cron") {
-        "cron".into()
-    } else if lower.contains("mail") {
-        "mail".into()
-    } else if lower.contains("dpkg") || lower.contains("yum") || lower.contains("apt") {
-        "package".into()
-    } else if lower.contains("nginx") || lower.contains("apache") || lower.contains("httpd") {
-        "web".into()
-    } else {
-        "application".into()
-    }
 }
 
 #[tauri::command]
@@ -1251,128 +1149,9 @@ pub async fn discover_log_sources(
         .ok_or("Connection not found")?;
     let client = connection.read().await;
 
-    let mut sources: Vec<LogSource> = Vec::new();
-
-    // 1. Discover log files in /var/log (broad search)
-    let file_cmd = concat!(
-        "find /var/log -maxdepth 3 -type f \\( ",
-        "-name '*.log' -o -name '*.log.*' -o ",
-        "-name 'syslog' -o -name 'syslog.*' -o ",
-        "-name 'messages' -o -name 'messages.*' -o ",
-        "-name 'auth.log' -o -name 'auth.log.*' -o ",
-        "-name 'secure' -o -name 'secure.*' -o ",
-        "-name 'kern.log' -o -name 'daemon.log' -o ",
-        "-name 'dmesg' -o -name 'mail.log' -o ",
-        "-name 'cron' -o -name 'cron.log' -o ",
-        "-name 'boot.log' -o -name 'dpkg.log' -o ",
-        "-name 'yum.log' -o -name 'alternatives.log' ",
-        "\\) -readable 2>/dev/null | head -80"
-    );
-
-    if let Ok(output) = client.execute_command(file_cmd).await {
-        for line in output.lines() {
-            let path = line.trim().to_string();
-            if path.is_empty() {
-                continue;
-            }
-            let name = path.rsplit('/').next().unwrap_or(&path).to_string();
-            let category = categorize_log_file(&name);
-            sources.push(LogSource {
-                id: format!("file:{}", path),
-                name,
-                source_type: "file".into(),
-                path,
-                category,
-                size_human: None,
-            });
-        }
-    }
-
-    // Get file sizes using du -h
-    if !sources.is_empty() {
-        let file_paths: Vec<String> = sources
-            .iter()
-            .filter(|s| s.source_type == "file")
-            .map(|s| format!("'{}'", s.path))
-            .collect();
-
-        if !file_paths.is_empty() {
-            let size_cmd = format!("du -h {} 2>/dev/null", file_paths.join(" "));
-            if let Ok(output) = client.execute_command(&size_cmd).await {
-                for line in output.lines() {
-                    let parts: Vec<&str> = line.trim().split('\t').collect();
-                    if parts.len() >= 2 {
-                        let size = parts[0].trim();
-                        let path = parts[1].trim();
-                        if let Some(src) = sources.iter_mut().find(|s| s.path == path) {
-                            src.size_human = Some(size.to_string());
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // 2. Discover journalctl services
-    let journal_cmd = "systemctl list-units --type=service --state=running --no-pager --no-legend 2>/dev/null | awk '{print $1}' | head -30";
-    if let Ok(output) = client.execute_command(journal_cmd).await {
-        for line in output.lines() {
-            let unit = line.trim().to_string();
-            if unit.is_empty() || unit.starts_with("UNIT") {
-                continue;
-            }
-            let name = unit.strip_suffix(".service").unwrap_or(&unit).to_string();
-            sources.push(LogSource {
-                id: format!("journal:{}", unit),
-                name,
-                source_type: "journal".into(),
-                path: unit,
-                category: "service".to_string(),
-                size_human: None,
-            });
-        }
-    }
-
-    // 3. Discover docker containers
-    let docker_cmd = r#"docker ps --format '{{.Names}}\t{{.Status}}' 2>/dev/null | head -20"#;
-    if let Ok(output) = client.execute_command(docker_cmd).await {
-        if !output.contains("command not found") && !output.contains("Cannot connect") {
-            for line in output.lines() {
-                let parts: Vec<&str> = line.trim().splitn(2, '\t').collect();
-                if parts.is_empty() || parts[0].is_empty() {
-                    continue;
-                }
-                let container = parts[0].to_string();
-                let status = parts.get(1).map(|s| s.to_string());
-                sources.push(LogSource {
-                    id: format!("docker:{}", container),
-                    name: container.clone(),
-                    source_type: "docker".into(),
-                    path: container,
-                    category: "container".to_string(),
-                    size_human: status,
-                });
-            }
-        }
-    }
-
-    // Sort: files first (by category), then journals, then docker
-    sources.sort_by(|a, b| {
-        let type_order = |t: &str| match t {
-            "file" => 0,
-            "journal" => 1,
-            "docker" => 2,
-            _ => 3,
-        };
-        type_order(&a.source_type)
-            .cmp(&type_order(&b.source_type))
-            .then(a.category.cmp(&b.category))
-            .then(a.name.cmp(&b.name))
-    });
-
     Ok(LogSourcesResponse {
         success: true,
-        sources,
+        sources: crate::monitoring::log_sources(&client).await,
         error: None,
     })
 }
@@ -1470,15 +1249,6 @@ pub async fn search_log(
 }
 
 // Network interface statistics
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct NetworkInterface {
-    pub name: String,
-    pub rx_bytes: u64,
-    pub tx_bytes: u64,
-    pub rx_packets: u64,
-    pub tx_packets: u64,
-}
-
 #[derive(Debug, serde::Serialize)]
 pub struct NetworkStatsResponse {
     pub success: bool,
@@ -1491,6 +1261,7 @@ pub async fn get_network_stats(
     connection_id: String,
     state: State<'_, Arc<ConnectionManager>>,
 ) -> Result<NetworkStatsResponse, String> {
+
     let connection = state
         .get_connection(&connection_id)
         .await
@@ -1498,44 +1269,14 @@ pub async fn get_network_stats(
 
     let client = connection.read().await;
 
-    // Use OS-aware network stats command
     let os_info = get_os_info(&connection_id, &client, state.inner()).await;
-    let command = os_info.network_stats_cmd();
 
-    match client.execute_command(command).await {
-        Ok(output) => {
-            let mut interfaces = Vec::new();
-
-            for line in output.lines() {
-                if line.trim().is_empty() {
-                    continue;
-                }
-
-                let parts: Vec<&str> = line.split(',').collect();
-                if parts.len() == 5 {
-                    if let (Ok(rx_bytes), Ok(tx_bytes), Ok(rx_packets), Ok(tx_packets)) = (
-                        parts[1].parse::<u64>(),
-                        parts[2].parse::<u64>(),
-                        parts[3].parse::<u64>(),
-                        parts[4].parse::<u64>(),
-                    ) {
-                        interfaces.push(NetworkInterface {
-                            name: parts[0].to_string(),
-                            rx_bytes,
-                            tx_bytes,
-                            rx_packets,
-                            tx_packets,
-                        });
-                    }
-                }
-            }
-
-            Ok(NetworkStatsResponse {
-                success: true,
-                interfaces,
-                error: None,
-            })
-        }
+    match crate::monitoring::network_interfaces(&client, &os_info).await {
+        Ok(interfaces) => Ok(NetworkStatsResponse {
+            success: true,
+            interfaces,
+            error: None,
+        }),
         Err(e) => Ok(NetworkStatsResponse {
             success: false,
             interfaces: Vec::new(),
@@ -1545,15 +1286,6 @@ pub async fn get_network_stats(
 }
 
 // Active network connections
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct NetworkConnection {
-    pub protocol: String,
-    pub local_address: String,
-    pub remote_address: String,
-    pub state: String,
-    pub pid_program: String,
-}
-
 #[derive(Debug, serde::Serialize)]
 pub struct ConnectionsResponse {
     pub success: bool,
@@ -1566,6 +1298,7 @@ pub async fn get_active_connections(
     connection_id: String,
     state: State<'_, Arc<ConnectionManager>>,
 ) -> Result<ConnectionsResponse, String> {
+
     let connection = state
         .get_connection(&connection_id)
         .await
@@ -1573,48 +1306,14 @@ pub async fn get_active_connections(
 
     let client = connection.read().await;
 
-    // Use OS-aware command (ss on modern systems, netstat on older ones)
     let os_info = get_os_info(&connection_id, &client, state.inner()).await;
-    let command = os_info.active_connections_cmd();
 
-    match client.execute_command(command).await {
-        Ok(output) => {
-            let mut connections = Vec::new();
-
-            for line in output.lines() {
-                if line.trim().is_empty() {
-                    continue;
-                }
-
-                // Parse ss output format: Proto Recv-Q Send-Q Local-Address:Port Peer-Address:Port Process
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.len() >= 5 {
-                    let protocol = parts[0].to_string();
-                    let local_address = parts[4].to_string();
-                    let remote_address = parts[5].to_string();
-                    let state = if parts.len() > 1 && parts[1] != "0" {
-                        "ESTAB".to_string()
-                    } else {
-                        parts.get(1).unwrap_or(&"").to_string()
-                    };
-                    let pid_program = parts.get(6).unwrap_or(&"").to_string();
-
-                    connections.push(NetworkConnection {
-                        protocol,
-                        local_address,
-                        remote_address,
-                        state,
-                        pid_program,
-                    });
-                }
-            }
-
-            Ok(ConnectionsResponse {
-                success: true,
-                connections,
-                error: None,
-            })
-        }
+    match crate::monitoring::active_connections(&client, &os_info).await {
+        Ok(connections) => Ok(ConnectionsResponse {
+            success: true,
+            connections,
+            error: None,
+        }),
         Err(e) => Ok(ConnectionsResponse {
             success: false,
             connections: Vec::new(),
@@ -1624,13 +1323,6 @@ pub async fn get_active_connections(
 }
 
 // Network bandwidth monitoring (real-time)
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct NetworkBandwidth {
-    pub interface: String,
-    pub rx_bytes_per_sec: f64,
-    pub tx_bytes_per_sec: f64,
-}
-
 #[derive(Debug, serde::Serialize)]
 pub struct BandwidthResponse {
     pub success: bool,
@@ -1643,6 +1335,7 @@ pub async fn get_network_bandwidth(
     connection_id: String,
     state: State<'_, Arc<ConnectionManager>>,
 ) -> Result<BandwidthResponse, String> {
+
     let connection = state
         .get_connection(&connection_id)
         .await
@@ -1650,53 +1343,14 @@ pub async fn get_network_bandwidth(
 
     let client = connection.read().await;
 
-    // Use OS-aware bandwidth sampling command
     let os_info = get_os_info(&connection_id, &client, state.inner()).await;
-    let command = os_info.network_bandwidth_cmd();
 
-    match client.execute_command(command).await {
-        Ok(output) => {
-            let lines: Vec<&str> = output.lines().collect();
-            let mut bandwidth = Vec::new();
-
-            // Split into before and after measurements
-            let mid = lines.len() / 2;
-            let before = &lines[0..mid];
-            let after = &lines[mid..];
-
-            for (before_line, after_line) in before.iter().zip(after.iter()) {
-                let before_parts: Vec<&str> = before_line.split(',').collect();
-                let after_parts: Vec<&str> = after_line.split(',').collect();
-
-                if before_parts.len() == 3
-                    && after_parts.len() == 3
-                    && before_parts[0] == after_parts[0]
-                {
-                    if let (Ok(rx1), Ok(tx1), Ok(rx2), Ok(tx2)) = (
-                        before_parts[1].parse::<f64>(),
-                        before_parts[2].parse::<f64>(),
-                        after_parts[1].parse::<f64>(),
-                        after_parts[2].parse::<f64>(),
-                    ) {
-                        // Calculate bytes per second
-                        let rx_bytes_per_sec = rx2 - rx1;
-                        let tx_bytes_per_sec = tx2 - tx1;
-
-                        bandwidth.push(NetworkBandwidth {
-                            interface: before_parts[0].to_string(),
-                            rx_bytes_per_sec,
-                            tx_bytes_per_sec,
-                        });
-                    }
-                }
-            }
-
-            Ok(BandwidthResponse {
-                success: true,
-                bandwidth,
-                error: None,
-            })
-        }
+    match crate::monitoring::network_bandwidth(&client, &os_info).await {
+        Ok(bandwidth) => Ok(BandwidthResponse {
+            success: true,
+            bandwidth,
+            error: None,
+        }),
         Err(e) => Ok(BandwidthResponse {
             success: false,
             bandwidth: Vec::new(),
@@ -1719,6 +1373,7 @@ pub async fn get_network_latency(
     _target: Option<String>,
     state: State<'_, Arc<ConnectionManager>>,
 ) -> Result<LatencyResponse, String> {
+
     let connection = state
         .get_connection(&connection_id)
         .await
@@ -1726,50 +1381,21 @@ pub async fn get_network_latency(
 
     let client = connection.read().await;
 
-    // Measure SSH connection latency by timing a simple command execution
-    // This gives us the round-trip time between client and remote server
-    let start = std::time::Instant::now();
-
-    // Execute a lightweight command (echo) to measure latency
-    match client.execute_command("echo ping").await {
-        Ok(output) => {
-            let duration = start.elapsed();
-            let latency_ms = duration.as_secs_f64() * 1000.0;
-
-            // Verify the command executed successfully
-            if output.trim() == "ping" {
-                Ok(LatencyResponse {
-                    success: true,
-                    latency_ms: Some(latency_ms),
-                    error: None,
-                })
-            } else {
-                Ok(LatencyResponse {
-                    success: false,
-                    latency_ms: None,
-                    error: Some("Command verification failed".to_string()),
-                })
-            }
-        }
+    match crate::monitoring::latency_ms(&client).await {
+        Ok(latency_ms) => Ok(LatencyResponse {
+            success: true,
+            latency_ms: Some(latency_ms),
+            error: None,
+        }),
         Err(e) => Ok(LatencyResponse {
             success: false,
             latency_ms: None,
-            error: Some(format!("SSH connection error: {}", e)),
+            error: Some(e.to_string()),
         }),
     }
 }
 
 // Disk usage details
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct DiskInfo {
-    pub filesystem: String,
-    pub path: String,
-    pub total: String,
-    pub used: String,
-    pub available: String,
-    pub usage: u32,
-}
-
 #[derive(Debug, serde::Serialize)]
 pub struct DiskUsageResponse {
     pub success: bool,
@@ -1782,6 +1408,7 @@ pub async fn get_disk_usage(
     connection_id: String,
     state: State<'_, Arc<ConnectionManager>>,
 ) -> Result<DiskUsageResponse, String> {
+
     let connection = state
         .get_connection(&connection_id)
         .await
@@ -1789,43 +1416,14 @@ pub async fn get_disk_usage(
 
     let client = connection.read().await;
 
-    // Use OS-aware disk usage command
     let os_info = get_os_info(&connection_id, &client, state.inner()).await;
-    let command = os_info.disk_usage_cmd();
 
-    match client.execute_command(command).await {
-        Ok(output) => {
-            let mut disks = Vec::new();
-
-            for line in output.lines() {
-                if line.trim().is_empty() {
-                    continue;
-                }
-
-                // Parse format: filesystem|mountpoint|size|used|avail|use%
-                let parts: Vec<&str> = line.split('|').collect();
-                if parts.len() == 6 {
-                    // Parse usage percentage (remove % sign)
-                    let usage_str = parts[5].trim_end_matches('%');
-                    let usage = usage_str.parse::<u32>().unwrap_or(0);
-
-                    disks.push(DiskInfo {
-                        filesystem: parts[0].to_string(),
-                        path: parts[1].to_string(),
-                        total: parts[2].to_string(),
-                        used: parts[3].to_string(),
-                        available: parts[4].to_string(),
-                        usage,
-                    });
-                }
-            }
-
-            Ok(DiskUsageResponse {
-                success: true,
-                disks,
-                error: None,
-            })
-        }
+    match crate::monitoring::disk_usage(&client, &os_info).await {
+        Ok(disks) => Ok(DiskUsageResponse {
+            success: true,
+            disks,
+            error: None,
+        }),
         Err(e) => Ok(DiskUsageResponse {
             success: false,
             disks: Vec::new(),
@@ -1943,48 +1541,6 @@ fn find_common_prefix(strings: &[String]) -> Option<String> {
 
 // ========== GPU Monitoring ==========
 
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum GpuVendor {
-    Nvidia,
-    Amd,
-    Unknown,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct GpuInfo {
-    pub index: u32,
-    pub name: String,
-    pub vendor: GpuVendor,
-    pub driver_version: Option<String>,
-    pub cuda_version: Option<String>, // NVIDIA only
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct GpuStats {
-    pub index: u32,
-    pub name: String,
-    pub vendor: GpuVendor,
-    pub utilization: f64,          // GPU core usage %
-    pub memory_used: u64,          // MiB
-    pub memory_total: u64,         // MiB
-    pub memory_percent: f64,       // Calculated
-    pub temperature: Option<f64>,  // Celsius
-    pub power_draw: Option<f64>,   // Watts
-    pub power_limit: Option<f64>,  // Watts
-    pub fan_speed: Option<f64>,    // %
-    pub encoder_util: Option<f64>, // NVIDIA NVENC %
-    pub decoder_util: Option<f64>, // NVIDIA NVDEC %
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct GpuDetectionResult {
-    pub available: bool,
-    pub vendor: GpuVendor,
-    pub gpus: Vec<GpuInfo>,
-    pub detection_method: String, // "nvidia-smi", "rocm-smi", "sysfs", "none"
-}
-
 #[derive(Debug, Serialize)]
 pub struct GpuStatsResponse {
     pub success: bool,
@@ -1997,6 +1553,7 @@ pub async fn detect_gpu(
     connection_id: String,
     state: State<'_, Arc<ConnectionManager>>,
 ) -> Result<GpuDetectionResult, String> {
+
     let connection = state
         .get_connection(&connection_id)
         .await
@@ -2004,158 +1561,7 @@ pub async fn detect_gpu(
 
     let client = connection.read().await;
 
-    // Check for NVIDIA GPU first (most common)
-    let nvidia_check = client
-        .execute_command("which nvidia-smi 2>/dev/null && nvidia-smi --query-gpu=index,name,driver_version --format=csv,noheader 2>/dev/null")
-        .await;
-
-    if let Ok(output) = nvidia_check {
-        let output = output.trim();
-        if !output.is_empty() && !output.contains("not found") && !output.contains("No such file") {
-            let mut gpus = Vec::new();
-            // Skip first line if it's the path to nvidia-smi
-            for line in output.lines() {
-                if line.contains("nvidia-smi") || line.trim().is_empty() {
-                    continue;
-                }
-                let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
-                if parts.len() >= 2 {
-                    let index = parts[0].parse::<u32>().unwrap_or(0);
-                    let name = parts[1].to_string();
-                    let driver_version = parts.get(2).map(|s| s.to_string());
-
-                    // Get CUDA version from nvidia-smi header (more reliable than query flag)
-                    let cuda_version = client
-                        .execute_command("nvidia-smi | sed -n 's/.*CUDA Version: \\([0-9.]*\\).*/\\1/p' | head -1")
-                        .await
-                        .ok()
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty());
-
-                    gpus.push(GpuInfo {
-                        index,
-                        name,
-                        vendor: GpuVendor::Nvidia,
-                        driver_version,
-                        cuda_version,
-                    });
-                }
-            }
-
-            if !gpus.is_empty() {
-                return Ok(GpuDetectionResult {
-                    available: true,
-                    vendor: GpuVendor::Nvidia,
-                    gpus,
-                    detection_method: "nvidia-smi".to_string(),
-                });
-            }
-        }
-    }
-
-    // Check for AMD GPU with rocm-smi
-    let amd_rocm_check = client
-        .execute_command(
-            "which rocm-smi 2>/dev/null && rocm-smi --showid --showproductname 2>/dev/null",
-        )
-        .await;
-
-    if let Ok(output) = amd_rocm_check {
-        let output = output.trim();
-        if !output.is_empty() && !output.contains("not found") && output.contains("GPU") {
-            let mut gpus = Vec::new();
-            let mut current_index = 0u32;
-            let mut current_name = String::new();
-
-            for line in output.lines() {
-                if line.contains("rocm-smi") || line.trim().is_empty() || line.starts_with("=") {
-                    continue;
-                }
-                // Parse rocm-smi output format
-                if line.contains("GPU[") {
-                    // Extract GPU index from GPU[X]
-                    if let Some(start) = line.find("GPU[") {
-                        if let Some(end) = line[start..].find(']') {
-                            let idx_str = &line[start + 4..start + end];
-                            current_index = idx_str.parse::<u32>().unwrap_or(current_index);
-                        }
-                    }
-                }
-                if line.contains("Card series:") || line.contains("Card model:") {
-                    if let Some(name) = line.split(':').nth(1) {
-                        current_name = name.trim().to_string();
-                    }
-                }
-            }
-
-            // If we couldn't parse properly, create a generic entry
-            if current_name.is_empty() {
-                current_name = "AMD GPU".to_string();
-            }
-
-            gpus.push(GpuInfo {
-                index: current_index,
-                name: current_name,
-                vendor: GpuVendor::Amd,
-                driver_version: None,
-                cuda_version: None,
-            });
-
-            if !gpus.is_empty() {
-                return Ok(GpuDetectionResult {
-                    available: true,
-                    vendor: GpuVendor::Amd,
-                    gpus,
-                    detection_method: "rocm-smi".to_string(),
-                });
-            }
-        }
-    }
-
-    // Fallback: Check for AMD GPU via sysfs
-    let amd_sysfs_check = client
-        .execute_command("ls /sys/class/drm/card*/device/gpu_busy_percent 2>/dev/null | head -1")
-        .await;
-
-    if let Ok(output) = amd_sysfs_check {
-        let output = output.trim();
-        if !output.is_empty() && output.contains("gpu_busy_percent") {
-            // Count available cards
-            let card_count = client
-                .execute_command(
-                    "ls -d /sys/class/drm/card[0-9]*/device/gpu_busy_percent 2>/dev/null | wc -l",
-                )
-                .await
-                .ok()
-                .and_then(|s| s.trim().parse::<u32>().ok())
-                .unwrap_or(1);
-
-            let gpus: Vec<GpuInfo> = (0..card_count)
-                .map(|i| GpuInfo {
-                    index: i,
-                    name: format!("AMD GPU {}", i),
-                    vendor: GpuVendor::Amd,
-                    driver_version: None,
-                    cuda_version: None,
-                })
-                .collect();
-
-            return Ok(GpuDetectionResult {
-                available: true,
-                vendor: GpuVendor::Amd,
-                gpus,
-                detection_method: "sysfs".to_string(),
-            });
-        }
-    }
-
-    // No GPU detected
-    Ok(GpuDetectionResult {
-        available: false,
-        vendor: GpuVendor::Unknown,
-        gpus: Vec::new(),
-        detection_method: "none".to_string(),
-    })
+    Ok(crate::monitoring::detect_gpu(&client).await)
 }
 
 #[tauri::command]
@@ -2163,6 +1569,7 @@ pub async fn get_gpu_stats(
     connection_id: String,
     state: State<'_, Arc<ConnectionManager>>,
 ) -> Result<GpuStatsResponse, String> {
+
     let connection = state
         .get_connection(&connection_id)
         .await
@@ -2170,246 +1577,18 @@ pub async fn get_gpu_stats(
 
     let client = connection.read().await;
 
-    // Try NVIDIA first
-    let nvidia_cmd = "nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,fan.speed,utilization.encoder,utilization.decoder --format=csv,noheader,nounits 2>/dev/null";
-
-    if let Ok(output) = client.execute_command(nvidia_cmd).await {
-        let output = output.trim();
-        if !output.is_empty() && !output.contains("not found") && !output.contains("Failed") {
-            let mut gpus = Vec::new();
-
-            for line in output.lines() {
-                if line.trim().is_empty() {
-                    continue;
-                }
-
-                let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
-                if parts.len() >= 5 {
-                    let index = parts[0].parse::<u32>().unwrap_or(0);
-                    let name = parts[1].to_string();
-                    let utilization = parts[2].parse::<f64>().unwrap_or(0.0);
-                    let memory_used = parts[3].parse::<u64>().unwrap_or(0);
-                    let memory_total = parts[4].parse::<u64>().unwrap_or(1);
-                    let memory_percent = if memory_total > 0 {
-                        (memory_used as f64 / memory_total as f64) * 100.0
-                    } else {
-                        0.0
-                    };
-
-                    let temperature = parts.get(5).and_then(|s| s.parse::<f64>().ok());
-                    let power_draw = parts.get(6).and_then(|s| s.parse::<f64>().ok());
-                    let power_limit = parts.get(7).and_then(|s| s.parse::<f64>().ok());
-                    let fan_speed = parts.get(8).and_then(|s| s.parse::<f64>().ok());
-                    let encoder_util = parts.get(9).and_then(|s| s.parse::<f64>().ok());
-                    let decoder_util = parts.get(10).and_then(|s| s.parse::<f64>().ok());
-
-                    gpus.push(GpuStats {
-                        index,
-                        name,
-                        vendor: GpuVendor::Nvidia,
-                        utilization,
-                        memory_used,
-                        memory_total,
-                        memory_percent,
-                        temperature,
-                        power_draw,
-                        power_limit,
-                        fan_speed,
-                        encoder_util,
-                        decoder_util,
-                    });
-                }
-            }
-
-            if !gpus.is_empty() {
-                return Ok(GpuStatsResponse {
-                    success: true,
-                    gpus,
-                    error: None,
-                });
-            }
-        }
+    match crate::monitoring::gpu_stats(&client).await {
+        Ok(gpus) => Ok(GpuStatsResponse {
+            success: true,
+            gpus,
+            error: None,
+        }),
+        Err(e) => Ok(GpuStatsResponse {
+            success: false,
+            gpus: Vec::new(),
+            error: Some(e.to_string()),
+        }),
     }
-
-    // Try AMD rocm-smi with JSON output
-    let amd_rocm_cmd =
-        "rocm-smi --showuse --showmeminfo vram --showtemp --showpower --showfan --json 2>/dev/null";
-
-    if let Ok(output) = client.execute_command(amd_rocm_cmd).await {
-        let output = output.trim();
-        if !output.is_empty() && output.starts_with('{') {
-            // Parse JSON output from rocm-smi
-            if let Ok(json) = serde_json::from_str::<serde_json::Value>(output) {
-                let mut gpus = Vec::new();
-
-                // rocm-smi JSON format varies, try to extract data
-                if let Some(obj) = json.as_object() {
-                    for (key, value) in obj {
-                        if key.starts_with("card") {
-                            let index = key.trim_start_matches("card").parse::<u32>().unwrap_or(0);
-
-                            let utilization = value
-                                .get("GPU use (%)")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| s.trim_end_matches('%').parse::<f64>().ok())
-                                .unwrap_or(0.0);
-
-                            let memory_used = value
-                                .get("VRAM Total Used Memory (B)")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| s.parse::<u64>().ok())
-                                .map(|b| b / (1024 * 1024)) // Convert to MiB
-                                .unwrap_or(0);
-
-                            let memory_total = value
-                                .get("VRAM Total Memory (B)")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| s.parse::<u64>().ok())
-                                .map(|b| b / (1024 * 1024))
-                                .unwrap_or(1);
-
-                            let memory_percent = if memory_total > 0 {
-                                (memory_used as f64 / memory_total as f64) * 100.0
-                            } else {
-                                0.0
-                            };
-
-                            let temperature = value
-                                .get("Temperature (Sensor edge) (C)")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| s.parse::<f64>().ok());
-
-                            let power_draw = value
-                                .get("Average Graphics Package Power (W)")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| s.parse::<f64>().ok());
-
-                            let fan_speed = value
-                                .get("Fan speed (%)")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| s.trim_end_matches('%').parse::<f64>().ok());
-
-                            gpus.push(GpuStats {
-                                index,
-                                name: format!("AMD GPU {}", index),
-                                vendor: GpuVendor::Amd,
-                                utilization,
-                                memory_used,
-                                memory_total,
-                                memory_percent,
-                                temperature,
-                                power_draw,
-                                power_limit: None,
-                                fan_speed,
-                                encoder_util: None,
-                                decoder_util: None,
-                            });
-                        }
-                    }
-                }
-
-                if !gpus.is_empty() {
-                    return Ok(GpuStatsResponse {
-                        success: true,
-                        gpus,
-                        error: None,
-                    });
-                }
-            }
-        }
-    }
-
-    // Fallback: AMD sysfs
-    let amd_sysfs_cmd = r#"
-for card in /sys/class/drm/card[0-9]*; do
-    if [ -f "$card/device/gpu_busy_percent" ]; then
-        idx=$(basename $card | sed 's/card//')
-        util=$(cat "$card/device/gpu_busy_percent" 2>/dev/null || echo "0")
-        vram_used=$(cat "$card/device/mem_info_vram_used" 2>/dev/null || echo "0")
-        vram_total=$(cat "$card/device/mem_info_vram_total" 2>/dev/null || echo "0")
-        hwmon=$(ls -d "$card/device/hwmon/hwmon"* 2>/dev/null | head -1)
-        if [ -n "$hwmon" ]; then
-            temp=$(cat "$hwmon/temp1_input" 2>/dev/null || echo "0")
-            power=$(cat "$hwmon/power1_average" 2>/dev/null || echo "0")
-            fan=$(cat "$hwmon/fan1_input" 2>/dev/null || echo "0")
-            fan_max=$(cat "$hwmon/fan1_max" 2>/dev/null || echo "1")
-        else
-            temp="0"
-            power="0"
-            fan="0"
-            fan_max="1"
-        fi
-        echo "$idx|$util|$vram_used|$vram_total|$temp|$power|$fan|$fan_max"
-    fi
-done
-"#;
-
-    if let Ok(output) = client.execute_command(amd_sysfs_cmd).await {
-        let output = output.trim();
-        if !output.is_empty() {
-            let mut gpus = Vec::new();
-
-            for line in output.lines() {
-                if line.trim().is_empty() {
-                    continue;
-                }
-
-                let parts: Vec<&str> = line.split('|').collect();
-                if parts.len() >= 8 {
-                    let index = parts[0].parse::<u32>().unwrap_or(0);
-                    let utilization = parts[1].parse::<f64>().unwrap_or(0.0);
-                    let memory_used = parts[2].parse::<u64>().unwrap_or(0) / (1024 * 1024); // bytes to MiB
-                    let memory_total = parts[3].parse::<u64>().unwrap_or(1) / (1024 * 1024);
-                    let memory_percent = if memory_total > 0 {
-                        (memory_used as f64 / memory_total as f64) * 100.0
-                    } else {
-                        0.0
-                    };
-
-                    // Temperature is in millidegrees
-                    let temperature = parts[4].parse::<f64>().ok().map(|t| t / 1000.0);
-                    // Power is in microwatts
-                    let power_draw = parts[5].parse::<f64>().ok().map(|p| p / 1_000_000.0);
-                    // Fan speed as percentage of max
-                    let fan_speed = match (parts[6].parse::<f64>(), parts[7].parse::<f64>()) {
-                        (Ok(fan), Ok(max)) if max > 0.0 => Some((fan / max) * 100.0),
-                        _ => None,
-                    };
-
-                    gpus.push(GpuStats {
-                        index,
-                        name: format!("AMD GPU {}", index),
-                        vendor: GpuVendor::Amd,
-                        utilization,
-                        memory_used,
-                        memory_total,
-                        memory_percent,
-                        temperature,
-                        power_draw,
-                        power_limit: None,
-                        fan_speed,
-                        encoder_util: None,
-                        decoder_util: None,
-                    });
-                }
-            }
-
-            if !gpus.is_empty() {
-                return Ok(GpuStatsResponse {
-                    success: true,
-                    gpus,
-                    error: None,
-                });
-            }
-        }
-    }
-
-    // No GPU stats available
-    Ok(GpuStatsResponse {
-        success: false,
-        gpus: Vec::new(),
-        error: Some("No GPU detected or drivers not installed".to_string()),
-    })
 }
 
 // ========== WebSocket Port ==========
@@ -2583,6 +1762,7 @@ pub async fn ftp_connect(
         },
         ftps_enabled: request.ftps_enabled,
         anonymous: request.anonymous,
+        tls_verify: true,
     };
 
     match state
@@ -3048,6 +2228,11 @@ pub async fn list_local_files(path: String) -> Result<Vec<FileEntry>, String> {
             let secs = duration.as_secs() as i64;
             format_unix_timestamp(secs)
         });
+        let modified_unix = metadata
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_secs() as i64);
 
         let permissions = {
             use std::os::unix::fs::PermissionsExt;
@@ -3059,6 +2244,7 @@ pub async fn list_local_files(path: String) -> Result<Vec<FileEntry>, String> {
             name,
             size,
             modified,
+            modified_unix,
             permissions,
             file_type,
         });

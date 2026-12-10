@@ -1,6 +1,8 @@
 #![cfg_attr(not(feature = "tauri-app"), allow(dead_code))]
 
 #[cfg(feature = "native-prototype")]
+mod native;
+#[cfg(feature = "native-prototype")]
 mod native_ssh;
 #[cfg(feature = "native-prototype")]
 uniffi::setup_scaffolding!();
@@ -14,30 +16,30 @@ mod connection_diagnostics;
 mod connection_manager;
 #[cfg(any(feature = "tauri-app", feature = "native-prototype"))]
 mod credential_store;
-#[cfg(feature = "tauri-app")]
+#[cfg(any(feature = "tauri-app", feature = "native-prototype"))]
 mod file_move;
-#[cfg(feature = "tauri-app")]
+#[cfg(any(feature = "tauri-app", feature = "native-prototype"))]
 mod ftp_client;
 #[cfg(any(feature = "tauri-app", feature = "native-prototype"))]
 mod installed_fonts;
 mod known_hosts;
 #[cfg(any(feature = "tauri-app", feature = "native-prototype"))]
 mod local_shell;
+mod monitoring;
 #[cfg(feature = "tauri-app")]
 mod native_file_drag;
 #[cfg(feature = "tauri-app")]
 mod open_folders;
-#[cfg(feature = "tauri-app")]
+#[cfg(any(feature = "tauri-app", feature = "native-prototype"))]
 mod os_detect;
-#[cfg(feature = "tauri-app")]
+#[cfg(any(feature = "tauri-app", feature = "native-prototype"))]
 mod port_forward;
 mod pty_session;
-#[cfg(feature = "tauri-app")]
+#[cfg(any(feature = "tauri-app", feature = "native-prototype"))]
 mod sftp_client;
 mod sftp_transfer;
 mod shell_integration;
 mod ssh;
-#[cfg(feature = "tauri-app")]
 mod transfer_queue;
 #[cfg(feature = "tauri-app")]
 mod websocket_server;
@@ -305,9 +307,14 @@ pub fn run() {
         .setup({
             let connection_manager_clone = connection_manager.clone();
             move |app| {
-                connection_manager_clone
-                    .transfers
-                    .set_app(app.handle().clone());
+                {
+                    let handle = app.handle().clone();
+                    connection_manager_clone
+                        .transfers
+                        .set_sink(Arc::new(move |snapshot| {
+                            let _ = handle.emit(transfer_queue::QUEUE_EVENT, snapshot);
+                        }));
+                }
                 crate::window_appearance::observe_appearance(app.handle());
 
                 // Register native macOS menu and forward item events to the frontend

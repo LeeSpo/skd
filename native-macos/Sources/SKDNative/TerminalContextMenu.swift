@@ -1,0 +1,206 @@
+import AppKit
+import SwiftTerm
+import UniformTypeIdentifiers
+
+/// `kVK_F3`; the web app's key handler reads `event.key === 'F3'`.
+private let f3KeyCode: UInt16 = 99
+
+/// The terminal of `Pane`: `TerminalView` with the right-click menu of
+/// `terminal-context-menu.tsx`, and the F3 / ⇧F3 repeat that `pty-terminal.tsx`
+/// routes through xterm's custom key handler.
+///
+/// The menu is rebuilt on every right-click so that the titles, hints and
+/// enablement read the live selection and search state. It registers no key
+/// equivalent: the shortcuts the original shows are display-only text, and a
+/// real equivalent in a contextual menu would swallow the terminal's own
+/// input while the menu is open. The app's Edit menu already owns ⌘C, ⌘V and
+/// ⌘A.
+@MainActor
+package final class TerminalContextMenuView: TerminalView {
+    /// The pane that owns this terminal; every item acts on it.
+    weak var pane: Pane?
+
+    private var menuTarget: TerminalMenuTarget?
+    private var keyMonitor: Any?
+
+    // MARK: - Menu
+
+    package override func menu(for event: NSEvent) -> NSMenu? {
+        guard let pane else { return super.menu(for: event) }
+        let target = menuTarget ?? makeMenuTarget()
+        let hasSelection = selectionActive
+
+        let menu = NSMenu(title: "Terminal")
+        // Otherwise AppKit computes enablement through `validateUserInterfaceItem`,
+        // which rejects every selector the view does not know itself.
+        menu.autoenablesItems = false
+
+        menu.addItem(item("Copy", .copy,
+                          hint: hasSelection ? "⌘+C" : "⌥ & drag",
+                          enabled: hasSelection,
+                          toolTip: hasSelection ? nil : "Hold ⌥ and drag to select",
+                          action: #selector(TerminalMenuTarget.copySelection(_:)), target: target))
+        menu.addItem(item("Paste", .clipboard, hint: "⌘+V",
+                          action: #selector(TerminalMenuTarget.pasteClipboard(_:)), target: target))
+
+        menu.addItem(.separator())
+
+        menu.addItem(item("Search", .search, hint: "⌘+F",
+                          action: #selector(TerminalMenuTarget.showSearch(_:)), target: target))
+        if pane.searchVisible {
+            menu.addItem(item("Find Next", .search, hint: "F3",
+                              action: #selector(TerminalMenuTarget.repeatFindNext(_:)), target: target))
+            menu.addItem(item("Find Previous", .search, hint: "⇧F3",
+                              action: #selector(TerminalMenuTarget.repeatFindPrevious(_:)), target: target))
+        }
+
+        menu.addItem(.separator())
+
+        menu.addItem(item("Clear Terminal", .trash,
+                          action: #selector(TerminalMenuTarget.clearTerminal(_:)), target: target))
+        menu.addItem(item("Clear Scrollback", .trash,
+                          action: #selector(TerminalMenuTarget.clearScrollbackBuffer(_:)), target: target))
+
+        menu.addItem(.separator())
+
+        menu.addItem(item("Select All", .fileText, hint: "⌘+A",
+                          action: #selector(TerminalMenuTarget.selectAllBuffer(_:)), target: target))
+        menu.addItem(item("Save Output to File", .fileText,
+                          action: #selector(TerminalMenuTarget.saveOutputToFile(_:)), target: target))
+
+        menu.addItem(.separator())
+
+        menu.addItem(item("Reconnect", .refresh,
+                          action: #selector(TerminalMenuTarget.reconnectSession(_:)), target: target))
+        return menu
+    }
+
+    private func makeMenuTarget() -> TerminalMenuTarget {
+        let target = TerminalMenuTarget(view: self)
+        menuTarget = target
+        return target
+    }
+
+    private func item(_ title: String, _ icon: ChromeIcon, hint: String? = nil,
+                      enabled: Bool = true, toolTip: String? = nil,
+                      action: Selector, target: TerminalMenuTarget) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = target
+        item.image = icon.menuImage(size: 16)
+        item.isEnabled = enabled
+        item.toolTip = toolTip
+        if let hint { item.attributedTitle = Self.menuTitle(title, hint: hint) }
+        return item
+    }
+
+    /// The title with the shortcut on the right, the way `ContextMenuShortcut`
+    /// renders it. An attributed title leaves `keyEquivalent` empty, so nothing
+    /// here can take a keystroke away from the terminal.
+    private static func menuTitle(_ title: String, hint: String) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.tabStops = [NSTextTab(textAlignment: .right, location: 200, options: [:])]
+        let text = NSMutableAttributedString(string: "\(title)\t\(hint)", attributes: [
+            .font: NSFont.menuFont(ofSize: 0),
+            .paragraphStyle: paragraph,
+        ])
+        text.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor,
+                          range: NSRange(location: title.utf16.count + 1, length: hint.utf16.count))
+        return text
+    }
+
+    // MARK: - F3 / ⇧F3
+
+    /// SwiftTerm declares `keyDown` and `performKeyEquivalent` as `public
+    /// override`, so a host in another module cannot override them. A local
+    /// monitor that acts only while this view is the first responder takes
+    /// their place, and `viewDidMoveToWindow` keeps it tied to the window.
+    package override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            if let keyMonitor {
+                NSEvent.removeMonitor(keyMonitor)
+                self.keyMonitor = nil
+            }
+        } else if keyMonitor == nil {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, event.keyCode == f3KeyCode,
+                      self.window?.firstResponder === self else { return event }
+                if event.modifierFlags.contains(.shift) {
+                    self.pane?.findPrevious(query: "", caseSensitive: false, regex: false)
+                } else {
+                    self.pane?.findNext(query: "", caseSensitive: false, regex: false)
+                }
+                return nil
+            }
+        }
+    }
+}
+
+/// The menu items act on the terminal and the pane they were built for. The
+/// view keeps one target alive for as long as it lives, because `NSMenuItem`
+/// does not retain its target.
+@MainActor
+private final class TerminalMenuTarget: NSObject {
+    private weak var view: TerminalContextMenuView?
+
+    init(view: TerminalContextMenuView) {
+        self.view = view
+        super.init()
+    }
+
+    private var pane: Pane? { view?.pane }
+
+    /// The terminal's own copy, so the selection copy stays SwiftTerm's.
+    @objc func copySelection(_ sender: Any?) { view?.copy(NSNull()) }
+
+    /// The terminal's own paste, so bracketed paste and the paste modes apply.
+    @objc func pasteClipboard(_ sender: Any?) { view?.paste(NSNull()) }
+
+    /// The whole buffer, the way the menu item reads in the web app.
+    @objc func selectAllBuffer(_ sender: Any?) { view?.selectAll(nil) }
+
+    @objc func showSearch(_ sender: Any?) { pane?.searchVisible = true }
+
+    /// Repeats the last query with the options off, like `findNext('')` there.
+    @objc func repeatFindNext(_ sender: Any?) {
+        pane?.findNext(query: "", caseSensitive: false, regex: false)
+    }
+
+    @objc func repeatFindPrevious(_ sender: Any?) {
+        pane?.findPrevious(query: "", caseSensitive: false, regex: false)
+    }
+
+    /// Clears the screen and homes the cursor, as `term.clear()` does.
+    @objc func clearTerminal(_ sender: Any?) { pane?.clearScreen() }
+
+    @objc func clearScrollbackBuffer(_ sender: Any?) { view?.clearScrollback() }
+
+    @objc func reconnectSession(_ sender: Any?) { pane?.reconnect() }
+
+    @objc func saveOutputToFile(_ sender: Any?) {
+        guard let view else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "terminal-output-\(Self.dateStamp).txt"
+        panel.allowedContentTypes = [.plainText]
+        panel.canCreateDirectories = true
+        let write: (NSApplication.ModalResponse) -> Void = { [weak view] response in
+            guard response == .OK, let url = panel.url, let view else { return }
+            // `getBufferAsData` trims each row on the right and ends it with a
+            // newline, which is what the web app builds from `translateToString(true)`.
+            let text = String(decoding: view.getBufferAsData(), as: UTF8.self)
+            try? text.write(to: url, atomically: true, encoding: .utf8)
+        }
+        if let window = view.window {
+            panel.beginSheetModal(for: window, completionHandler: write)
+        } else {
+            write(panel.runModal())
+        }
+    }
+
+    /// `new Date().toISOString().slice(0, 10)` in the web app.
+    private static var dateStamp: String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withFullDate]
+        return formatter.string(from: Date())
+    }
+}
