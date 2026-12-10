@@ -20,6 +20,11 @@ struct FileBrowserPanel: View {
     var onOpenLog: ((String, NativeSshSession) -> Void)? = nil
     var onOpenRemoteFile: ((RemoteEntry, SftpSession, RemoteFileViewMode) -> Void)? = nil
 
+    @AppStorage("fileBrowser.columns.size") private var showsSize = true
+    @AppStorage("fileBrowser.columns.modified") private var showsModified = true
+    @AppStorage("fileBrowser.columns.permissions") private var showsPermissions = false
+    @AppStorage("fileBrowser.columns.owner") private var showsOwner = false
+
     @State private var sortOrder: [KeyPathComparator<RemoteEntry>] = []
     @State private var pathDraft = ""
     @State private var deleteTargets: [RemoteEntry] = []
@@ -171,6 +176,12 @@ struct FileBrowserPanel: View {
                 Toggle("Toggle directory tree", isOn: $model.treeVisible)
                 if filePanel == nil { Toggle("Follow terminal directory", isOn: $model.followTerminalCwd) }
                 Divider()
+                Menu("Columns") {
+                    Toggle("Size", isOn: $showsSize)
+                    Toggle("Modified", isOn: $showsModified)
+                    if model.capabilities.permissions { Toggle("Permissions", isOn: $showsPermissions) }
+                    if model.capabilities.owner { Toggle("Owner", isOn: $showsOwner) }
+                }
                 Button("Clear Selection") { model.clearSelection() }
                     .disabled(model.selection.isEmpty)
             } label: { ChromeIcon.more.view(size: 15) }
@@ -301,22 +312,26 @@ struct FileBrowserPanel: View {
         Table(model.visibleEntries, selection: $model.selection, sortOrder: $sortOrder) {
             TableColumn("Name", value: \.name) { entry in nameCell(entry) }
                 .width(min: 140, ideal: 180)
-            TableColumn("Size", value: \.size) { entry in
-                Text(entry.isDirectory ? "-" : FileBrowserFormat.size(entry.size))
-                    .monospacedDigit()
+            if showsSize {
+                TableColumn("Size", value: \.size) { entry in
+                    Text(entry.isDirectory ? "-" : FileBrowserFormat.size(entry.size))
+                        .monospacedDigit()
+                }
+                .width(min: 60, ideal: 80)
             }
-            .width(min: 60, ideal: 80)
-            TableColumn("Modified", value: \.sortableModified) { entry in
-                Text(FileBrowserFormat.modified(entry.modifiedUnix))
+            if showsModified {
+                TableColumn("Modified", value: \.sortableModified) { entry in
+                    Text(FileBrowserFormat.modified(entry.modifiedUnix))
+                }
+                .width(min: 100, ideal: 140)
             }
-            .width(min: 100, ideal: 140)
-            if model.capabilities.permissions {
+            if model.capabilities.permissions && showsPermissions {
                 TableColumn("Permissions", value: \.sortablePermissions) { entry in
                     Text(entry.permissions ?? "-").monospaced()
                 }
                 .width(min: 80, ideal: 100)
             }
-            if model.capabilities.owner {
+            if model.capabilities.owner && showsOwner {
                 TableColumn("Owner", value: \.sortableOwner) { entry in
                     Text(entry.owner ?? "-")
                 }
