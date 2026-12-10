@@ -1210,11 +1210,12 @@ final class PaneSurface: NSView {
 
 @MainActor
 private extension Pane {
-    func applyAppearance(_ colors: ChromeColors, settings: AppSettings, transparent: Bool) {
+    /// `backgroundAlpha` is 0 when a background image sits under the
+    /// terminal (its fill must be fully clear for the image to show), the
+    /// opacity slider's fraction over the native material, or 1 normally.
+    func applyAppearance(_ colors: ChromeColors, settings: AppSettings, backgroundAlpha: CGFloat) {
         let theme = colors.terminalTheme(override: settings.terminalThemeId)
-        terminal.nativeBackgroundColor = transparent
-            ? theme.background.withAlphaComponent(CGFloat(settings.opacity) / 100)
-            : theme.background
+        terminal.nativeBackgroundColor = theme.background.withAlphaComponent(backgroundAlpha)
         terminal.nativeForegroundColor = theme.foreground
         terminal.caretColor = theme.cursor
         terminal.installColors(theme.ansi.map { color in
@@ -1277,12 +1278,24 @@ private struct PaneContent: View {
         let cursorStyle: String
         let cursorBlink: Bool
         let scrollback: Int
-        let transparent: Bool
-        let opacity: Double
+        let backgroundAlpha: CGFloat
     }
 
     private var transparent: Bool {
         settings.allowTransparency && !reduceTransparency && contrast != .increased
+    }
+
+    /// A background image clears the terminal fill completely, like the
+    /// `#00000000` theme background `getTerminalOptions` uses for it.
+    private var backgroundAlpha: CGFloat {
+        settings.visibleBackgroundImage == nil ? containerBackgroundAlpha : 0
+    }
+
+    /// Behind the image, the container keeps the theme color (thinned by the
+    /// opacity slider when transparency is on), matching
+    /// `terminalContainerBackground` under the image div in the web app.
+    private var containerBackgroundAlpha: CGFloat {
+        transparent ? CGFloat(settings.opacity) / 100 : 1
     }
 
     private var snapshot: Snapshot {
@@ -1291,7 +1304,7 @@ private struct PaneContent: View {
                  terminalThemeId: settings.terminalThemeId, fontFamily: settings.fontFamily,
                  fontSize: settings.fontSize, lineHeight: settings.lineHeight,
                  cursorStyle: settings.cursorStyle, cursorBlink: settings.cursorBlink,
-                 scrollback: settings.scrollback, transparent: transparent, opacity: settings.opacity)
+                 scrollback: settings.scrollback, backgroundAlpha: backgroundAlpha)
     }
 
     private var showsProgress: Bool { !pane.connected && (pane.busy || pane.fingerprint != nil) }
@@ -1319,6 +1332,7 @@ private struct PaneContent: View {
                                   reduceTransparency: reduceTransparency,
                                   increaseContrast: contrast == .increased)
         let showsTerminal = pane.connected || isLocal
+        let backgroundImage = settings.visibleBackgroundImage
         ZStack {
             // Keep the same terminal instance through layout, theme and status updates.
             ExistingView(view: pane.terminal)
@@ -1352,10 +1366,24 @@ private struct PaneContent: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(transparent ? SwiftUI.Color.clear
-                    : SwiftUI.Color(nsColor: colors.terminalTheme(override: settings.terminalThemeId).background))
-        .onChange(of: snapshot, initial: true) { _, _ in
-            pane.applyAppearance(colors, settings: settings, transparent: transparent)
+        .background {
+            if let backgroundImage {
+                TerminalBackgroundImage(data: backgroundImage,
+                                        opacityPercent: settings.backgroundImageOpacity,
+                                        blur: settings.backgroundImageBlur,
+                                        position: settings.backgroundImagePosition)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        // Without an image, transparency leaves the container clear so the
+        // window material shows through the terminal's own thinned fill.
+        .background(backgroundImage != nil || !transparent
+                    ? SwiftUI.Color(nsColor: colors.terminalTheme(override: settings.terminalThemeId).background
+                        .withAlphaComponent(containerBackgroundAlpha))
+                    : SwiftUI.Color.clear)
+        .onChange(of: snapshot, initial: true) { _, snapshot in
+            pane.applyAppearance(colors, settings: settings, backgroundAlpha: snapshot.backgroundAlpha)
         }
     }
 

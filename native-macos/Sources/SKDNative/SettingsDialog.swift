@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import SKDCodeEditor
 
 /// Tokens `ChromeColors` does not expose (`popover`, `panel-header-bg`,
@@ -69,7 +70,10 @@ package struct SettingsDialog: View {
     ]
 
     private static let imagePositions = [
-        "Cover (fill & crop)", "Contain (fit inside)", "Center (original size)", "Tile (repeat)",
+        Choice(id: "cover", name: "Cover (fill & crop)"),
+        Choice(id: "contain", name: "Contain (fit inside)"),
+        Choice(id: "center", name: "Center (original size)"),
+        Choice(id: "tile", name: "Tile (repeat)"),
     ]
 
     private let settings: AppSettings
@@ -86,6 +90,7 @@ package struct SettingsDialog: View {
     @State private var activeTab: Tab = .appearance
     @State private var installedFonts: [String]?
     @State private var showingResetConfirmation = false
+    @State private var backgroundImageError: String?
     @State private var closed = false
 
     package init(settings: AppSettings,
@@ -312,27 +317,107 @@ package struct SettingsDialog: View {
         }
     }
 
-    /// SwiftTerm has no background image support, so the controls are inert.
+    /// Mirrors the Background Image section of `settings-modal.tsx`: upload
+    /// or change the image, remove it, then tune opacity, blur and position.
     private func backgroundImageControls(_ colors: ChromeColors, _ tokens: DialogTokens) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Background Image").font(.system(size: 16, weight: .medium))
-            Button {} label: {
-                HStack(spacing: 8) {
-                    ChromeIcon.upload.view(size: 16)
-                    Text("Upload Image")
+            HStack(spacing: 8) {
+                Button { chooseBackgroundImage() } label: {
+                    HStack(spacing: 8) {
+                        ChromeIcon.upload.view(size: 16)
+                        Text(draft.hasBackgroundImage ? "Change Image" : "Upload Image")
+                    }
+                }
+                .buttonStyle(.bordered)
+                if draft.hasBackgroundImage {
+                    Button(role: .destructive) {
+                        draft.backgroundImage = nil
+                        backgroundImageError = nil
+                    } label: {
+                        HStack(spacing: 8) {
+                            ChromeIcon.close.view(size: 16)
+                            Text("Remove")
+                        }
+                    }
+                    .buttonStyle(.borderless)
                 }
             }
-            .buttonStyle(.bordered)
-            .disabled(true)
-            sliderRow("Image Opacity: 30%", value: .constant(30), range: 5...100, step: 5, disabled: true)
-            sliderRow("Image Blur: 0px", value: .constant(0), range: 0...20, step: 1, disabled: true)
-            VStack(alignment: .leading, spacing: 8) {
-                fieldLabel("Image Position")
-                DialogMenu(title: Self.imagePositions[0], colors: colors, tokens: tokens, disabled: true) {
-                    ForEach(Self.imagePositions, id: \.self) { Button($0) {} }
+            if let backgroundImageError {
+                Text(backgroundImageError)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color(nsColor: colors.destructive))
+            }
+            if let backgroundImage = draft.backgroundImage {
+                HStack(alignment: .top, spacing: 12) {
+                    TerminalBackgroundImage(data: backgroundImage, opacityPercent: 100, blur: 0, position: "cover")
+                        .frame(width: 64, height: 64)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(tokens.color("input"), lineWidth: 0.5))
+                        .accessibilityHidden(true)
+                    Text("Background image will be displayed behind the terminal text. Adjust opacity and blur for better readability.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(colors.muted)
+                }
+                sliderRow("Image Opacity: \(Int(draft.backgroundImageOpacity.rounded()))%",
+                          value: binding(\.backgroundImageOpacity),
+                          range: AppSettingsDefaults.backgroundImageOpacityRange, step: 5)
+                sliderRow("Image Blur: \(Int(draft.backgroundImageBlur.rounded()))px",
+                          value: binding(\.backgroundImageBlur), range: 0...20, step: 1)
+                VStack(alignment: .leading, spacing: 8) {
+                    fieldLabel("Image Position")
+                    DialogMenu(title: imagePositionName, colors: colors, tokens: tokens) {
+                        ForEach(Self.imagePositions) { choice in
+                            Button(choice.name) { draft.backgroundImagePosition = choice.id }
+                        }
+                    }
                 }
             }
         }
+    }
+
+    private var imagePositionName: String {
+        Self.imagePositions.first { $0.id == draft.backgroundImagePosition }?.name
+            ?? draft.backgroundImagePosition
+    }
+
+    private func chooseBackgroundImage() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Background Image"
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.canCreateDirectories = false
+        let load: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return }
+            loadBackgroundImage(from: url)
+        }
+        if let window = NSApp.keyWindow {
+            panel.beginSheetModal(for: window, completionHandler: load)
+        } else {
+            load(panel.runModal())
+        }
+    }
+
+    private func loadBackgroundImage(from url: URL) {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+            backgroundImageError = "Could not read the selected image."
+            return
+        }
+        // Reject oversized files before decoding them; the wording is
+        // derived from the cap so it cannot drift from the constant.
+        guard data.count <= AppSettingsDefaults.backgroundImageMaxBytes else {
+            backgroundImageError = "Image must be less than \(AppSettingsDefaults.backgroundImageMaxBytes / (1024 * 1024))MB"
+            return
+        }
+        guard AppSettings.isValidBackgroundImage(data) else {
+            backgroundImageError = "Choose a valid image file."
+            return
+        }
+        draft.backgroundImage = data
+        backgroundImageError = nil
     }
 
     /// `TerminalAppearancePreview` in `src/components/terminal-appearance-preview.tsx`:
@@ -352,8 +437,20 @@ package struct SettingsDialog: View {
         .lineSpacing(CGFloat(max(0, draft.lineHeight - 1) * draft.fontSize))
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(Color(nsColor: theme.background)
-            .opacity(translucent ? min(max(draft.opacity, 0), 100) / 100 : 1))
+        .background {
+            ZStack {
+                Color(nsColor: theme.background)
+                    .opacity(translucent ? min(max(draft.opacity, 0), 100) / 100 : 1)
+                if let backgroundImage = draft.visibleBackgroundImage {
+                    TerminalBackgroundImage(data: backgroundImage,
+                                            opacityPercent: draft.backgroundImageOpacity,
+                                            blur: draft.backgroundImageBlur,
+                                            position: draft.backgroundImagePosition)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: 4))
         .padding(12)
         .frame(maxWidth: .infinity)
@@ -688,6 +785,7 @@ package struct SettingsDialog: View {
 
     private func resetDraft() {
         draft.resetToDefaults()
+        backgroundImageError = nil
         appearance.theme = draft.theme
         appearance.palette = draft.palette
     }

@@ -670,6 +670,118 @@ func connectionsAndSettingsFollowTauri() throws {
 }
 
 @MainActor
+func terminalBackgroundImageFollowsTauri() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+    guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4,
+                                        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+    else { throw TestFailure(message: "Could not build a test PNG") }
+    let red = NSColor(deviceRed: 1, green: 0, blue: 0, alpha: 1)
+    for x in 0..<4 {
+        for y in 0..<4 { bitmap.setColor(red, atX: x, y: y) }
+    }
+    guard let imageData = bitmap.representation(using: .png, properties: [:])
+    else { throw TestFailure(message: "Could not encode a test PNG") }
+
+    let settings = AppSettings(directory: directory)
+    try expect(!settings.hasBackgroundImage && settings.backgroundImageOpacity == 30
+               && settings.backgroundImageBlur == 0 && settings.backgroundImagePosition == "cover",
+               "The background image must default to the web app's empty 30% cover state")
+    try expect(AppSettings.isValidBackgroundImage(imageData), "A real PNG must validate as a background image")
+    try expect(!AppSettings.isValidBackgroundImage(Data("not an image".utf8)),
+               "Non-image bytes must not validate as a background image")
+    try expect(!AppSettings.isValidBackgroundImage(Data(count: AppSettings.backgroundImageMaxBytes + 1)),
+               "An oversized file must not validate as a background image")
+
+    settings.backgroundImage = imageData
+    settings.backgroundImageOpacity = 55
+    settings.backgroundImageBlur = 7
+    settings.backgroundImagePosition = "tile"
+    settings.save()
+    let reloaded = AppSettings(directory: directory)
+    try expect(reloaded.backgroundImage == imageData && reloaded.backgroundImageOpacity == 55
+               && reloaded.backgroundImageBlur == 7 && reloaded.backgroundImagePosition == "tile",
+               "The image and its tuning must round-trip through the settings directory")
+    // The bytes live outside settings.json, so saving panel geometry must not
+    // have to rewrite megabytes of JSON (or lose the image).
+    let json = try String(contentsOf: directory.appending(path: "settings.json"), encoding: .utf8)
+    try expect(!json.contains(imageData.base64EncodedString()),
+               "The image bytes must not be embedded in settings.json")
+
+    reloaded.backgroundImageOpacity = 0
+    reloaded.save()
+    let hidden = AppSettings(directory: directory)
+    try expect(hidden.backgroundImageOpacity == 0 && hidden.backgroundImage == imageData
+               && hidden.visibleBackgroundImage == nil,
+               "Zero opacity must hide the image without removing it from settings")
+    hidden.backgroundImageOpacity = 5
+    try expect(hidden.visibleBackgroundImage == imageData, "Increasing opacity must show the saved image again")
+
+    reloaded.backgroundImage = nil
+    reloaded.save()
+    try expect(AppSettings(directory: directory).backgroundImage == nil,
+               "Removing the image must persist across saves")
+
+    // Out-of-range stored values clamp exactly like the other numeric fields.
+    try Data(#"{"backgroundImageOpacity":500,"backgroundImageBlur":-3,"backgroundImagePosition":"bogus"}"#.utf8)
+        .write(to: directory.appending(path: "settings.json"))
+    let clamped = AppSettings(directory: directory)
+    try expect(clamped.backgroundImageOpacity == 100 && clamped.backgroundImageBlur == 0
+               && clamped.backgroundImagePosition == "cover",
+               "Stored background image values must clamp and fall back to cover")
+
+    // CSS background-size math: fill, fit, natural size and repeat.
+    let bounds = CGRect(x: 0, y: 0, width: 200, height: 200)
+    let imageSize = CGSize(width: 100, height: 50)
+    try expect(TerminalBackgroundLayout.rects(imageSize: imageSize, in: bounds, position: "cover")
+               == [CGRect(x: -100, y: 0, width: 400, height: 200)],
+               "Cover must scale to fill and crop")
+    try expect(TerminalBackgroundLayout.rects(imageSize: imageSize, in: bounds, position: "contain")
+               == [CGRect(x: 0, y: 50, width: 200, height: 100)],
+               "Contain must scale to fit inside")
+    try expect(TerminalBackgroundLayout.rects(imageSize: imageSize, in: bounds, position: "center")
+               == [CGRect(x: 50, y: 75, width: 100, height: 50)],
+               "Center must keep the natural size")
+    let tiles = TerminalBackgroundLayout.rects(imageSize: imageSize, in: bounds, position: "tile")
+    try expect(tiles.count == 15 && tiles.allSatisfy { $0.size == imageSize }
+               && tiles.contains { $0.minX < 0 && $0.minY < 0 }
+               && tiles.contains { $0.maxX > bounds.maxX && $0.maxY > bounds.maxY },
+               "Tile must repeat a centered tile past every edge")
+
+    // A square cover image extends above and below this wide terminal pane.
+    let view = TerminalBackgroundImageView(frame: CGRect(x: 0, y: 60, width: 200, height: 80))
+    view.imageData = imageData
+    view.position = "cover"
+    view.opacityFraction = 0.5
+    view.blurRadius = 20
+    guard let canvas = CGContext(data: nil, width: 200, height: 200, bitsPerComponent: 8,
+                                 bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { throw TestFailure(message: "Could not build a canvas") }
+    canvas.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+    canvas.fill(bounds)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: canvas, flipped: false)
+    canvas.translateBy(x: view.frame.minX, y: view.frame.minY)
+    view.draw(view.bounds)
+    NSGraphicsContext.restoreGraphicsState()
+    guard let composite = canvas.makeImage() else { throw TestFailure(message: "Could not read the canvas") }
+    let rendered = NSBitmapImageRep(cgImage: composite)
+    guard let inside = rendered.colorAt(x: 100, y: 100),
+          let above = rendered.colorAt(x: 100, y: 25),
+          let below = rendered.colorAt(x: 100, y: 175)
+    else { throw TestFailure(message: "Could not read the background pixels") }
+    try expect(inside.redComponent > 0.25 && inside.blueComponent > 0.25 && inside.alphaComponent == 1,
+               "The image must blend over the terminal background")
+    try expect(above.redComponent == 0 && above.blueComponent == 1
+               && below.redComponent == 0 && below.blueComponent == 1,
+               "The image must stay inside the terminal pane")
+}
+
+@MainActor
 func workspacePanelsKeepIndependentPreferences() throws {
     let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }

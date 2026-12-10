@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import ImageIO
 import Observation
 import SKDCodeEditor
 
@@ -17,6 +19,9 @@ enum AppSettingsDefaults {
     static let scrollback = 10_000
     static let allowTransparency = false
     static let opacity: Double = 100
+    static let backgroundImageOpacity: Double = 30
+    static let backgroundImageBlur: Double = 0
+    static let backgroundImagePosition = "cover"
     static let connectionTimeout = 10
     static let keepAliveInterval = 60
     static let autoReconnect = true
@@ -33,6 +38,15 @@ enum AppSettingsDefaults {
     static let fontSizeRange: ClosedRange<Double> = 8...32
     static let lineHeightRange: ClosedRange<Double> = 1.0...2.0
     static let opacityRange: ClosedRange<Double> = 10...100
+    static let backgroundImageOpacityRange: ClosedRange<Double> = 0...100
+    static let backgroundImageBlurRange: ClosedRange<Double> = 0...20
+    /// `cover | contain | center | tile` in `terminal-config.ts`.
+    static let backgroundImagePositions = ["cover", "contain", "center", "tile"]
+    /// The web app caps its base64-in-localStorage image at 1.5MB
+    /// (`MAX_TERMINAL_BACKGROUND_IMAGE_BYTES`), but the native app stores
+    /// the raw bytes in a sibling file, so no such quota applies. This
+    /// generous cap only bounds the in-memory copy and its decode.
+    static let backgroundImageMaxBytes = 20 * 1024 * 1024
     static let scrollbackRange: ClosedRange<Double> = 1_000...50_000
     static let connectionTimeoutRange: ClosedRange<Double> = 5...120
     static let keepAliveIntervalRange: ClosedRange<Double> = 30...300
@@ -59,6 +73,13 @@ package final class AppSettings {
     package var scrollback: Int = AppSettingsDefaults.scrollback
     package var allowTransparency: Bool = AppSettingsDefaults.allowTransparency
     package var opacity: Double = AppSettingsDefaults.opacity
+    /// Raw bytes of the image chosen in Settings. The web app stores a base64
+    /// data URL in its settings; the native app keeps the bytes in a sibling
+    /// file instead, so `settings.json` stays small and saves stay cheap.
+    package var backgroundImage: Data?
+    package var backgroundImageOpacity: Double = AppSettingsDefaults.backgroundImageOpacity
+    package var backgroundImageBlur: Double = AppSettingsDefaults.backgroundImageBlur
+    package var backgroundImagePosition: String = AppSettingsDefaults.backgroundImagePosition
     package var connectionTimeout: Int = AppSettingsDefaults.connectionTimeout
     package var keepAliveInterval: Int = AppSettingsDefaults.keepAliveInterval
     package var autoReconnect: Bool = AppSettingsDefaults.autoReconnect
@@ -79,6 +100,10 @@ package final class AppSettings {
     package var composeClearAfterSend = false
 
     @ObservationIgnored private let directory: URL
+    /// What `terminal-background-image` held the last time it was read or
+    /// written, so unrelated saves do not rewrite the image every time.
+    @ObservationIgnored private var savedBackgroundImage: Data?
+    @ObservationIgnored private var backgroundImageStateLoaded = false
 
     /// `directory` is the folder that holds `settings.json`; `nil` uses the
     /// prototype's application-support container.
@@ -105,6 +130,10 @@ package final class AppSettings {
         scrollback = other.scrollback
         allowTransparency = other.allowTransparency
         opacity = other.opacity
+        backgroundImage = other.backgroundImage
+        backgroundImageOpacity = other.backgroundImageOpacity
+        backgroundImageBlur = other.backgroundImageBlur
+        backgroundImagePosition = other.backgroundImagePosition
         connectionTimeout = other.connectionTimeout
         keepAliveInterval = other.keepAliveInterval
         autoReconnect = other.autoReconnect
@@ -128,6 +157,8 @@ package final class AppSettings {
 
     private var fileURL: URL { directory.appending(path: "settings.json") }
 
+    private var backgroundImageURL: URL { directory.appending(path: "terminal-background-image") }
+
     package func save() {
         var payload: [String: Any] = [
             "theme": theme.rawValue,
@@ -140,6 +171,9 @@ package final class AppSettings {
             "scrollback": scrollback,
             "allowTransparency": allowTransparency,
             "opacity": opacity,
+            "backgroundImageOpacity": backgroundImageOpacity,
+            "backgroundImageBlur": backgroundImageBlur,
+            "backgroundImagePosition": backgroundImagePosition,
             "connectionTimeout": connectionTimeout,
             "keepAliveInterval": keepAliveInterval,
             "autoReconnect": autoReconnect,
@@ -164,6 +198,24 @@ package final class AppSettings {
         } catch {
             NSLog("skd: could not save settings to %@: %@", fileURL.path, String(describing: error))
         }
+        persistBackgroundImage()
+    }
+
+    /// Writes or removes the sibling image file, but only when the chosen
+    /// image changed since it was last read or written.
+    private func persistBackgroundImage() {
+        guard backgroundImageStateLoaded, backgroundImage != savedBackgroundImage else { return }
+        do {
+            if let backgroundImage {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try backgroundImage.write(to: backgroundImageURL, options: .atomic)
+            } else if FileManager.default.fileExists(atPath: backgroundImageURL.path) {
+                try FileManager.default.removeItem(at: backgroundImageURL)
+            }
+            savedBackgroundImage = backgroundImage
+        } catch {
+            NSLog("skd: could not save terminal background image to %@: %@", backgroundImageURL.path, String(describing: error))
+        }
     }
 
     /// Restores every property in memory. Nothing is written; the dialog still
@@ -180,6 +232,10 @@ package final class AppSettings {
         scrollback = AppSettingsDefaults.scrollback
         allowTransparency = AppSettingsDefaults.allowTransparency
         opacity = AppSettingsDefaults.opacity
+        backgroundImage = nil
+        backgroundImageOpacity = AppSettingsDefaults.backgroundImageOpacity
+        backgroundImageBlur = AppSettingsDefaults.backgroundImageBlur
+        backgroundImagePosition = AppSettingsDefaults.backgroundImagePosition
         connectionTimeout = AppSettingsDefaults.connectionTimeout
         keepAliveInterval = AppSettingsDefaults.keepAliveInterval
         autoReconnect = AppSettingsDefaults.autoReconnect
@@ -196,6 +252,7 @@ package final class AppSettings {
     }
 
     private func load() {
+        loadBackgroundImage()
         guard let data = try? Data(contentsOf: fileURL),
               let object = try? JSONSerialization.jsonObject(with: data),
               let json = object as? [String: Any] else { return }
@@ -222,6 +279,16 @@ package final class AppSettings {
         if let value = Self.boolean(json["allowTransparency"]) { allowTransparency = value }
         if let value = Self.number(json["opacity"]) {
             opacity = Self.clamp(value, AppSettingsDefaults.opacityRange)
+        }
+        if let value = Self.number(json["backgroundImageOpacity"]) {
+            backgroundImageOpacity = Self.clamp(value, AppSettingsDefaults.backgroundImageOpacityRange)
+        }
+        if let value = Self.number(json["backgroundImageBlur"]) {
+            backgroundImageBlur = Self.clamp(value, AppSettingsDefaults.backgroundImageBlurRange)
+        }
+        if let raw = Self.text(json["backgroundImagePosition"]),
+           AppSettingsDefaults.backgroundImagePositions.contains(raw) {
+            backgroundImagePosition = raw
         }
         if let value = Self.number(json["connectionTimeout"]) {
             connectionTimeout = Int(Self.clamp(value, AppSettingsDefaults.connectionTimeoutRange).rounded())
@@ -265,6 +332,35 @@ package final class AppSettings {
             if ![2, 4, 8].contains(options.tabSize) { options.tabSize = 2 }
             editorOptions = options
         }
+    }
+
+    /// Reads the sibling image file. A missing, oversized or undecodable
+    /// file simply means no background image, like the web app's empty string.
+    private func loadBackgroundImage() {
+        if let data = try? Data(contentsOf: backgroundImageURL), Self.isValidBackgroundImage(data) {
+            backgroundImage = data
+            savedBackgroundImage = data
+        }
+        backgroundImageStateLoaded = true
+    }
+
+    package static let backgroundImageMaxBytes = AppSettingsDefaults.backgroundImageMaxBytes
+
+    /// `backgroundImageMaxBytes`, plus a real decode so a renamed text
+    /// file cannot become a phantom background.
+    package static func isValidBackgroundImage(_ data: Data) -> Bool {
+        guard !data.isEmpty, data.count <= AppSettingsDefaults.backgroundImageMaxBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) > 0,
+              CGImageSourceCreateImageAtIndex(source, 0, nil) != nil
+        else { return false }
+        return true
+    }
+
+    package var hasBackgroundImage: Bool { backgroundImage?.isEmpty == false }
+
+    package var visibleBackgroundImage: Data? {
+        hasBackgroundImage && backgroundImageOpacity > 0 ? backgroundImage : nil
     }
 
     // MARK: - Terminal themes
