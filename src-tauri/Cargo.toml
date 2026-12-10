@@ -100,4 +100,4 @@ tauri-plugin-window-state = { version = "2", optional = true }
 block2 = "0.6.2"
 objc2 = "0.6.4"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAccessibility", "NSApplication", "NSColor", "NSColorSpace", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSEvent", "NSFilePromiseProvider", "NSFont", "NSFontManager", "NSImage", "NSPasteboard", "NSResponder", "NSView", "NSWindow", "NSWorkspace"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSNotification", "NSArray", "NSError", "NSGeometry", "NSObject", "NSOperation", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSNotification", "NSArray", "NSEnumerator", "NSError", "NSGeometry", "NSObject", "NSOperation", "NSString", "NSURL"] }

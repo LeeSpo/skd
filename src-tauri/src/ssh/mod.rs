@@ -1,4 +1,4 @@
-mod key_loader;
+pub(crate) mod key_loader;
 
 use crate::connection_diagnostics::{
     classify_handshake_error, classify_tcp_io_error, ConnectDiagnosticError, ConnectErrorKind,

@@ -12,16 +12,16 @@ mod commands;
 mod connection_diagnostics;
 #[cfg(feature = "tauri-app")]
 mod connection_manager;
-#[cfg(feature = "tauri-app")]
+#[cfg(any(feature = "tauri-app", feature = "native-prototype"))]
 mod credential_store;
 #[cfg(feature = "tauri-app")]
 mod file_move;
 #[cfg(feature = "tauri-app")]
 mod ftp_client;
-#[cfg(feature = "tauri-app")]
+#[cfg(any(feature = "tauri-app", feature = "native-prototype"))]
 mod installed_fonts;
 mod known_hosts;
-#[cfg(feature = "tauri-app")]
+#[cfg(any(feature = "tauri-app", feature = "native-prototype"))]
 mod local_shell;
 #[cfg(feature = "tauri-app")]
 mod native_file_drag;
