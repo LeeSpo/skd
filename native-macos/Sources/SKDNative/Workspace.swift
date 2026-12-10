@@ -211,6 +211,10 @@ package final class Workspace {
     package var activeFilePage: DualPaneModel? { activeTab?.filePage }
     package var showsBottomPanel: Bool { activePane != nil && bottomPanelVisible }
     package var showsRightPanel: Bool { activePane != nil && rightPanelVisible }
+    package var activeMonitorSSH: NativeSshSession? {
+        guard showsRightPanel, let pane = activePane, pane.connected else { return nil }
+        return pane.sshSession
+    }
     package var hasAnyTabs: Bool { groups.values.contains { !$0.tabs.isEmpty } }
     package var activeConnectionId: String? { activeTab?.originalConnectionId ?? activeTab?.request?.record?.id }
 

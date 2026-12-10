@@ -4,6 +4,7 @@ use crate::connection_diagnostics::{
 use crate::known_hosts::{
     replace_host_key, trust_new_host_key, HOST_KEY_MISMATCH_PREFIX, UNKNOWN_HOST_KEY_PREFIX,
 };
+use crate::monitoring::GpuDetectionResult;
 use crate::os_detect::{self, OsFamily, OsInfo, OsInfoCache};
 use crate::pty_session::PtySession;
 use crate::ssh::key_loader::{expand_tilde, read_private_key_file};
@@ -191,6 +192,7 @@ pub struct NativeSshSession {
     /// One entry, keyed by [`OS_CACHE_KEY`]; cleared whenever a new connection
     /// starts, because the same session object can be pointed at another host.
     os_info: OsInfoCache,
+    pub(crate) monitor_gpu: tokio::sync::OnceCell<GpuDetectionResult>,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -209,6 +211,7 @@ impl NativeSshSession {
             state: Mutex::new(State::default()),
             io: TerminalIo::default(),
             os_info: OsInfoCache::new(),
+            monitor_gpu: tokio::sync::OnceCell::new(),
         })
     }
 
@@ -570,11 +573,7 @@ impl NativeSshSession {
         let client = self
             .client()
             .ok_or_else(|| NativeSshError::failed("The SSH session is not connected."))?;
-        let info = self
-            .os_info
-            .get_or_init(OS_CACHE_KEY, || async { os_detect::detect_os(&client).await })
-            .await;
-        Ok(info.into())
+        Ok(self.cached_os_info(&client).await.into())
     }
 
     pub async fn close(&self) {
@@ -601,6 +600,12 @@ impl Drop for NativeSshSession {
 }
 
 impl NativeSshSession {
+    pub(crate) async fn cached_os_info(&self, client: &SshClient) -> OsInfo {
+        self.os_info
+            .get_or_init(OS_CACHE_KEY, || os_detect::detect_os(client))
+            .await
+    }
+
     /// A handle to the live connection, cloned out so callers can await without
     /// holding the state lock.
     pub(crate) fn client(&self) -> Option<SshClient> {

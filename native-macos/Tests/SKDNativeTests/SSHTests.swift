@@ -50,6 +50,10 @@ struct Checks {
         print("Passed standalone SFTP and FTP tabs, dual-pane file operations and transfer round trips.")
         try await portForwardingAgainstFixture()
         print("Passed port forward bookmarks, auto-start, HTTP forwarding, testing, stop and reconnect.")
+        try await monitoringAgainstFixture()
+        print("Passed all six monitor feeds over SSH, panel gating, and one GPU probe per session.")
+        try await monitorPollRejectsStaleSamples()
+        print("Passed monitor polling cancellation, history limit, severity thresholds and panel preferences.")
         try await fileBrowserDiscardsASupersededListing()
         print("Passed the file browser's stale listing guard.")
         try workspacePanelsKeepIndependentPreferences()
@@ -83,17 +87,19 @@ private final class Fixture {
     let forwardTarget: UInt16?
 
     init(executable: String, port: UInt16? = nil, sftpDelay: Int? = nil,
-         sftpOnly: Bool = false, ftpRoot: URL? = nil, portForwarding: Bool = false) throws {
+         sftpOnly: Bool = false, ftpRoot: URL? = nil, portForwarding: Bool = false,
+         execTools: URL? = nil) throws {
         let pipe = Pipe()
         let process = Process()
         self.process = process
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = ftpRoot.map { ["--ftp", $0.path] } ?? port.map { [String($0)] } ?? []
-        if sftpDelay != nil || sftpOnly || portForwarding {
+        if sftpDelay != nil || sftpOnly || portForwarding || execTools != nil {
             var environment = ProcessInfo.processInfo.environment
             if let sftpDelay { environment["SKD_FIXTURE_SFTP_DELAY_MS"] = String(sftpDelay) }
             if sftpOnly { environment["SKD_FIXTURE_SFTP_ONLY"] = "1" }
             if portForwarding { environment["SKD_FIXTURE_PORT_FORWARD"] = "1" }
+            if let execTools { environment["PATH"] = execTools.path + ":" + (environment["PATH"] ?? "/usr/bin:/bin") }
             process.environment = environment
         }
         process.standardOutput = pipe
@@ -1572,4 +1578,163 @@ private func fileBrowserDiscardsASupersededListing() async throws {
     try expect(model.error == nil, "The superseded listing reported \(model.error ?? "")")
 
     await model.detach()
+}
+
+@MainActor
+private func monitoringAgainstFixture() async throws {
+    let executable = try unwrap(ProcessInfo.processInfo.environment["SKD_FIXTURE"], "Missing SSH fixture")
+    let workspace = temporaryWorkspace()
+    let tools = workspace.connections.directory.appending(path: "monitor-tools", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
+    defer {
+        workspace.closeAll()
+        try? FileManager.default.removeItem(at: workspace.connections.directory)
+    }
+    let nvidia = tools.appending(path: "nvidia-smi")
+    try """
+    #!/bin/sh
+    case "$1" in
+        --query-gpu=index,name,driver_version)
+            echo probe >> "$(dirname "$0")/probe.log"
+            echo '0, Fixture GPU, 555.1' ;;
+        --query-gpu=index,name,utilization.gpu,*)
+            echo '0, Fixture GPU, 90, 512, 1024, 85, 40, 100, 32, 20, 18' ;;
+        *) echo 'CUDA Version: 12.4' ;;
+    esac
+    """.write(to: nvidia, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: nvidia.path)
+
+    let fixture = try Fixture(executable: executable, execTools: tools)
+    defer { fixture.stop() }
+    workspace.settings.hostKeyVerification = false
+    workspace.connect(ConnectionRequest(record: nil, host: fixture.request.host, port: Int(fixture.request.port),
+                                        username: fixture.request.username, authMethod: "password",
+                                        password: fixture.request.password, privateKeySource: "path", privateKeyPath: "",
+                                        privateKeyContent: "", passphrase: "", compression: true, keepAlive: true,
+                                        keepAliveInterval: 60, serverAliveCountMax: 3))
+    try expect(workspace.activeMonitorSSH == nil, "A closed monitor should have no active feed")
+    workspace.rightPanelVisible = true
+    let deadline = ContinuousClock.now + .seconds(10)
+    while workspace.activeMonitorSSH == nil && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(25))
+    }
+    let session = try unwrap(workspace.activeMonitorSSH, "The connected SSH terminal should activate the monitor")
+    workspace.zenMode = true
+    try expect(workspace.activeMonitorSSH === session, "Zen mode must keep the monitor active")
+    workspace.rightPanelVisible = false
+    try expect(workspace.activeMonitorSSH == nil, "Hiding the inspector must deactivate the feed")
+    workspace.rightPanelVisible = true
+
+    async let overview = session.monitorOverview()
+    async let disks = session.monitorDisks()
+    async let network = session.monitorBandwidth()
+    async let latency = session.monitorLatency()
+    let stats = try await overview
+    try expect((0...100).contains(stats.cpuPercent) && stats.memory.used > 0 && stats.memory.used <= stats.memory.total,
+               "The macOS overview returned invalid CPU or memory statistics")
+    let volumes = try await disks
+    try expect(volumes.contains { $0.path == "/" && !$0.total.isEmpty }, "The root volume did not reach the monitor")
+    let rates = try await network
+    try expect(!rates.isEmpty && rates.allSatisfy { $0.rxBytesPerSec >= 0 && $0.txBytesPerSec >= 0 },
+               "The macOS network sample did not supply valid per-interface rates")
+    try expect(try await latency > 0, "SSH latency did not measure the fixture round trip")
+    for sort in [MonitorProcessSort.cpu, .memory] {
+        let processes = try await session.monitorProcesses(sort: sort)
+        try expect(processes.count == 8 && processes.allSatisfy { $0.pid > 0 && !$0.command.isEmpty },
+                   "The monitor must supply the eight leading macOS processes")
+        let usage = processes.map { sort == .cpu ? $0.cpuPercent : $0.memoryPercent }
+        try expect(usage == usage.sorted(by: >), "The process feed did not respect the selected metric")
+    }
+
+    async let first = session.monitorDetectGpu()
+    async let second = session.monitorDetectGpu()
+    let detections = try await [first, second]
+    try expect(detections.allSatisfy { $0.available && $0.vendor == .nvidia && $0.gpus.first?.cudaVersion == "12.4" },
+               "The GPU probe did not return the fixture metadata")
+    let gpu = try unwrap(try await session.monitorGpuStats().first, "Missing GPU readings")
+    try expect(gpu.utilization == 90 && gpu.memoryPercent == 50 && gpu.temperature == 85 && gpu.encoderUtil == 20,
+               "Incorrect GPU values crossed the bridge")
+    let probeLog = try String(contentsOf: tools.appending(path: "probe.log"), encoding: .utf8)
+    try expect(probeLog == "probe\n", "Concurrent GPU requests must share one probe per SSH connection")
+
+    let sshPage = workspace.activePageId
+    workspace.openLocalTerminal()
+    try expect(workspace.activeMonitorSSH == nil, "A local terminal must not sample the inactive SSH host")
+    workspace.activatePage(sshPage)
+    try expect(workspace.activeMonitorSSH === session, "Switching back must use the focused SSH transport")
+}
+
+@MainActor
+private func monitorPollRejectsStaleSamples() async throws {
+    let poll = MonitorPoll(0)
+    var requests = 0
+    await poll.run(active: false, every: .milliseconds(1), fetch: {
+        requests += 1
+        return 1
+    }) { _, _ in false }
+    try expect(requests == 0, "An inactive monitor section must not sample")
+
+    let started = AsyncStream<Void>.makeStream()
+    let finishOld = AsyncStream<Void>.makeStream()
+    let oldTask = Task {
+        await poll.run(active: true, every: .seconds(5), fetch: {
+            started.continuation.yield(())
+            for await _ in finishOld.stream { break }
+            return -1
+        }) { value, sample in
+            value = sample
+            return false
+        }
+    }
+    for await _ in started.stream { break }
+    await poll.run(active: true, every: .milliseconds(1), fetch: {
+        requests += 1
+        return requests
+    }) { value, sample in
+        value = sample
+        return sample < 2
+    }
+    finishOld.continuation.yield(())
+    await oldTask.value
+    try expect(poll.value == 2 && requests == 2, "A replaced poll published an obsolete response")
+
+    let clock = ContinuousClock()
+    let sleeping = Task {
+        await poll.run(active: true, every: .seconds(60), fetch: { 3 }) { value, sample in
+            value = sample
+            return true
+        }
+    }
+    let deadline = clock.now + .seconds(2)
+    while poll.value != 3 && clock.now < deadline { await Task.yield() }
+    sleeping.cancel()
+    await sleeping.value
+    try expect(poll.value == 3 && clock.now < deadline, "Cancelling the section must interrupt its sleep")
+
+    var history = MonitorHistory<Int>()
+    for value in 0..<65 { history.append(value) }
+    try expect(history.samples.map(\.value) == Array(5..<65), "Monitor history must be capped at 60 samples")
+    try expect(MonitorPanel.overview.interval == .seconds(5) && MonitorPanel.processes.interval == .seconds(10)
+               && MonitorPanel.disk.interval == .seconds(60) && MonitorPanel.gpu.interval == .seconds(5)
+               && MonitorPanel.network.interval == .seconds(5) && MonitorPanel.latency.interval == .seconds(10),
+               "Monitor intervals must match the migration plan")
+    try expect(MonitorSeverity(49.9) == .normal && MonitorSeverity(50) == .warning
+               && MonitorSeverity(89.9) == .warning && MonitorSeverity(90) == .critical
+               && MonitorSeverity(59.9, temperature: true) == .normal
+               && MonitorSeverity(60, temperature: true) == .warning
+               && MonitorSeverity(84.9, temperature: true) == .warning
+               && MonitorSeverity(85, temperature: true) == .critical,
+               "Usage and GPU temperature thresholds must include their lower bounds")
+
+    let workspace = temporaryWorkspace()
+    let directory = workspace.connections.directory
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try expect(workspace.settings.monitorPanels == [.overview], "Older preferences should enable the overview")
+    workspace.settings.monitorPanels = [.gpu, .network, .latency]
+    workspace.settings.save()
+    try expect(AppSettings(directory: directory).monitorPanels == [.gpu, .network, .latency],
+               "The monitor panel selection did not round-trip")
+    workspace.settings.monitorPanels = []
+    workspace.settings.save()
+    try expect(AppSettings(directory: directory).monitorPanels.isEmpty, "Explicitly disabling all panels must persist")
 }

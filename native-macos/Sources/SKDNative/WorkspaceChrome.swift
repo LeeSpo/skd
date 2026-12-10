@@ -199,6 +199,9 @@ private struct RightPanelFrame: View {
                 HStack {
                     Text("Monitor").font(.system(size: 13, weight: .medium))
                     Spacer()
+                    if workspace.activeMonitorSSH != nil {
+                        MonitorPanelPicker(settings: workspace.settings)
+                    }
                     Button {
                         workspace.rightPanelVisible = false
                     } label: {
@@ -213,7 +216,17 @@ private struct RightPanelFrame: View {
                 .overlay(alignment: .bottom) {
                     Rectangle().fill(colors.hairline).frame(height: 1)
                 }
-                Spacer(minLength: 0)
+                if let ssh = workspace.activeMonitorSSH {
+                    SystemMonitor(session: ssh, panels: workspace.settings.monitorPanels, colors: colors)
+                        .id(ObjectIdentifier(ssh))
+                } else {
+                    Text("Connect to an SSH host to view system metrics.")
+                        .font(.callout)
+                        .foregroundStyle(colors.muted)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(16)
+                }
             }
             .frame(maxWidth: .infinity)
             .background(SwiftUI.Color(nsColor: colors.background))

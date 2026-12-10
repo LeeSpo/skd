@@ -236,7 +236,7 @@ impl OsInfo {
     /// Fallback: read /proc/stat twice (works everywhere with /proc).
     pub fn cpu_cmd(&self) -> &'static str {
         match self.family {
-            OsFamily::MacOS => "top -l1 -n0 | awk '/CPU usage/{gsub(/%/,\"\"); print 100-$7}'",
+            OsFamily::MacOS => "LC_ALL=C top -l1 -n0 | awk '/^CPU usage:/{gsub(/%/,\"\"); print 100-$7}'",
             OsFamily::Alpine if !self.has_procps_top => {
                 // BusyBox top: "CPU:   5% usr   2% sys   0% nic  92% idle ..."
                 // Run one iteration in batch mode, extract idle%, compute 100-idle
@@ -254,7 +254,7 @@ impl OsInfo {
     pub fn memory_cmd(&self) -> &'static str {
         match self.family {
             OsFamily::MacOS => {
-                "vm_stat | awk '/Pages (free|active|inactive|speculative|wired)/{gsub(/\\./,\"\"); sum+=$NF} END{used=sum*4096/1048576; total='\"$(sysctl -n hw.memsize)\"'/1048576; free=total-used; printf \"%d %d %d %d\", total, used, free, free}'"
+                r#"vm_stat | awk -v total="$(sysctl -n hw.memsize)" 'NR==1{page=$8} /^Pages (active|wired down|occupied by compressor):/{used+=$NF} END{printf "%d %d",total/1048576,used*page/1048576}'"#
             }
             _ => {
                 "free -m 2>/dev/null | awk 'NR==2{printf \"%s %s %s %s\", $2,$3,$4,$7}' || awk '/MemTotal/{t=$2} /MemFree/{f=$2} /MemAvailable/{a=$2} /Buffers/{b=$2} /^Cached:/{c=$2} END{u=t-f-b-c; printf \"%d %d %d %d\", t/1024, u/1024, f/1024, a/1024}' /proc/meminfo"
@@ -278,12 +278,12 @@ impl OsInfo {
     ///
     /// `ps aux --sort` is a GNU/procps extension.
     /// BusyBox `ps` has a completely different output format.
-    /// macOS `ps` supports `-r` (sort by CPU) and `-m` (sort by memory).
+    /// macOS selects compact columns and sorts them numerically.
     pub fn process_cmd(&self, sort_by: &str) -> String {
         match self.family {
             OsFamily::MacOS => {
-                let flag = if sort_by == "mem" { "-amx" } else { "-arx" };
-                format!("ps {} -o user=,pid=,pcpu=,pmem=,command= | head -50", flag)
+                let column = if sort_by == "mem" { 4 } else { 3 };
+                format!("LC_ALL=C ps ax -o user=,pid=,pcpu=,pmem=,command= | LC_ALL=C sort -k{column},{column}nr | head -50")
             }
             OsFamily::Alpine if !self.has_procps_top => {
                 // BusyBox ps doesn't support --sort. Use ps + sort pipeline.
@@ -313,7 +313,17 @@ impl OsInfo {
         match self.family {
             OsFamily::MacOS => {
                 // macOS df -h output: Filesystem Size Used Avail Capacity iused ifree %iused Mounted
-                "df -h | grep -v 'tmpfs\\|devfs\\|Filesystem\\|map ' | awk '{print $1\"|\"$9\"|\"$2\"|\"$3\"|\"$4\"|\"$5}' | head -10"
+                r#"df -h | awk '
+NR>1 && $1!="devfs" && $1!="tmpfs" && $1!="map" &&
+match($0, /([[:space:]]+[-.0-9]+[[:alpha:]]*){3}[[:space:]]+[0-9]+%/) {
+    fs=substr($0, 1, RSTART-1)
+    mount=substr($0, RSTART+RLENGTH)
+    values=substr($0, RSTART, RLENGTH)
+    sub(/^[[:space:]]+/, "", values)
+    split(values, f, /[[:space:]]+/)
+    sub(/^([[:space:]]+[^[:space:]]+){3}[[:space:]]+/, "", mount)
+    print fs"|"mount"|"f[1]"|"f[2]"|"f[3]"|"f[4]
+}' | head -10"#
             }
             OsFamily::Alpine if !self.has_gnu_coreutils => {
                 // BusyBox df: no -T flag. Output: Filesystem Size Used Available Use% Mounted
@@ -357,16 +367,11 @@ done
             OsFamily::MacOS => {
                 // macOS: use netstat -ibn twice
                 r#"
-iface_list=$(netstat -ibn | awk 'NR>1 && $1!="lo0" && $4!="" {print $1}' | sort -u)
-for iface in $iface_list; do
-    vals=$(netstat -ibn | awk -v i="$iface" '$1==i && $4!="" {print $7","$10; exit}')
-    echo "$iface,$vals"
-done
+snapshot() { netstat -ibn | awk '$1!="lo0" && $3 ~ /^<Link#/ && NF>=10 {print $1","$(NF-4)","$(NF-1)}'; }
+snapshot
 sleep 1
-for iface in $iface_list; do
-    vals=$(netstat -ibn | awk -v i="$iface" '$1==i && $4!="" {print $7","$10; exit}')
-    echo "$iface,$vals"
-done
+echo ---
+snapshot
 "#
             }
             _ => {
@@ -386,6 +391,7 @@ for iface in $iface_list; do
     echo "$iface,$rx1,$tx1"
 done
 sleep 1
+echo ---
 for iface in $iface_list; do
     rx2=$(cat /sys/class/net/$iface/statistics/rx_bytes 2>/dev/null || echo 0)
     tx2=$(cat /sys/class/net/$iface/statistics/tx_bytes 2>/dev/null || echo 0)

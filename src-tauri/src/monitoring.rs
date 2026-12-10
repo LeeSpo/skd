@@ -10,14 +10,17 @@ use crate::os_detect::OsInfo;
 use crate::ssh::SshClient;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "native-prototype", derive(uniffi::Record))]
 pub struct MemoryStats {
     pub total: u64,
     pub used: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "native-prototype", derive(uniffi::Record))]
 pub struct SystemStats {
     pub cpu_percent: f64,
     pub memory: MemoryStats,
@@ -34,6 +37,7 @@ pub struct ProcessInfo {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "native-prototype", derive(uniffi::Record))]
 pub struct DiskInfo {
     pub filesystem: String,
     pub path: String,
@@ -62,6 +66,7 @@ pub struct NetworkConnection {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "native-prototype", derive(uniffi::Record))]
 pub struct NetworkBandwidth {
     pub interface: String,
     pub rx_bytes_per_sec: f64,
@@ -69,6 +74,7 @@ pub struct NetworkBandwidth {
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+#[cfg_attr(feature = "native-prototype", derive(uniffi::Enum))]
 #[serde(rename_all = "lowercase")]
 pub enum GpuVendor {
     Nvidia,
@@ -77,6 +83,7 @@ pub enum GpuVendor {
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
+#[cfg_attr(feature = "native-prototype", derive(uniffi::Record))]
 pub struct GpuInfo {
     pub index: u32,
     pub name: String,
@@ -87,6 +94,7 @@ pub struct GpuInfo {
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
+#[cfg_attr(feature = "native-prototype", derive(uniffi::Record))]
 pub struct GpuStats {
     pub index: u32,
     pub name: String,
@@ -112,7 +120,8 @@ pub struct GpuStats {
     pub decoder_util: Option<f64>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[cfg_attr(feature = "native-prototype", derive(uniffi::Record))]
 pub struct GpuDetectionResult {
     pub available: bool,
     pub vendor: GpuVendor,
@@ -166,21 +175,22 @@ pub async fn processes(client: &SshClient, os: &OsInfo, sort_by: &str) -> Result
     };
     let output = client.execute_command(&os.process_cmd(sort_option)).await?;
 
-    let mut processes = Vec::new();
-    // Skip the header line.
-    for line in output.lines().skip(1) {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() >= 11 {
-            processes.push(ProcessInfo {
+    let compact = os.family == crate::os_detect::OsFamily::MacOS;
+    let command_column = if compact { 4 } else { 10 };
+    Ok(output
+        .lines()
+        .skip(usize::from(!compact))
+        .filter_map(|line| {
+            let parts: Vec<_> = line.split_whitespace().collect();
+            (parts.len() > command_column).then(|| ProcessInfo {
                 user: parts[0].to_string(),
                 pid: parts[1].to_string(),
                 cpu: parts[2].to_string(),
                 mem: parts[3].to_string(),
-                command: parts[10..].join(" "),
-            });
-        }
-    }
-    Ok(processes)
+                command: parts[command_column..].join(" "),
+            })
+        })
+        .collect())
 }
 
 pub async fn disk_usage(client: &SshClient, os: &OsInfo) -> Result<Vec<DiskInfo>> {
@@ -271,29 +281,30 @@ pub async fn active_connections(
 /// two halves are zipped by interface name.
 pub async fn network_bandwidth(client: &SshClient, os: &OsInfo) -> Result<Vec<NetworkBandwidth>> {
     let output = client.execute_command(os.network_bandwidth_cmd()).await?;
+    let (before, after) = output
+        .split_once("---\n")
+        .ok_or_else(|| anyhow::anyhow!("Incomplete network sample"))?;
+    let before: HashMap<_, _> = before.lines().filter_map(interface_counters).collect();
+    Ok(after
+        .lines()
+        .filter_map(interface_counters)
+        .filter_map(|(name, (rx, tx))| {
+            let (old_rx, old_tx) = *before.get(name)?;
+            Some(NetworkBandwidth {
+                interface: name.to_string(),
+                rx_bytes_per_sec: rx.saturating_sub(old_rx) as f64,
+                tx_bytes_per_sec: tx.saturating_sub(old_tx) as f64,
+            })
+        })
+        .collect())
+}
 
-    let lines: Vec<&str> = output.lines().collect();
-    let mid = lines.len() / 2;
-    let mut bandwidth = Vec::new();
-    for (before_line, after_line) in lines[..mid].iter().zip(&lines[mid..]) {
-        let before: Vec<&str> = before_line.split(',').collect();
-        let after: Vec<&str> = after_line.split(',').collect();
-        if before.len() == 3 && after.len() == 3 && before[0] == after[0] {
-            if let (Ok(rx1), Ok(tx1), Ok(rx2), Ok(tx2)) = (
-                before[1].parse::<f64>(),
-                before[2].parse::<f64>(),
-                after[1].parse::<f64>(),
-                after[2].parse::<f64>(),
-            ) {
-                bandwidth.push(NetworkBandwidth {
-                    interface: before[0].to_string(),
-                    rx_bytes_per_sec: rx2 - rx1,
-                    tx_bytes_per_sec: tx2 - tx1,
-                });
-            }
-        }
-    }
-    Ok(bandwidth)
+fn interface_counters(line: &str) -> Option<(&str, (u64, u64))> {
+    let mut fields = line.split(',');
+    let name = fields.next()?;
+    let received = fields.next()?.parse().ok()?;
+    let sent = fields.next()?.parse().ok()?;
+    Some((name, (received, sent)))
 }
 
 /// Round-trip time of one lightweight command, in milliseconds.

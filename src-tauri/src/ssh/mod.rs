@@ -110,6 +110,7 @@ pub type KeyboardInteractiveResponder = Arc<
 #[derive(Clone)]
 pub struct SshClient {
     session: Option<Arc<client::Handle<Client>>>,
+    command_timeout: Option<Duration>,
 }
 
 /// SSH client handler with optional host-key verification.
@@ -189,7 +190,16 @@ pub type Client = SshHandler;
 
 impl SshClient {
     pub fn new() -> Self {
-        Self { session: None }
+        Self {
+            session: None,
+            command_timeout: None,
+        }
+    }
+
+    #[cfg(feature = "native-prototype")]
+    pub(crate) fn with_command_timeout(mut self, timeout: Duration) -> Self {
+        self.command_timeout = Some(timeout);
+        self
     }
 
     /// Staged SSH connect with progress callbacks for diagnostics UI.
@@ -540,6 +550,10 @@ async fn exec_on_session(
     command: &str,
 ) -> Result<ExecOutput> {
     let mut channel = session.channel_open_session().await?;
+    collect_command(&mut channel, command).await
+}
+
+async fn collect_command(channel: &mut Channel<client::Msg>, command: &str) -> Result<ExecOutput> {
     channel.exec(true, command).await?;
 
     let mut stdout = String::new();
@@ -595,9 +609,18 @@ pub async fn exec_capture(
     command: &str,
     timeout: Duration,
 ) -> Result<ExecOutput> {
-    tokio::time::timeout(timeout, exec_on_session(session, command))
+    let deadline = tokio::time::Instant::now() + timeout;
+    let timed_out = || anyhow::anyhow!("The command timed out after {timeout:?}.");
+    let mut channel = tokio::time::timeout_at(deadline, session.channel_open_session())
         .await
-        .map_err(|_| anyhow::anyhow!("The command timed out after {timeout:?}."))?
+        .map_err(|_| timed_out())??;
+    match tokio::time::timeout_at(deadline, collect_command(&mut channel, command)).await {
+        Ok(output) => output,
+        Err(_) => {
+            let _ = tokio::time::timeout(Duration::from_secs(1), channel.close()).await;
+            Err(timed_out())
+        }
+    }
 }
 
 async fn request_pty(channel: &Channel<client::Msg>, cols: u32, rows: u32) -> Result<()> {
@@ -625,7 +648,10 @@ impl SshClient {
         let Some(session) = &self.session else {
             return Err(anyhow::anyhow!("Not connected"));
         };
-        let output = exec_on_session(session, command).await?;
+        let output = match self.command_timeout {
+            Some(timeout) => exec_capture(session, command, timeout).await?,
+            None => exec_on_session(session, command).await?,
+        };
         match output.exit_code {
             Some(0) => Ok(output.stdout),
             None if !output.stdout.is_empty() => Ok(output.stdout),

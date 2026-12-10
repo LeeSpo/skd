@@ -72,6 +72,7 @@ package final class AppSettings {
     package var rightPanelVisible = AppSettingsDefaults.rightPanelVisible
     /// An explicit width in points. Until the first resize, the panel follows the window width.
     package var rightPanelWidth: Double?
+    package var monitorPanels: Set<MonitorPanel> = [.overview]
 
     @ObservationIgnored private let directory: URL
 
@@ -144,6 +145,7 @@ package final class AppSettings {
             "bottomPanelVisible": bottomPanelVisible,
             "bottomPanelSize": bottomPanelSize,
             "rightPanelVisible": rightPanelVisible,
+            "monitorPanels": monitorPanels.map(\.rawValue).sorted(),
         ]
         if let fontFamily { payload["fontFamily"] = fontFamily }
         if let rightPanelWidth { payload["rightPanelWidth"] = rightPanelWidth }
@@ -182,6 +184,7 @@ package final class AppSettings {
         bottomPanelSize = AppSettingsDefaults.bottomPanelSize
         rightPanelVisible = AppSettingsDefaults.rightPanelVisible
         rightPanelWidth = nil
+        monitorPanels = [.overview]
     }
 
     private func load() {
@@ -235,6 +238,9 @@ package final class AppSettings {
         if let value = Self.boolean(json["rightPanelVisible"]) { rightPanelVisible = value }
         if let value = Self.number(json["rightPanelWidth"]) {
             rightPanelWidth = Self.clamp(value, AppSettingsDefaults.rightPanelWidthRange)
+        }
+        if let ids = json["monitorPanels"] as? [String] {
+            monitorPanels = Set(ids.compactMap(MonitorPanel.init(rawValue:)))
         }
     }
 
