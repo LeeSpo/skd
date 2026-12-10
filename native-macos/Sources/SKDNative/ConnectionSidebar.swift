@@ -210,44 +210,40 @@ package struct ConnectionSidebar: View {
 
     private var quickConnectMenu: some View {
         Menu {
-            Button {} label: {
-                HStack(spacing: 8) {
-                    if let image = ChromeIcon.clock.menuImage(size: 14) {
-                        Image(nsImage: image).renderingMode(.template)
-                    }
-                    Text("Recent Connections")
-                }
-                .font(.system(size: 11))
-            }
-            .disabled(true)
-
-            Divider()
-
-            if recentConnections.isEmpty {
-                Text("No recent connections")
-                    .font(.system(size: 11))
-            } else {
-                ForEach(recentConnections) { record in
-                    Button { selectAndConnect(record) } label: {
-                        HStack(spacing: 8) {
-                            if let image = ChromeIcon.server.menuImage(size: 14) {
-                                Image(nsImage: image).renderingMode(.template)
-                            }
-                            VStack(alignment: .leading, spacing: 0) {
-                                Text(record.name)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .lineLimit(1)
-                                Text("\(record.username)@\(record.host)")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(colors.muted)
-                                    .lineLimit(1)
+            Section {
+                if recentConnections.isEmpty {
+                    Text("No recent connections")
+                        .font(.system(size: 11))
+                } else {
+                    ForEach(recentConnections) { record in
+                        Button { selectAndConnect(record) } label: {
+                            HStack(spacing: 8) {
+                                if let image = ChromeIcon.server.menuImage(size: 14) {
+                                    Image(nsImage: image).renderingMode(.template)
+                                }
+                                VStack(alignment: .leading, spacing: 0) {
+                                    Text(record.name)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .lineLimit(1)
+                                    Text("\(record.username)@\(record.host)")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(colors.muted)
+                                        .lineLimit(1)
+                                }
                             }
                         }
                     }
                 }
+            } header: {
+                Label {
+                    Text("Recent Connections")
+                } icon: {
+                    if let image = ChromeIcon.clock.menuImage(size: 14) {
+                        Image(nsImage: image).renderingMode(.template)
+                    }
+                }
+                .labelStyle(.titleAndIcon)
             }
-
-            Divider()
 
             Button("New SSH Connection", action: onNewConnection)
         } label: {
