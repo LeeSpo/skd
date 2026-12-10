@@ -1,40 +1,71 @@
+#![cfg_attr(not(feature = "tauri-app"), allow(dead_code))]
+
+#[cfg(feature = "native-prototype")]
+mod native_ssh;
+#[cfg(feature = "native-prototype")]
+uniffi::setup_scaffolding!();
+
+#[cfg(feature = "tauri-app")]
 mod clipboard;
+#[cfg(feature = "tauri-app")]
 mod commands;
 mod connection_diagnostics;
+#[cfg(feature = "tauri-app")]
 mod connection_manager;
+#[cfg(feature = "tauri-app")]
 mod credential_store;
+#[cfg(feature = "tauri-app")]
 mod file_move;
+#[cfg(feature = "tauri-app")]
 mod ftp_client;
+#[cfg(feature = "tauri-app")]
 mod installed_fonts;
 mod known_hosts;
+#[cfg(feature = "tauri-app")]
 mod local_shell;
+#[cfg(feature = "tauri-app")]
 mod native_file_drag;
+#[cfg(feature = "tauri-app")]
 mod open_folders;
+#[cfg(feature = "tauri-app")]
 mod os_detect;
+#[cfg(feature = "tauri-app")]
 mod port_forward;
 mod pty_session;
+#[cfg(feature = "tauri-app")]
 mod sftp_client;
 mod sftp_transfer;
 mod shell_integration;
 mod ssh;
+#[cfg(feature = "tauri-app")]
 mod transfer_queue;
+#[cfg(feature = "tauri-app")]
 mod websocket_server;
+#[cfg(feature = "tauri-app")]
 mod window_appearance;
 
+#[cfg(feature = "tauri-app")]
 use connection_manager::ConnectionManager;
+#[cfg(feature = "tauri-app")]
 use std::sync::atomic::AtomicU16;
+#[cfg(feature = "tauri-app")]
 use std::sync::{Arc, OnceLock};
+#[cfg(feature = "tauri-app")]
 use tauri::{Emitter, Manager};
+#[cfg(feature = "tauri-app")]
 use websocket_server::WebSocketServer;
 
 // Global atomic to store the WebSocket port (shared between backend and frontend)
+#[cfg(feature = "tauri-app")]
 pub static WEBSOCKET_PORT: AtomicU16 = AtomicU16::new(0);
 
 // Process-local secret, published to the main webview only through IPC.
+#[cfg(feature = "tauri-app")]
 pub(crate) static WEBSOCKET_TOKEN: OnceLock<String> = OnceLock::new();
 
 /// Build the native macOS menu bar (File / Edit / Tools / Connection / Window).
 /// `t` is a lookup function: given a key like "menuBar.file", returns the translated string.
+#[cfg(feature = "tauri-app")]
 fn build_app_menu<F: Fn(&str) -> String>(
     app: &tauri::AppHandle,
     t: F,
@@ -222,6 +253,7 @@ fn build_app_menu<F: Fn(&str) -> String>(
 }
 
 /// English fallback for menu translations when no frontend translations are available.
+#[cfg(feature = "tauri-app")]
 fn default_menu_text(key: &str) -> String {
     match key {
         "menuBar.file" => "File",
@@ -258,6 +290,7 @@ fn default_menu_text(key: &str) -> String {
     .to_string()
 }
 
+#[cfg(feature = "tauri-app")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Initialize tracing
