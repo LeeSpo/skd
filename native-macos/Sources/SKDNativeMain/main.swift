@@ -1,0 +1,3 @@
+import SKDNative
+
+SKDNativeApplication.run()

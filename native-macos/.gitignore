@@ -1,0 +1,4 @@
+/.build/
+/.swiftpm/
+/Sources/SKDNative/Generated/
+/Sources/SkdRustFFI/
