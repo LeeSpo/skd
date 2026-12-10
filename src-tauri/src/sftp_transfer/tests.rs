@@ -384,5 +384,13 @@ async fn upload(
     remote: &str,
     progress: Option<&ProgressCallback>,
 ) -> Result<u64> {
-    upload_cancellable(session, local, remote, progress, &CancellationToken::new()).await
+    upload_cancellable(
+        session,
+        local,
+        remote,
+        progress,
+        &CancellationToken::new(),
+        false,
+    )
+    .await
 }

@@ -48,6 +48,7 @@ struct Checks {
         print("Passed file browser folder drops into local and SFTP destinations.")
         try await standaloneFileTabsAgainstFixtures()
         print("Passed standalone SFTP and FTP tabs, dual-pane file operations and transfer round trips.")
+        print("Passed recursive folder transfers and directional sync on SFTP and FTP.")
         try await portForwardingAgainstFixture()
         print("Passed port forward bookmarks, auto-start, HTTP forwarding, testing, stop and reconnect.")
         try await monitoringAgainstFixture()
@@ -1118,6 +1119,39 @@ private func transferQueueRunsFixtureJobs() async throws {
         $0.destinationPath == recoveredFile.path && $0.id != failed.id && $0.status == .completed
     }
     try expect(try Data(contentsOf: recoveredFile) == payload, "Retry after fixing the destination did not write the file")
+
+    let folder = remote.appending(path: "project")
+    let nestedDownload = downloads.appending(path: "project")
+    for directory in [folder, nestedDownload] {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    }
+    try payload.write(to: folder.appending(path: "large.bin"))
+    let original = Data("keep this until the new file arrives".utf8)
+    let replacement = nestedDownload.appending(path: "large.bin")
+    try original.write(to: replacement)
+    await browser.refresh()
+    let entry = try unwrap(browser.entries.first { $0.name == "project" }, "Missing folder in integrated file panel")
+    await browser.requestDownload([entry], into: downloads)
+    let operation = try unwrap(browser.directoryOperation, "Folder download must open from the integrated browser")
+    operation.overwrite = true
+    operation.start()
+    let staged = try await waitFor("directory download progress") {
+        $0.source == .directory && $0.status == .transferring && $0.bytesTransferred > 0
+    }
+    try expect(staged.ownerId == operation.id && (try Data(contentsOf: replacement)) == original,
+               "A running folder transfer must keep its existing destination and carry its operation ID")
+    operation.cancel()
+    _ = try await waitFor("directory download cancellation") { $0.id == staged.id && $0.status == .cancelled }
+    try await waitForDirectoryOperation(operation, phase: .cancelled)
+    try expect(try Data(contentsOf: replacement) == original, "Cancelling a folder download damaged the original")
+    try expect(try FileManager.default.contentsOfDirectory(atPath: nestedDownload.path) == ["large.bin"],
+               "Cancelling a folder download left a staging file")
+    await model.retry(staged.id, on: ssh)
+    _ = try await waitFor("staged download retry") {
+        $0.source == .directory && $0.id != staged.id && $0.status == .completed
+    }
+    try expect(try Data(contentsOf: replacement) == payload, "The queue could not retry a cancelled folder transfer")
+
     model.clearCompleted()
     try expect(model.items.allSatisfy { $0.connectionId != connectionId }, "Clear must remove finished queue rows")
     await browser.detach()
@@ -1409,9 +1443,132 @@ private func standaloneFileTabsAgainstFixtures() async throws {
         }
         await files.remote.browser.delete(files.remote.browser.entries)
         try expect(files.remote.browser.entries.isEmpty, "\(protocolName) could not delete remote files")
+        try await verifyDirectoryOperations(files, local: local, remote: work, received: received, isFTP: ftp)
         try expect(workspace.closeActiveTab() && files.status == .disconnected,
                    "Closing the file tab must disconnect it")
     }
+}
+
+@MainActor
+private func waitForDirectoryOperation(_ operation: DirectoryOperation, phase: DirectoryOperation.Phase) async throws {
+    let deadline = ContinuousClock.now + .seconds(15)
+    while operation.phase != phase {
+        if operation.phase == .failed || ContinuousClock.now >= deadline {
+            throw TestFailure(message: "Expected directory operation \(phase), got \(operation.phase): \(operation.failures)")
+        }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+}
+
+@MainActor
+private func verifyDirectoryOperations(_ files: DualPaneModel, local: URL, remote: URL, received: URL,
+                                       isFTP: Bool) async throws {
+    let manager = FileManager.default
+    let upload = local.appending(path: "project")
+    let remoteProject = remote.appending(path: "project")
+    let download = received.appending(path: "project")
+    let relative = "nested quiét/payload.txt"
+    let payload = Data("nested contents 检查".utf8)
+    for directory in [upload.appending(path: "nested quiét/empty"), download.appending(path: "nested quiét")] {
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+    try payload.write(to: upload.appending(path: relative))
+    let file = upload.appending(path: relative)
+    let oldTime = Date(timeIntervalSince1970: 1_700_000_000)
+    try manager.setAttributes([.modificationDate: oldTime, .posixPermissions: 0o640], ofItemAtPath: file.path)
+    await files.local.navigateTo(local.path)
+    let localEntry = try unwrap(files.local.browser.entries.first { $0.name == "project" }, "Could not select local folder")
+    await files.transfer(from: .local, entries: [localEntry])
+    let uploadOperation = try unwrap(files.remote.browser.directoryOperation, "Folder upload did not open")
+    uploadOperation.start()
+    try await waitForDirectoryOperation(uploadOperation, phase: .finished)
+    try expect(uploadOperation.completedFiles == 1 && uploadOperation.completedFolders == 3 &&
+               uploadOperation.failures.isEmpty, "Folder upload failed: \(uploadOperation.failures)")
+    let remoteFile = remoteProject.appending(path: relative)
+    try expect(try Data(contentsOf: remoteFile) == payload, "Folder upload changed bytes or paths")
+    if !isFTP {
+        let date = try manager.attributesOfItem(atPath: remoteFile.path)[.modificationDate] as? Date
+        try expect(date == oldTime, "SFTP did not preserve the file modification date")
+    }
+    files.remote.browser.directoryOperation = nil
+
+    let untouched = Data("original file".utf8)
+    try untouched.write(to: download.appending(path: relative))
+    await files.local.navigateTo(received.path)
+    let remoteEntry = try unwrap(files.remote.browser.entries.first { $0.name == "project" }, "Could not select remote folder")
+    for overwrite in [false, true] {
+        await files.transfer(from: .remote, entries: [remoteEntry])
+        let operation = try unwrap(files.remote.browser.directoryOperation, "Folder download did not open")
+        operation.overwrite = overwrite
+        operation.start()
+        try await waitForDirectoryOperation(operation, phase: .finished)
+        try expect(operation.failures.isEmpty, "Folder download failed: \(operation.failures)")
+        try expect(try Data(contentsOf: download.appending(path: relative)) == (overwrite ? payload : untouched),
+                   "Folder download did not respect the overwrite setting")
+        files.remote.browser.directoryOperation = nil
+    }
+    try expect(manager.fileExists(atPath: download.appending(path: "nested quiét/empty").path),
+               "Folder download lost an empty nested directory")
+    if !isFTP {
+        let date = try manager.attributesOfItem(atPath: download.appending(path: relative).path)[.modificationDate] as? Date
+        try expect(date == oldTime, "SFTP download did not preserve the file modification date")
+    }
+
+    let remoteOnly = remoteProject.appending(path: "nested quiét/remote-only.txt")
+    try payload.write(to: remoteOnly)
+    let ignored = remoteProject.appending(path: "nested quiét/cache.log")
+    try payload.write(to: ignored)
+    let conflict = remoteProject.appending(path: "collision")
+    try manager.createDirectory(at: conflict, withIntermediateDirectories: false)
+    try payload.write(to: conflict.appending(path: "child.txt"))
+    try payload.write(to: download.appending(path: "collision"))
+    let orphanTree = download.appending(path: "orphan/nested")
+    try manager.createDirectory(at: orphanTree, withIntermediateDirectories: true)
+    try payload.write(to: orphanTree.appending(path: "remove.txt"))
+    let retained = download.appending(path: "keep-local.txt")
+    try payload.write(to: retained)
+    if !isFTP {
+        try manager.createSymbolicLink(at: remoteProject.appending(path: "link.txt"), withDestinationURL: remoteOnly)
+    }
+    await files.local.navigateTo(download.path)
+    await files.remote.navigateTo(isFTP ? "/work/project" : remoteProject.path)
+
+    files.synchronizeDirectories()
+    let sync = try unwrap(files.remote.browser.directoryOperation, "Sync did not open")
+    sync.options.direction = .download
+    sync.options.criteria = isFTP ? .size : .both
+    sync.options.exclude += ", *.log"
+    sync.options.deleteOrphans = true
+    sync.compare()
+    try await waitForDirectoryOperation(sync, phase: .review)
+    try expect(sync.items.contains { $0.path == relative && $0.action == .identical } &&
+               sync.selection.contains("nested quiét/remote-only.txt"),
+               "The reverse sync did not compare or select remote files correctly")
+    try expect(sync.items.contains { $0.path == "collision" && $0.action == .conflict } &&
+               !sync.items.contains { $0.path.hasPrefix("collision/") || $0.path.hasSuffix(".log") },
+               "The sync preview did not prune conflicts and exclusions")
+    if !isFTP {
+        try expect(sync.items.contains { $0.path == "link.txt" && $0.action == .conflict },
+                   "Symbolic links should be reported as conflicts")
+    }
+    try expect(!sync.selection.contains("keep-local.txt") &&
+               sync.items.contains { $0.path == "keep-local.txt" && $0.action == .delete },
+               "Orphans must require explicit selection")
+    for item in sync.items where item.action == .delete && item.path.hasPrefix("orphan") {
+        sync.selection.insert(item.path)
+    }
+    sync.start()
+    try await waitForDirectoryOperation(sync, phase: .finished)
+    try expect(sync.deleted == 3 && sync.completedFiles == 1 && sync.failures.isEmpty,
+               "The sync did not apply the reviewed plan: \(sync.failures)")
+    try expect(try Data(contentsOf: download.appending(path: "nested quiét/remote-only.txt")) == payload &&
+               manager.fileExists(atPath: retained.path) && !manager.fileExists(atPath: download.appending(path: "orphan").path),
+               "Sync must preserve unchecked files and delete selected directories deepest first")
+
+    sync.compare()
+    try await waitForDirectoryOperation(sync, phase: .review)
+    try expect(sync.selection.isEmpty, "Recomparison proposed unchanged files")
+    files.remote.browser.directoryOperation = nil
 }
 
 private func unwrap<T>(_ value: T?, _ message: String) throws -> T {

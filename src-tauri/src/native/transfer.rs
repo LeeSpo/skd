@@ -215,7 +215,7 @@ pub fn native_transfer_queue() -> Arc<NativeTransferQueue> {
     QUEUE
         .get_or_init(|| {
             Arc::new(NativeTransferQueue {
-                inner: Arc::new(TransferQueue::default()),
+                inner: Arc::new(TransferQueue::native()),
             })
         })
         .clone()
@@ -258,8 +258,8 @@ impl NativeTransferQueue {
         Ok(())
     }
 
-    /// Returns the id of every accepted transfer. `events` receives one callback
-    /// per finished job.
+    /// Returns the ID of every accepted transfer. `events` receives progress,
+    /// state changes, and one terminal outcome per job.
     pub async fn enqueue(
         &self,
         inputs: Vec<NativeTransferInput>,

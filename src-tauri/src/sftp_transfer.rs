@@ -511,22 +511,24 @@ async fn upload_cancellable(
     remote_path: &str,
     progress: Option<&ProgressCallback>,
     cancel: &CancellationToken,
+    exclusive: bool,
 ) -> Result<u64> {
     let mut local = interrupt(cancel, tokio::fs::File::open(local_path)).await??;
     let total = interrupt(cancel, local.metadata())
         .await?
         .ok()
         .map(|m| m.len());
-    let handle = interrupt(
-        cancel,
-        session.raw.open(
-            remote_path,
-            OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
-            FileAttributes::default(),
-        ),
-    )
-    .await??
-    .handle;
+    let mut flags = OpenFlags::CREATE | OpenFlags::WRITE;
+    let mut attrs = FileAttributes::default();
+    if exclusive {
+        flags |= OpenFlags::EXCLUDE;
+        attrs.permissions = Some(0o600);
+    } else {
+        flags |= OpenFlags::TRUNCATE;
+    }
+    let handle = interrupt(cancel, session.raw.open(remote_path, flags, attrs))
+        .await??
+        .handle;
     let mut reporter = Reporter::new(progress, total);
     let result = async {
         let bytes = upload_via_raw(session, &handle, &mut local, &mut reporter, cancel).await?;
@@ -553,9 +555,125 @@ pub async fn transfer(
     interrupt(cancel, channel.request_subsystem(true, "sftp")).await??;
     let sftp = TransferSession::new(channel.into_stream(), cancel).await?;
     if upload {
-        upload_cancellable(&sftp, local_path, remote_path, progress, cancel).await
+        upload_cancellable(&sftp, local_path, remote_path, progress, cancel, false).await
     } else {
         download_cancellable(&sftp, remote_path, local_path, progress, cancel).await
+    }
+}
+
+/// Folder operations may replace an existing file. Publish the destination only
+/// after the complete file arrives, so cancellation cannot truncate the original.
+#[cfg(feature = "native-prototype")]
+pub(crate) async fn transfer_staged(
+    handle: &russh::client::Handle<crate::ssh::Client>,
+    upload: bool,
+    local_path: &str,
+    remote_path: &str,
+    staging_name: &str,
+    progress: Option<&ProgressCallback>,
+    cancel: &CancellationToken,
+) -> Result<u64> {
+    let channel = interrupt(cancel, handle.channel_open_session()).await??;
+    interrupt(cancel, channel.request_subsystem(true, "sftp")).await??;
+    let sftp = TransferSession::new(channel.into_stream(), cancel).await?;
+    if upload {
+        use russh_sftp::client::error::Error as SftpError;
+        let existing = match interrupt(cancel, sftp.raw.lstat(remote_path)).await? {
+            Ok(attrs) if attrs.attrs.is_symlink() || attrs.attrs.is_dir() => {
+                return Err(anyhow!("The destination is a symbolic link or directory"))
+            }
+            Ok(attrs) => Some(attrs.attrs),
+            Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile => None,
+            Err(error) => return Err(error.into()),
+        };
+        let parent = remote_path
+            .rsplit_once('/')
+            .map_or("", |(parent, _)| parent);
+        let staged = format!("{parent}/{staging_name}");
+        let result = async {
+            let bytes =
+                upload_cancellable(&sftp, local_path, &staged, progress, cancel, true).await?;
+            let permissions = existing
+                .as_ref()
+                .and_then(|attrs| attrs.permissions)
+                .map(|mode| mode & 0o777);
+            let modified = tokio::fs::metadata(local_path)
+                .await
+                .ok()
+                .and_then(|attrs| {
+                    let seconds = attrs
+                        .modified()
+                        .ok()?
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()?
+                        .as_secs();
+                    u32::try_from(seconds).ok()
+                });
+            if permissions.is_some() || modified.is_some() {
+                interrupt(
+                    cancel,
+                    sftp.raw.setstat(
+                        &staged,
+                        FileAttributes {
+                            permissions,
+                            atime: existing.and_then(|attrs| attrs.atime).or(modified),
+                            mtime: modified,
+                            ..FileAttributes::default()
+                        },
+                    ),
+                )
+                .await??;
+            }
+            interrupt(cancel, std::future::ready(())).await?;
+            // Once requested, let the rename settle so the final state is known.
+            sftp.replace(&staged, remote_path).await?;
+            Ok(bytes)
+        }
+        .await;
+        if result.is_err() {
+            let _ = tokio::time::timeout(CLEANUP_TIMEOUT, sftp.raw.remove(&staged)).await;
+        }
+        result
+    } else {
+        let target = std::path::Path::new(local_path);
+        let staged = target.with_file_name(staging_name);
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        options.open(&staged).await?;
+        let result = async {
+            let modified = interrupt(cancel, sftp.raw.stat(remote_path))
+                .await?
+                .ok()
+                .and_then(|attrs| attrs.attrs.mtime);
+            let staged_path = staged
+                .to_str()
+                .ok_or_else(|| anyhow!("Invalid destination path"))?;
+            let bytes =
+                download_cancellable(&sftp, remote_path, staged_path, progress, cancel).await?;
+            if let Some(seconds) = modified {
+                let file = tokio::fs::File::open(&staged).await?;
+                let time = std::time::UNIX_EPOCH + Duration::from_secs(seconds.into());
+                file.into_std()
+                    .await
+                    .set_times(std::fs::FileTimes::new().set_modified(time))?;
+            }
+            match tokio::fs::symlink_metadata(target).await {
+                Ok(attrs) if !attrs.is_file() => {
+                    return Err(anyhow!("The destination is a symbolic link or directory"))
+                }
+                Ok(attrs) => tokio::fs::set_permissions(&staged, attrs.permissions()).await?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error.into()),
+            }
+            interrupt(cancel, std::future::ready(())).await?;
+            tokio::fs::rename(&staged, target).await?;
+            Ok(bytes)
+        }
+        .await;
+        if result.is_err() {
+            let _ = tokio::fs::remove_file(&staged).await;
+        }
+        result
     }
 }
 
@@ -567,42 +685,49 @@ pub(crate) async fn replace_existing(
 ) -> Result<()> {
     let channel = handle.channel_open_session().await?;
     channel.request_subsystem(true, "sftp").await?;
-    let session = TransferSession::new(channel.into_stream(), &CancellationToken::new()).await?;
-    if session.posix_rename {
-        #[derive(Serialize)]
-        struct Paths<'a> {
-            oldpath: &'a str,
-            newpath: &'a str,
-        }
-        let paths = russh_sftp::ser::to_bytes(&Paths {
-            oldpath: staged,
-            newpath: target,
-        })?;
-        match session
-            .raw
-            .extended("posix-rename@openssh.com", paths.to_vec())
-            .await?
-        {
-            russh_sftp::protocol::Packet::Status(status)
-                if status.status_code == StatusCode::Ok =>
-            {
-                Ok(())
+    TransferSession::new(channel.into_stream(), &CancellationToken::new())
+        .await?
+        .replace(staged, target)
+        .await
+}
+
+#[cfg(feature = "native-prototype")]
+impl TransferSession {
+    async fn replace(&self, staged: &str, target: &str) -> Result<()> {
+        if self.posix_rename {
+            #[derive(Serialize)]
+            struct Paths<'a> {
+                oldpath: &'a str,
+                newpath: &'a str,
             }
-            russh_sftp::protocol::Packet::Status(status) => Err(anyhow!(
-                "Could not replace the remote file: {}",
-                status.error_message
-            )),
-            _ => Err(anyhow!("Unexpected SFTP response while replacing the file")),
+            let paths = russh_sftp::ser::to_bytes(&Paths {
+                oldpath: staged,
+                newpath: target,
+            })?;
+            match self
+                .raw
+                .extended("posix-rename@openssh.com", paths.to_vec())
+                .await?
+            {
+                russh_sftp::protocol::Packet::Status(status)
+                    if status.status_code == StatusCode::Ok =>
+                {
+                    Ok(())
+                }
+                russh_sftp::protocol::Packet::Status(status) => Err(anyhow!(
+                    "Could not replace the remote file: {}",
+                    status.error_message
+                )),
+                _ => Err(anyhow!("Unexpected SFTP response while replacing the file")),
+            }
+        } else {
+            // Some servers support replacing a file with ordinary rename. If the
+            // server refuses, retain the original and report the failure.
+            self.raw.rename(staged, target).await.map_err(|error| {
+                anyhow!("The server would not replace the remote file: {error}")
+            })?;
+            Ok(())
         }
-    } else {
-        // Some servers support replacing a file with ordinary rename. If the
-        // server refuses, retain the original and report the failure.
-        session
-            .raw
-            .rename(staged, target)
-            .await
-            .map_err(|error| anyhow!("The server would not replace the remote file: {error}"))?;
-        Ok(())
     }
 }
 

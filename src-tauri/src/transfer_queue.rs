@@ -177,6 +177,8 @@ struct State {
 pub struct TransferQueue {
     state: Mutex<State>,
     sink: Mutex<Option<Sink>>,
+    #[cfg(feature = "native-prototype")]
+    protect_directory_transfers: bool,
 }
 fn now() -> u64 {
     SystemTime::now()
@@ -197,10 +199,29 @@ impl Default for TransferQueue {
         Self {
             state: Mutex::new(State::default()),
             sink: Mutex::new(None),
+            #[cfg(feature = "native-prototype")]
+            protect_directory_transfers: false,
         }
     }
 }
 impl TransferQueue {
+    #[cfg(feature = "native-prototype")]
+    pub fn native() -> Self {
+        Self {
+            protect_directory_transfers: true,
+            ..Self::default()
+        }
+    }
+
+    fn stages(&self, source: Source) -> bool {
+        #[cfg(feature = "native-prototype")]
+        if self.protect_directory_transfers {
+            return matches!(source, Source::Directory | Source::Sync);
+        }
+        let _ = source;
+        false
+    }
+
     pub fn set_sink(&self, sink: Sink) {
         *self.sink.lock().unwrap() = Some(sink);
     }
@@ -490,7 +511,11 @@ impl TransferQueue {
             source_path: i.source_path,
             destination_path: i.destination_path,
             total_bytes: item.total_bytes,
-            source: Source::Browser,
+            source: if self.stages(i.source) {
+                i.source
+            } else {
+                Source::Browser
+            },
             owner_id: None,
         };
         Ok(self.enqueue(vec![input], window, None, None)?.remove(0).id)
@@ -598,6 +623,26 @@ impl TransferQueue {
                     connection_id = request.connection_id,
                     "transfer started"
                 );
+                #[cfg(feature = "native-prototype")]
+                if queue.stages(request.source) {
+                    let result = match new_id() {
+                        Ok(name) => {
+                            sftp_transfer::transfer_staged(
+                                &session,
+                                request.direction == Direction::Upload,
+                                local,
+                                remote,
+                                &format!(".skd-{name}"),
+                                Some(&report),
+                                &cancel,
+                            )
+                            .await
+                        }
+                        Err(error) => Err(error),
+                    };
+                    queue.finish(&id, result);
+                    continue;
+                }
                 let result = sftp_transfer::transfer(
                     &session,
                     request.direction == Direction::Upload,
@@ -617,7 +662,8 @@ impl TransferQueue {
             return;
         };
         let item = s.items.iter_mut().find(|i| i.input.id == id).unwrap();
-        let outcome = if job.cancel.is_cancelled() {
+        let committed = self.stages(job.request.source) && result.is_ok();
+        let outcome = if job.cancel.is_cancelled() && !committed {
             Outcome {
                 status: Status::Cancelled,
                 bytes_transferred: None,

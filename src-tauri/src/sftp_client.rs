@@ -2,6 +2,7 @@ use anyhow::Result;
 use russh::*;
 
 use russh_sftp::client::SftpSession;
+use russh_sftp::protocol::FileAttributes;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -211,8 +212,25 @@ impl StandaloneSftpClient {
             .metadata(path)
             .await
             .map_err(|e| anyhow::anyhow!("Failed to stat '{}': {}", path, e))?;
+        Ok(Self::entry_from_metadata(path, attrs))
+    }
 
-        Ok(FileEntry {
+    #[cfg(feature = "native-prototype")]
+    pub(crate) async fn lstat(&self, path: &str) -> Result<Option<FileEntry>> {
+        use russh_sftp::{client::error::Error, protocol::StatusCode};
+        let sftp = self
+            .sftp
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("SFTP session not connected"))?;
+        match sftp.symlink_metadata(path).await {
+            Ok(attrs) => Ok(Some(Self::entry_from_metadata(path, attrs))),
+            Err(Error::Status(status)) if status.status_code == StatusCode::NoSuchFile => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn entry_from_metadata(path: &str, attrs: FileAttributes) -> FileEntry {
+        FileEntry {
             name: path.rsplit('/').next().unwrap_or(path).to_string(),
             size: attrs.size.unwrap_or(0),
             modified: attrs.mtime.map(|t| chrono_from_unix_timestamp(t as u64)),
@@ -225,7 +243,7 @@ impl StandaloneSftpClient {
             } else {
                 FileEntryType::File
             },
-        })
+        }
     }
 
     /// Every entry under `path`, breadth-first, with paths relative to `path`.

@@ -92,6 +92,10 @@ struct FileBrowserPanel: View {
                 }
             }
         }
+        .sheet(item: Binding(get: { filePanel == nil ? model.directoryOperation : nil },
+                             set: { if filePanel == nil { model.directoryOperation = $0 } })) { operation in
+            DirectoryOperationSheet(operation: operation) { model.directoryOperation = nil }
+        }
     }
 
     // MARK: - Chrome
@@ -141,9 +145,7 @@ struct FileBrowserPanel: View {
             iconButton("Refresh", .refresh, disabled: model.isLoading) {
                 Task { await model.refresh() }
             }
-            if filePanel?.onUpload != nil {
-                iconButton("Upload files", .upload) { chooseUpload(folders: false) }
-            } else if filePanel == nil && model.capabilities.transfer {
+            if filePanel?.onUpload != nil || (filePanel == nil && model.capabilities.transfer) {
                 Menu {
                     Button("Upload files") { chooseUpload(folders: false) }
                     Button("Upload folder") { chooseUpload(folders: true) }
@@ -332,7 +334,7 @@ struct FileBrowserPanel: View {
                 guard let onUpload = filePanel.onUpload else { return false }
                 Task { await onUpload(urls, .finder) }
             } else {
-                Task { await model.upload(urls: urls) }
+                Task { await model.requestUpload(urls, source: .finder) }
             }
             return true
         }
@@ -365,7 +367,7 @@ struct FileBrowserPanel: View {
                 .onChange(of: editing) { _, focused in
                     if !focused, model.renaming == entry.path { commitRename(entry) }
                 }
-        } else if let filePanel, !entry.isDirectory {
+        } else if let filePanel {
             fileName(entry).draggable(filePanel.dragPayload(entry))
         } else {
             fileName(entry)
@@ -412,10 +414,10 @@ struct FileBrowserPanel: View {
             }
             Divider()
         }
-        if let filePanel, let transfer = filePanel.onTransfer, entries.contains(where: { !$0.isDirectory }) {
+        if let filePanel, let transfer = filePanel.onTransfer, !entries.isEmpty {
             Button(filePanel.transferLabel) { Task { await transfer(entries) } }
             Divider()
-        } else if filePanel == nil && model.capabilities.transfer && entries.contains(where: { !$0.isDirectory }) {
+        } else if filePanel == nil && model.capabilities.transfer && !entries.isEmpty {
             Button(entries.count > 1 ? "Download \(entries.count) Selected" : "Download") {
                 chooseDownloadDestination(entries)
             }
@@ -503,9 +505,9 @@ struct FileBrowserPanel: View {
         guard panel.runModal() == .OK else { return }
         let urls = panel.urls
         if let onUpload = filePanel?.onUpload {
-            Task { await onUpload(urls, .browser) }
+            Task { await onUpload(urls, folders ? .directory : .browser) }
         } else {
-            Task { await model.upload(urls: urls, source: folders ? .directory : .browser) }
+            Task { await model.requestUpload(urls, source: folders ? .directory : .browser) }
         }
     }
 
@@ -516,7 +518,7 @@ struct FileBrowserPanel: View {
         panel.canCreateDirectories = true
         panel.prompt = "Download"
         guard panel.runModal() == .OK, let directory = panel.url else { return }
-        Task { await model.download(entries, into: directory) }
+        Task { await model.requestDownload(entries, into: directory) }
     }
 
     // MARK: - Delete dialog

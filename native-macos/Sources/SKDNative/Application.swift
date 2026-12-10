@@ -333,6 +333,10 @@ package final class WorkspaceWindow: NSWindow {
         let shift = modifiers.contains(.shift)
         let key = event.charactersIgnoringModifiers?.lowercased()
 
+        if shift, key == "s", let files = workspace?.activeFilePage, files.status == .connected {
+            files.synchronizeDirectories()
+            return true
+        }
         if event.keyCode == 42 {
             workspace?.split(right: !shift)
             return true

@@ -96,6 +96,14 @@ impl NativeSftp {
             .map_err(NativeSshError::failed)
     }
 
+    pub async fn lstat(&self, path: String) -> Result<Option<NativeFileEntry>, NativeSshError> {
+        self.inner
+            .lstat(&path)
+            .await
+            .map(|entry| entry.map(Into::into))
+            .map_err(NativeSshError::failed)
+    }
+
     pub async fn list_recursive(
         &self,
         path: String,

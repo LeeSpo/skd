@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Observation
 
@@ -213,6 +214,10 @@ package final class SftpSession: RemoteSession, FileSystemAdapter {
         try await current { RemoteEntry(try await $0.stat(path: path), path: path) }
     }
 
+    func entryIfPresent(_ path: String) async throws -> RemoteEntry? {
+        try await current { try await $0.lstat(path: path).map { RemoteEntry($0, path: path) } }
+    }
+
     package func listRecursive(_ path: String, maxDepth: Int) async throws -> [RecursiveEntry] {
         try await current { sftp in
             try await sftp.listRecursive(path: path, maxDepth: UInt32(clamping: max(0, maxDepth)))
@@ -376,6 +381,14 @@ package final class LocalSession: RemoteSession, FileSystemAdapter {
         try await detached { try Self.entry(of: path, name: RemotePath.name(of: path)) }
     }
 
+    func removeEmptyDirectory(_ path: String) async throws {
+        try await detached {
+            guard rmdir(path) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        }
+    }
+
     package func listRecursive(_ path: String, maxDepth: Int) async throws -> [RecursiveEntry] {
         try await walk(path, maxDepth: maxDepth)
     }
@@ -500,6 +513,25 @@ package final class TransferBinding {
         guard !closed else { return }
         pendingCancels.insert(id)
         schedule()
+    }
+
+    /// Waits for this operation's job independently of the ordinary browser submissions.
+    func run(_ input: NativeTransferInput, isCancelled: () -> Bool,
+             progress: (NativeTransferItem) -> Void) async throws -> NativeTransferOutcome {
+        let (events, continuation) = AsyncStream<(NativeTransferItem, NativeTransferOutcome?)>
+            .makeStream()
+        let observer = TransferJobObserver { item, outcome in
+            continuation.yield((item, outcome))
+            if outcome != nil { continuation.finish() }
+        }
+        let ids = try await queue.enqueue(inputs: [input], events: observer)
+        guard let id = ids.first else { throw RemoteSessionError.closed }
+        if isCancelled() { _ = queue.cancel(id: id) }
+        for await (item, outcome) in events {
+            progress(item)
+            if let outcome { return outcome }
+        }
+        throw CancellationError()
     }
 
     /// Unbinds and cancels the connection's jobs; the queue keeps the history.

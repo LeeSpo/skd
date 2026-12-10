@@ -625,6 +625,16 @@ impl SftpHandler for FsHandler {
                 .await
                 .map_err(|error| io_status(&error))?;
         }
+        if let Some(seconds) = attrs.mtime {
+            let modified = std::time::UNIX_EPOCH + Duration::from_secs(seconds.into());
+            let file = tokio::fs::File::open(&path)
+                .await
+                .map_err(|error| io_status(&error))?;
+            file.into_std()
+                .await
+                .set_times(std::fs::FileTimes::new().set_modified(modified))
+                .map_err(|error| io_status(&error))?;
+        }
         Ok(ok_status(id))
     }
 

@@ -188,8 +188,12 @@ package final class DualPaneModel {
     }
 
     package func transfer(from side: Side, entries: [RemoteEntry]? = nil) async {
-        let files = (entries ?? panel(side).getSelectedEntries()).filter { !$0.isDirectory }
+        let files = entries ?? panel(side).getSelectedEntries()
         guard status == .connected, !files.isEmpty else { return }
+        if files.contains(where: \.isDirectory) {
+            presentDirectoryOperation(direction: side == .local ? .upload : .download, targets: files)
+            return
+        }
         if side == .local {
             await upload(files.map { URL(fileURLWithPath: $0.path) }, source: .browser)
         } else {
@@ -211,11 +215,13 @@ package final class DualPaneModel {
         let local = LocalSession()
         var files: [RemoteEntry] = []
         for url in urls where url.isFileURL {
-            if let entry = try? await local.stat(url.path), !entry.isDirectory { files.append(entry) }
+            if let entry = try? await local.stat(url.path) { files.append(entry) }
         }
         guard self.generation == generation, status == .connected else { return }
         if files.isEmpty {
-            remote.browser.showError("Select files to transfer.")
+            remote.browser.showError("Select files or folders to transfer.")
+        } else if files.contains(where: \.isDirectory) {
+            presentDirectoryOperation(direction: .upload, targets: files, remotePath: destination)
         } else if isFTP {
             ftpQueue.enqueue(files.map { file in
                 input(direction: .upload, file: file, destination: RemotePath.join(destination, file.name), source: source)
@@ -224,6 +230,19 @@ package final class DualPaneModel {
             await remote.browser.upload(urls: files.map { URL(fileURLWithPath: $0.path) },
                                         source: source, destination: destination)
         }
+    }
+
+    package func synchronizeDirectories() {
+        presentDirectoryOperation(direction: .upload, targets: [])
+    }
+
+    private func presentDirectoryOperation(direction: NativeDirection, targets: [RemoteEntry],
+                                           remotePath: String? = nil) {
+        guard status == .connected, let localSession = local.browser.adapter as? LocalSession else { return }
+        remote.browser.presentDirectoryOperation(
+            local: localSession, localPath: local.getCurrentPath(), remotePath: remotePath ?? remote.getCurrentPath(),
+            direction: direction, targets: targets, ftpQueue: isFTP ? ftpQueue : nil,
+            connectionName: name, localBrowser: local.browser)
     }
 
     private func input(direction: NativeDirection, file: RemoteEntry, destination: String,

@@ -90,6 +90,10 @@ struct DualPanePage: View {
         .font(.system(size: 13))
         .foregroundStyle(colors.foreground)
         .background(Color(nsColor: colors.background))
+        .sheet(item: Binding(get: { model.remote.browser.directoryOperation },
+                             set: { model.remote.browser.directoryOperation = $0 })) { operation in
+            DirectoryOperationSheet(operation: operation) { model.remote.browser.directoryOperation = nil }
+        }
         .task {
             guard !model.isFTP else { return }
             if model.status == .connected {
@@ -118,6 +122,11 @@ struct DualPanePage: View {
                 Task { await model.transfer(from: .remote) }
             } label: { Label("Download", systemImage: "arrow.left") }
             .disabled(!canTransfer(.remote))
+            Button {
+                model.synchronizeDirectories()
+            } label: { Label("Synchronize Folders", systemImage: "arrow.triangle.2.circlepath") }
+            .disabled(model.status != .connected)
+            .help("Synchronize Folders (⇧⌘S)")
             Spacer()
             if model.status == .disconnected {
                 Button("Reconnect", action: reconnect)
@@ -133,7 +142,7 @@ struct DualPanePage: View {
     }
 
     private func canTransfer(_ side: DualPaneModel.Side) -> Bool {
-        model.status == .connected && model.panel(side).getSelectedEntries().contains { !$0.isDirectory }
+        model.status == .connected && !model.panel(side).getSelectedEntries().isEmpty
     }
 
     private func panel(_ side: DualPaneModel.Side, colors: ChromeColors) -> some View {
@@ -151,7 +160,7 @@ struct DualPanePage: View {
             onUpload: local ? nil : { await model.upload($0, source: $1) },
             dragPayload: { entry in
                 let selected = handle.getSelectedEntries()
-                let files = selected.contains(entry) ? selected.filter { !$0.isDirectory } : [entry]
+                let files = selected.contains(entry) ? selected : [entry]
                 return FilePanelDrag(tab: model.id, fromLocal: local, paths: files.map(\.path))
             })
         return FilePanel(title: local ? "Local" : "\(model.name) · \(model.request.protocolName)",
@@ -159,7 +168,7 @@ struct DualPanePage: View {
             guard model.status == .connected, payload.tab == model.id, payload.fromLocal != local else { return false }
             let source: DualPaneModel.Side = payload.fromLocal ? .local : .remote
             let paths = Set(payload.paths)
-            let entries = model.panel(source).browser.entries.filter { paths.contains($0.path) && !$0.isDirectory }
+            let entries = model.panel(source).browser.entries.filter { paths.contains($0.path) }
             guard !entries.isEmpty else { return false }
             model.activeSide = side
             Task { await model.transfer(from: source, entries: entries) }

@@ -48,6 +48,7 @@ package final class FileBrowserModel {
     /// carries the outcome.
     package private(set) var message: String?
     package private(set) var tree = FileTreeModel()
+    package var directoryOperation: DirectoryOperation?
 
     @ObservationIgnored private var loadGeneration = 0
     @ObservationIgnored private var attachmentGeneration = 0
@@ -111,6 +112,8 @@ package final class FileBrowserModel {
         // The Rust queue watches the SSH transport. Detaching a browser releases
         // its SFTP channel without cancelling the SSH tab's queued jobs.
         transferBinding = nil
+        directoryOperation?.cancel()
+        directoryOperation = nil
         let previous = adapter
         adapter = nil
         entries = []
@@ -444,6 +447,70 @@ package final class FileBrowserModel {
     }
 
     // MARK: - Transfers
+
+    func presentDirectoryOperation(local: LocalSession, localPath: String, remotePath: String,
+                                   direction: NativeDirection = .upload, targets: [RemoteEntry] = [],
+                                   ftpQueue: FtpTransferQueue? = nil, connectionName: String? = nil,
+                                   localBrowser: FileBrowserModel? = nil) {
+        guard directoryOperation == nil, let adapter else { return }
+        let sftp = adapter as? SftpSession
+        let ftp = adapter as? FtpSession
+        guard let id = sftp?.connectionId ?? ftp?.connectionId, sftp != nil || ftpQueue != nil else { return }
+        directoryOperation = DirectoryOperation(
+            local: local, localPath: localPath, remote: adapter, remotePath: remotePath,
+            connectionID: id, connectionName: sftp?.connectionName ?? connectionName,
+            direction: direction, targets: targets,
+            runFile: { [weak self, weak ftpQueue] input, operation in
+                guard let self, self.adapter === adapter else { throw RemoteSessionError.stale }
+                if operation.cancellationRequested { throw CancellationError() }
+                if let sftp {
+                    let binding = try await self.binding(for: sftp)
+                    if operation.cancellationRequested { throw CancellationError() }
+                    return try await binding.run(input, isCancelled: { operation.cancellationRequested },
+                                                 progress: operation.updateProgress)
+                }
+                guard let ftpQueue else { throw RemoteSessionError.closed }
+                return try await ftpQueue.run(input)
+            },
+            cancelFile: { [weak ftpQueue] id in
+                if let ftpQueue { ftpQueue.cancel(id) }
+                else { _ = nativeTransferQueue().cancel(id: id) }
+            },
+            refresh: { [weak self, weak localBrowser] in
+                if let self, self.adapter === adapter, !self.isLoading { await self.refresh() }
+                if let localBrowser, localBrowser.adapter === local, !localBrowser.isLoading {
+                    await localBrowser.refresh()
+                }
+            })
+    }
+
+    func requestUpload(_ urls: [URL], source: NativeTransferSource) async {
+        guard let sftp = adapter as? SftpSession else { return }
+        let destination = currentPath
+        let local = LocalSession()
+        var entries: [RemoteEntry] = []
+        var failed: [String] = []
+        for url in urls where url.isFileURL {
+            do { entries.append(try await local.stat(url.path)) }
+            catch { failed.append(url.lastPathComponent) }
+        }
+        guard adapter === sftp else { return }
+        if entries.contains(where: \.isDirectory) {
+            presentDirectoryOperation(local: local, localPath: "/", remotePath: destination, targets: entries)
+        } else {
+            await upload(urls: entries.map { URL(fileURLWithPath: $0.path) }, source: source, destination: destination)
+        }
+        if adapter === sftp, !failed.isEmpty { showError("Could not read \(failed.joined(separator: ", "))") }
+    }
+
+    package func requestDownload(_ targets: [RemoteEntry], into directory: URL) async {
+        if targets.contains(where: \.isDirectory) {
+            presentDirectoryOperation(local: LocalSession(), localPath: directory.path, remotePath: currentPath,
+                                      direction: .download, targets: targets)
+        } else {
+            await download(targets, into: directory)
+        }
+    }
 
     /// Uploads what Finder dropped, or what the upload panel returned. Files go
     /// through the transfer queue when the adapter has one, so they show up
