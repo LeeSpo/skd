@@ -102,7 +102,8 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     package func windowDidExitFullScreen(_ notification: Notification) { window?.positionTrafficLights() }
 
     package func windowShouldClose(_ sender: NSWindow) -> Bool {
-        workspace.confirmClosingBusySessions(.closeTabs)
+        if !workspace.closeActiveTab() { NSApp.terminate(nil) }
+        return false
     }
 
     package func windowWillClose(_ notification: Notification) { workspace.closeAll() }

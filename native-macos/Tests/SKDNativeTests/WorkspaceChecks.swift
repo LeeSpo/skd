@@ -164,11 +164,14 @@ func busyTerminalSessionsRequireConfirmation() async throws {
 
     let ssh = try unwrap(workspace.activeTab, "SSH did not create a tab")
     let pane = try unwrap(ssh.pane, "SSH did not create a terminal")
+    let delegate = AppDelegate(workspace: workspace)
+    let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
     try await waitFor("The SSH terminal did not connect") { workspace.activeTab?.status == .connected }
     try expect(workspace.sendToActiveTerminal("sleep 2"), "The SSH terminal did not accept input")
     try await waitFor("The real SSH shell emitted no command-start event") { pane.isCommandRunning }
-    try expect(workspace.closeActiveTab() && workspace.activeTab?.id == ssh.id,
-               "Cancelling Close must retain the active tab and consume the action")
+    try expect(!delegate.windowShouldClose(window) && workspace.activeTab?.id == ssh.id,
+               "Cancelling a red-button close must retain the active tab and window")
     try expect(prompts.count == 1 && prompts.last?.0 == .closeTabs && prompts.last?.1 == 1,
                "Closing a busy tab must ask once")
     try await waitFor("The real SSH shell emitted no command-finish event") { !pane.isCommandRunning }
@@ -179,13 +182,13 @@ func busyTerminalSessionsRequireConfirmation() async throws {
     pane.terminal.feed(text: "\u{1b}]633;P;Cwd=/tmp\u{7}\u{1b}]633;D;\u{7}")
     workspace.openLocalTerminal()
     try await waitFor("The local terminal did not connect") { workspace.activeTab?.status == .connected }
-    try expect(workspace.closeActiveTab() && prompts.count == 1 && pane.isCommandRunning,
-               "An idle tab must close without prompting or clearing another session's state")
+    try expect(!delegate.windowShouldClose(window) && workspace.activeTab?.id == ssh.id
+               && prompts.count == 1 && pane.isCommandRunning,
+               "The red button must close only the active idle tab without prompting for the busy background tab")
 
     // Keep the SSH session on a background page when quitting.
     workspace.openLocalTerminal()
     let app = NSApplication.shared
-    let delegate = AppDelegate(workspace: workspace)
     try expect(delegate.applicationShouldTerminate(app) == .terminateCancel,
                "Cancelling Quit must keep all sessions")
     try expect(prompts.count == 2 && prompts.last?.0 == .quit && prompts.last?.1 == 1,
@@ -232,6 +235,26 @@ func busyTerminalSessionsRequireConfirmation() async throws {
     workspace.closeOtherTabs(groupId: group.id, tabId: local.id)
     try expect(prompts.count == promptCount + 4 && group.tabs.map(\.id) == [local.id] && !pane.isCommandRunning,
                "Confirming Close Other Tabs must keep the selected tab and reset closed command state")
+    try expect(!delegate.windowShouldClose(window) && !workspace.hasAnyTabs,
+               "The red button must leave the window open after closing the final tab")
+
+    let previousDelegate = app.delegate
+    let quitObserver = QuitRequestObserver()
+    app.delegate = quitObserver
+    defer { app.delegate = previousDelegate }
+    window.delegate = delegate
+    window.performClose(nil)
+    try expect(quitObserver.requests == 1, "The red button must request Quit when the workspace is empty")
+}
+
+@MainActor
+private final class QuitRequestObserver: NSObject, NSApplicationDelegate {
+    private(set) var requests = 0
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        requests += 1
+        return .terminateCancel
+    }
 }
 
 @MainActor
