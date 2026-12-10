@@ -1,0 +1,514 @@
+import AppKit
+import Foundation
+import SwiftTerm
+import SwiftUI
+import SKDNative
+
+@MainActor
+func pagesGroupsAndTabsFollowTauri() throws {
+    let workspace = temporaryWorkspace()
+    workspace.container.frame = CGRect(x: 0, y: 0, width: 960, height: 600)
+    try expect(!workspace.hasAnyTabs, "A fresh workspace must start without tabs")
+    try expect(workspace.pages.count == 1 && workspace.groups.count == 1, "The default state is one page and one group")
+
+    workspace.openLocalTerminal()
+    try expect(workspace.hasAnyTabs, "The local terminal did not create a tab")
+    let firstGroup = workspace.activeGroup.id
+    try expect(workspace.activeGroup.tabs.count == 1, "An empty focused group must take the new tab")
+
+    workspace.split(right: true)
+    let rightGroup = workspace.activeGroup.id
+    try expect(rightGroup != firstGroup, "Splitting right did not create a group")
+    try expect(workspace.activePage.grid.leafIds == [firstGroup, rightGroup], "Right split order differs")
+    try expect(workspace.activeGroup.tabs.isEmpty, "A split must create an empty group")
+    workspace.split(right: false)
+    let downGroup = workspace.activeGroup.id
+    try expect(workspace.activePage.grid.leafIds == [firstGroup, rightGroup, downGroup],
+               "Splitting down must append the new pane inside the split")
+    workspace.container.layoutSubtreeIfNeeded()
+    let rightSplit = workspace.activePage.root as? NSSplitView
+    try expect(rightSplit?.arrangedSubviews.allSatisfy { $0.frame.width > 300 } == true, "A split collapsed a pane")
+
+    workspace.focus(index: 0)
+    try expect(workspace.activeGroup.id == firstGroup, "Focus did not move to the first group")
+    workspace.focus(groupId: downGroup)
+    workspace.openLocalTerminal()
+    try expect(workspace.activeGroup.tabs.count == 1, "The empty split must take the new tab")
+    try expect(workspace.pages.count == 1, "Filling an empty group must not open a page")
+
+    _ = workspace.closeActiveTab()
+    try expect(!workspace.activePage.grid.leafIds.contains(downGroup), "Closing the last tab must drop the group")
+    try expect(workspace.activePage.grid.leafIds.count == 2, "The split did not collapse")
+
+    workspace.focus(groupId: firstGroup)
+    workspace.openLocalTerminal()
+    try expect(workspace.pages.count == 2, "A tab in a non-empty group must open a new page")
+    try expect(workspace.activePageId == workspace.pages.last?.id, "The new page must become active")
+    try expect(workspace.sessions(of: workspace.activePage).count == 1, "The new page must show one session")
+
+    workspace.activatePage(workspace.pages[0].id)
+    let sourceGroup = workspace.activeGroup.id
+    let movedTab = workspace.activeTab?.id
+    let panesBeforeMove = workspace.activePage.grid.leafIds.count
+    workspace.moveActiveTabToNewGroup(right: true, first: false)
+    try expect(workspace.activeGroup.id != sourceGroup, "Moving a tab must focus the new group")
+    try expect(workspace.activeGroup.tabs.first?.id == movedTab, "The moved tab did not land in the new group")
+    try expect(workspace.groups[sourceGroup]?.tabs.isEmpty == true, "The source group must keep an empty pane")
+    try expect(workspace.activePage.grid.leafIds.count == panesBeforeMove + 1,
+               "Moving a tab must split its own group")
+    try expect(workspace.activePage.grid.leafIds.contains(workspace.activeGroup.id),
+               "The new group must belong to the page")
+
+    let empty = temporaryWorkspace()
+    try expect(!empty.closeActiveTab(), "Closing without a tab must report that nothing was closed")
+    for group in workspace.groups.values {
+        for tab in group.tabs { tab.pane?.disconnect() }
+    }
+}
+
+@MainActor
+private final class TerminalInputCapture: TerminalViewDelegate {
+    var bytes = Data()
+    func send(source: TerminalView, data: ArraySlice<UInt8>) { bytes.append(contentsOf: data) }
+    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {}
+    func setTerminalTitle(source: TerminalView, title: String) {}
+    func scrolled(source: TerminalView, position: Double) {}
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+    func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+}
+
+@MainActor
+func markedTextOnlySendsCommittedBytesToItsOwnTerminal() async throws {
+    let first = TerminalView(frame: CGRect(x: 0, y: 0, width: 480, height: 300))
+    let second = TerminalView(frame: first.frame)
+    let firstInput = TerminalInputCapture()
+    let secondInput = TerminalInputCapture()
+    first.terminalDelegate = firstInput
+    second.terminalDelegate = secondInput
+    let insertion = NSRange(location: NSNotFound, length: 0)
+
+    first.setMarkedText("nihao", selectedRange: NSRange(location: 5, length: 0), replacementRange: insertion)
+    try expect(first.hasMarkedText(), "AppKit did not keep marked text")
+    try expect(firstInput.bytes.isEmpty, "Marked text reached the terminal before commit")
+    first.insertText("你好", replacementRange: insertion)
+    second.insertText("世界", replacementRange: insertion)
+    for _ in 0..<30 {
+        if !firstInput.bytes.isEmpty && !secondInput.bytes.isEmpty { break }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try expect(!first.hasMarkedText(), "Marked text survived commit")
+    try expect(firstInput.bytes == Data("你好".utf8), "First pane did not receive exactly one UTF-8 commit")
+    try expect(secondInput.bytes == Data("世界".utf8), "Second pane did not receive exactly one UTF-8 commit")
+}
+
+@MainActor
+func focusChangeClearsOldComposition() throws {
+    let first = TerminalView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+    let second = TerminalView(frame: CGRect(x: 300, y: 0, width: 300, height: 200))
+    let window = WorkspaceWindow(contentRect: CGRect(x: 0, y: 0, width: 600, height: 200),
+                                 styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView?.addSubview(first)
+    window.contentView?.addSubview(second)
+    try expect(window.makeFirstResponder(first), "Cannot focus first terminal")
+    first.setMarkedText("nihao", selectedRange: NSRange(location: 5, length: 0),
+                        replacementRange: NSRange(location: NSNotFound, length: 0))
+    try expect(window.makeFirstResponder(second), "Cannot focus second terminal")
+    try expect(!first.hasMarkedText() && !second.hasMarkedText(), "Old terminal retained its composition")
+}
+
+@MainActor
+func chromeMatchesOriginalMaterialAndAssets() throws {
+    let window = WorkspaceWindow(contentRect: CGRect(x: 0, y: 0, width: 960, height: 600),
+                                 styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.installContent(EmptyView())
+    let layers = window.contentView?.subviews ?? []
+    guard layers.count == 2, let visualEffect = layers.first as? NSVisualEffectView else {
+        throw TestFailure(message: "The material must sit behind the content")
+    }
+    try expect(visualEffect.material == .sidebar, "Expected the original AppKit sidebar material")
+    try expect(visualEffect.blendingMode == .behindWindow, "Expected behind-window blending")
+    try expect(visualEffect.state == .followsWindowActiveState, "Expected AppKit to follow window activation")
+
+    let workspace = temporaryWorkspace()
+    workspace.appearance.attach(to: window)
+    try expect(window.appearance?.name == .darkAqua, "Dark theme did not reach AppKit")
+    workspace.appearance.theme = .light
+    try expect(window.appearance?.name == .aqua, "Light theme did not reach AppKit")
+    workspace.appearance.theme = .automatic
+    try expect(window.appearance == nil, "Automatic theme must inherit the system appearance")
+
+    let dark = ChromeColors(palette: .cupertino, dark: true)
+    let light = ChromeColors(palette: .cupertino, dark: false)
+    let reduced = ChromeColors(palette: .cupertino, dark: true, reduceTransparency: true)
+    let contrast = ChromeColors(palette: .cupertino, dark: false, increaseContrast: true)
+    try expect(dark.sidebarOpacity == 0.46 && light.sidebarOpacity == 0.58, "Sidebar tint differs from Tauri")
+    try expect(dark.sidebar == rgb(0x242426) && light.sidebar == rgb(0xeeeef0), "Sidebar tokens differ")
+    try expect(dark.terminalBackground == rgb(0x161618) && light.terminalBackground == rgb(0xffffff),
+               "Terminal backgrounds differ")
+    try expect(!reduced.usesMaterial && reduced.sidebarOpacity == 1, "Reduce Transparency needs an opaque sidebar")
+    try expect(!contrast.usesMaterial && contrast.sidebarOpacity == 1, "Increase Contrast needs an opaque sidebar")
+    try expect(ChromeIcon.allCases.allSatisfy { $0.image?.size == NSSize(width: 24, height: 24) },
+               "Missing or invalid Lucide SVG resource")
+}
+
+@MainActor
+func palettesDecodeEveryTauriVariant() throws {
+    let appearance = temporaryWorkspace().appearance
+    try expect(appearance.theme == .dark && appearance.palette == .system, "Defaults differ from Tauri")
+
+    let palettes = ChromeResources.appearance.palettes
+    try expect(Set(palettes.keys) == Set(ChromePalette.allCases.map(\.rawValue)),
+               "Appearance.json does not cover the five palettes")
+    try expect(palettes["system"]?.terminal == "vs-code-dark" && palettes["graphite"]?.terminal == "one-dark"
+               && palettes["midnight"]?.terminal == "tokyo-night" && palettes["nordic"]?.terminal == "nord"
+               && palettes["cupertino"]?.terminal == "vs-code-dark",
+               "Palette terminal themes differ from PALETTE_TERMINAL_THEMES")
+
+    for palette in ChromePalette.allCases {
+        for dark in [true, false] {
+            let colors = ChromeColors(palette: palette, dark: dark)
+            try expect(colors.sidebar.alphaComponent == 1 && colors.terminalBackground.alphaComponent == 1,
+                       "\(palette.rawValue) \(dark ? "dark" : "light") tokens did not decode")
+        }
+    }
+    try expect(ChromeColors(palette: .system, dark: true).sidebar == rgb(0x2a2a2a), "System dark sidebar differs")
+    try expect(ChromeColors(palette: .cupertino, dark: false).sidebar == rgb(0xeeeef0), "Cupertino light sidebar differs")
+
+    let translucent = ChromeColorValue.color("rgb(255 255 255 / 0.85)")
+    try expect(translucent.redComponent == 1 && translucent.alphaComponent == 0.85, "rgb() parsing differs")
+    try expect(ChromeColorValue.color("var(--system-accent, #0a84ff)") == NSColor.controlAccentColor,
+               "The system accent token must follow macOS")
+}
+
+@MainActor
+func menuBarMatchesTauri() throws {
+    let delegate = AppDelegate(workspace: temporaryWorkspace())
+    let submenus = delegate.buildMenu().items.compactMap(\.submenu)
+    try expect(submenus.map(\.title) == ["skd Native", "File", "Edit", "Tools", "Connection", "Window"],
+               "Menu bar submenus differ from Tauri")
+
+    func entries(_ title: String) -> [String] {
+        (submenus.first { $0.title == title }?.items ?? []).map { $0.isSeparatorItem ? "—" : $0.title }
+    }
+    try expect(entries("File") == ["New Connection...", "New Local Terminal", "—", "Save Connection", "Close"],
+               "File menu differs")
+    try expect(entries("Edit") == ["Undo", "Redo", "—", "Cut", "Copy", "Paste", "—", "Select All", "—",
+                                   "Find...", "Clear Screen"], "Edit menu differs")
+    try expect(entries("Tools") == ["Options...", "—", "Check for Updates"], "Tools menu differs")
+    try expect(entries("Connection") == ["New Tab", "Duplicate Tab", "—", "Next Tab", "Previous Tab", "—",
+                                         "Reconnect", "Disconnect", "—", "Port Forwarding…"],
+               "Connection menu differs")
+    try expect(entries("Window") == ["Minimize", "Zoom", "Enter Full Screen"], "Window menu differs")
+
+    func item(_ id: String) throws -> NSMenuItem {
+        guard let item = submenus.flatMap(\.items).first(where: { $0.identifier?.rawValue == id }) else {
+            throw TestFailure(message: "Missing menu item \(id)")
+        }
+        return item
+    }
+    func expectAccelerator(_ id: String, _ key: String, _ mask: NSEvent.ModifierFlags) throws {
+        let item = try item(id)
+        try expect(item.keyEquivalent == key && item.keyEquivalentModifierMask == mask,
+                   "\(id) accelerator is \(item.keyEquivalent) with mask \(item.keyEquivalentModifierMask)")
+    }
+    try expectAccelerator("new_connection", "n", [.command])
+    try expectAccelerator("new_local_terminal", "l", [.command, .shift])
+    try expectAccelerator("save_connection", "s", [.command])
+    try expectAccelerator("close_connection", "w", [.command])
+    try expectAccelerator("find", "f", [.command])
+    try expectAccelerator("clear_screen", "l", [.command])
+    try expectAccelerator("new_tab", "t", [.command])
+    try expectAccelerator("clone_tab", "d", [.command])
+    try expectAccelerator("reconnect", f5KeyEquivalent, [])
+    for id in ["settings", "check_updates", "next_tab", "prev_tab", "disconnect", "port_forwarding"] {
+        try expectAccelerator(id, "", [])
+    }
+
+    for id in ["new_connection", "new_tab", "new_local_terminal", "close_connection", "settings"] {
+        try expect(delegate.validateMenuItem(try item(id)), "\(id) must stay enabled")
+    }
+    for id in ["save_connection", "find", "check_updates", "clone_tab", "next_tab",
+               "prev_tab", "port_forwarding", "clear_screen", "reconnect", "disconnect"] {
+        try expect(!delegate.validateMenuItem(try item(id)), "\(id) must be disabled without a session")
+    }
+    try expect(NSApp.servicesMenu != nil && NSApp.windowsMenu != nil, "Services and Window menus are not wired")
+}
+
+@MainActor
+func shortcutsMatchTauri() throws {
+    let workspace = temporaryWorkspace()
+    let window = WorkspaceWindow(contentRect: CGRect(x: 0, y: 0, width: 960, height: 600),
+                                 styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.workspace = workspace
+    workspace.container.frame = CGRect(x: 0, y: 0, width: 960, height: 600)
+    window.contentView?.addSubview(workspace.container)
+    workspace.openLocalTerminal()
+
+    func key(_ characters: String, _ keyCode: UInt16, _ modifiers: NSEvent.ModifierFlags) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                         windowNumber: 0, context: nil, characters: characters,
+                         charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode)!
+    }
+
+    let firstGroup = workspace.activeGroup.id
+    window.sendEvent(key("\\", 42, [.control]))
+    try expect(workspace.activePage.grid.leafIds.count == 2, "Ctrl+\\ did not split right")
+    try expect(workspace.activeGroup.id != firstGroup, "The new pane did not take focus")
+    window.sendEvent(key("|", 42, [.control, .shift]))
+    try expect(workspace.activePage.grid.leafIds.count == 3, "Ctrl+Shift+\\ did not split down")
+    window.sendEvent(key("1", 18, [.control]))
+    try expect(workspace.activeGroup.id == firstGroup, "Ctrl+1 did not focus the first group")
+
+    window.sendEvent(key("b", 11, [.command]))
+    try expect(!workspace.sidebarVisible, "⌘B did not hide the sidebar")
+    guard let terminal = workspace.activePane?.terminal else {
+        throw TestFailure(message: "The focused group has no terminal")
+    }
+    try expect(window.makeFirstResponder(terminal), "Cannot focus the terminal")
+    window.sendEvent(key("b", 11, [.command]))
+    try expect(!workspace.sidebarVisible, "⌘B must be ignored while the terminal has focus")
+    window.sendEvent(key("\\", 42, [.control]))
+    try expect(workspace.activePage.grid.leafIds.count == 4, "Ctrl+\\ must still split under the terminal")
+
+    workspace.focus(groupId: firstGroup)
+    workspace.duplicateActiveTab()
+    let tabs = workspace.activeGroup.tabs.map(\.id)
+    try expect(tabs.count == 2, "Duplicating a local tab must add it to the same group")
+    window.sendEvent(key("\t", 48, [.control]))
+    try expect(workspace.activeGroup.activeTabId == tabs[0], "⌃Tab did not wrap to the first tab")
+    window.sendEvent(key("\t", 48, [.control, .shift]))
+    try expect(workspace.activeGroup.activeTabId == tabs[1], "⌃⇧Tab did not move back")
+    workspace.activateAdjacentTab(forward: true, wrapping: false)
+    try expect(workspace.activeGroup.activeTabId == tabs[1], "The menu item must clamp at the last tab")
+
+    for group in workspace.groups.values {
+        for tab in group.tabs { tab.pane?.disconnect() }
+    }
+}
+
+@MainActor
+func rebindingShortcutsChangesBehaviour() throws {
+    let workspace = temporaryWorkspace()
+    let window = WorkspaceWindow(contentRect: CGRect(x: 0, y: 0, width: 960, height: 600),
+                                 styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.workspace = workspace
+    workspace.container.frame = CGRect(x: 0, y: 0, width: 960, height: 600)
+    window.contentView?.addSubview(workspace.container)
+    workspace.openLocalTerminal()
+    workspace.duplicateActiveTab()
+    let tabs = workspace.activeGroup.tabs.map(\.id)
+    try expect(tabs.count == 2, "Duplicating a local tab must add it to the same group")
+
+    func key(_ characters: String, _ keyCode: UInt16, _ modifiers: NSEvent.ModifierFlags) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                         windowNumber: 0, context: nil, characters: characters,
+                         charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode)!
+    }
+
+    workspace.settings.nextTabShortcut = "⌘+]"
+    workspace.settings.previousTabShortcut = "⌘+["
+    window.sendEvent(key("\t", 48, [.control]))
+    try expect(workspace.activeGroup.activeTabId == tabs[1], "⌃Tab must be inert once next tab is rebound")
+    window.sendEvent(key("]", 30, [.command]))
+    try expect(workspace.activeGroup.activeTabId == tabs[0], "⌘] did not wrap to the first tab")
+    window.sendEvent(key("[", 33, [.command]))
+    try expect(workspace.activeGroup.activeTabId == tabs[1], "⌘[ did not move back")
+
+    // The Close menu item owns ⌘W, so the default binding must not close here too.
+    window.sendEvent(key("w", 13, [.command]))
+    try expect(workspace.activeGroup.tabs.count == 2, "⌘W must stay with the Close menu item")
+    workspace.settings.closeTabShortcut = "⌘+⇧+W"
+    window.sendEvent(key("W", 13, [.command, .shift]))
+    try expect(workspace.activeGroup.tabs.count == 1, "The rebound close shortcut did not close a tab")
+
+    for group in workspace.groups.values {
+        for tab in group.tabs { tab.pane?.disconnect() }
+    }
+}
+
+@MainActor
+func reconnectingALocalTabDoesNotRecurse() throws {
+    let workspace = temporaryWorkspace()
+    workspace.container.frame = CGRect(x: 0, y: 0, width: 960, height: 600)
+    workspace.openLocalTerminal()
+    guard let tab = workspace.activeTab else {
+        throw TestFailure(message: "The local terminal did not create a tab")
+    }
+    // `Workspace.reconnectTab` calls back into `Pane.reconnect`, which must not
+    // delegate through `onReconnect` a second time.
+    workspace.reconnectTab(id: tab.id)
+    try expect(workspace.activeGroup.tabs.count == 1, "Reconnecting must keep the tab")
+    tab.pane?.disconnect()
+}
+
+@MainActor
+func composePaneFollowsTauri() async throws {
+    try expect(ComposePayload.prepare("echo hi") == "echo hi\r",
+               "A draft without a line break must be submitted with Enter")
+    try expect(ComposePayload.prepare("echo one\necho two\n") == "echo one\recho two\r",
+               "Draft newlines must become Enter submissions")
+    try expect(ComposePayload.prepare("echo one\r\necho two\r") == "echo one\recho two\r",
+               "CRLF and CR line breaks must normalize to Enter")
+    try expect(ComposePayload.prepare("") == "", "An empty draft must stay empty")
+
+    let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+        .appending(path: "skd-native-checks-\(UUID().uuidString)", directoryHint: .isDirectory)
+    let workspace = Workspace(connections: ConnectionStore(directory: directory),
+                              settings: AppSettings(directory: directory))
+    let drafts = workspace.composeDrafts
+    drafts.save("conn-1", "echo hi")
+    try expect(drafts.load("conn-1") == "echo hi" && drafts.load("conn-2").isEmpty,
+               "Drafts must be kept per connection")
+    drafts.save("conn-1", "")
+    try expect(drafts.load("conn-1").isEmpty, "An empty draft must drop the stored one")
+
+    workspace.settings.composeClearAfterSend = true
+    workspace.settings.save()
+    try expect(AppSettings(directory: directory).composeClearAfterSend,
+               "Clear after send must persist like the localStorage preference")
+
+    try expect(!workspace.sendToActiveTerminal("echo hi"),
+               "A workspace without a connected terminal must refuse the draft")
+    workspace.openLocalTerminal()
+    guard let pane = workspace.activeTab?.pane else {
+        throw TestFailure(message: "The local terminal did not create a tab")
+    }
+    for _ in 0..<200 where workspace.activeTab?.status != .connected {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try expect(workspace.activeTab?.status == .connected, "The local terminal did not connect")
+    try expect(workspace.sendToActiveTerminal("echo skd-compose-check"),
+               "A connected terminal must accept the draft")
+    var delivered = false
+    for _ in 0..<200 where !delivered {
+        delivered = String(decoding: pane.terminal.getBufferAsData(), as: UTF8.self)
+            .contains("skd-compose-check")
+        if !delivered { try await Task.sleep(for: .milliseconds(10)) }
+    }
+    try expect(delivered, "The draft did not reach the terminal")
+    workspace.closeAll()
+}
+
+@MainActor
+func connectionsAndSettingsFollowTauri() throws {
+    let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+        .appending(path: "skd-native-checks-\(UUID().uuidString)", directoryHint: .isDirectory)
+    let workspace = Workspace(connections: ConnectionStore(directory: directory),
+                              settings: AppSettings(directory: directory))
+    let delegate = AppDelegate(workspace: workspace)
+
+    workspace.newConnection()
+    try expect(workspace.connectionDialog != nil, "New Connection must open the dialog")
+    try expect(!workspace.hasAnyTabs, "New Connection must not create a tab")
+    workspace.connectionDialog = nil
+
+    let record = ConnectionRecord(id: "checks-1", name: "Prod", host: "prod.example.com",
+                                  port: 2222, username: "root")
+    workspace.connections.upsert(record)
+    try expect(workspace.connections.connections.count == 1, "The record was not stored")
+    try expect(workspace.connections.search("prod").count == 1, "Search must match the host")
+    try expect(ConnectionStore(directory: directory).connections.contains { $0.id == record.id },
+               "Connections did not round-trip through the store's own file")
+    workspace.connections.markConnected(record.id)
+    try expect(workspace.connections.recent(limit: 5).first?.id == record.id,
+               "Recent connections must follow lastConnected")
+
+    workspace.connect(record)
+    try expect(workspace.connectionDialog?.editing?.id == record.id,
+               "A connection without stored credentials must open the dialog")
+    workspace.connectionDialog = nil
+
+    // Tabs of one connection are numbered inside their group, like
+    // `getTabDisplayName`; `addTab` would put the second one on a new page.
+    let request = ConnectionRequest(record: record, host: record.host, port: record.port,
+                                    username: record.username, authMethod: "password",
+                                    password: "", privateKeySource: "path", privateKeyPath: "",
+                                    privateKeyContent: "", passphrase: "", compression: true,
+                                    keepAlive: true, keepAliveInterval: 60, serverAliveCountMax: 3)
+    let first = WorkspaceTab(id: record.id, name: record.name, isLocal: false, host: record.host,
+                             username: record.username, status: .pending, pane: Pane(), request: request)
+    workspace.addTab(first)
+    let second = WorkspaceTab(id: "\(record.id)-dup-1", name: record.name, isLocal: false,
+                              host: record.host, username: record.username, status: .pending,
+                              pane: Pane(), originalConnectionId: record.id, request: request)
+    let group = workspace.activeGroup
+    group.tabs.append(second)
+    group.activeTabId = second.id
+    try expect(workspace.displayName(of: first) == "Prod (1)",
+               "Tabs of one connection must be numbered from the first one")
+    try expect(workspace.displayName(of: second) == "Prod (2)", "Duplicates must be numbered")
+
+    let items = delegate.buildMenu().items.compactMap(\.submenu).flatMap(\.items)
+    func item(_ id: String) throws -> NSMenuItem {
+        guard let item = items.first(where: { $0.identifier?.rawValue == id }) else {
+            throw TestFailure(message: "Missing menu item \(id)")
+        }
+        return item
+    }
+    try expect(delegate.validateMenuItem(try item("save_connection")),
+               "Save Connection must be enabled for an SSH tab")
+    try expect(delegate.validateMenuItem(try item("clone_tab")),
+               "Duplicate Tab must be enabled for an SSH tab")
+    try expect(!delegate.validateMenuItem(try item("find")),
+               "Find must stay disabled without a live session")
+
+    let settings = AppSettings(directory: directory)
+    settings.fontSize = 18
+    settings.terminalThemeId = "dracula"
+    settings.theme = .light
+    settings.bottomPanelVisible = true
+    settings.bottomPanelSize = 42
+    settings.save()
+    let reloaded = AppSettings(directory: directory)
+    try expect(reloaded.fontSize == 18 && reloaded.terminalThemeId == "dracula" && reloaded.theme == .light,
+               "Settings did not round-trip through the prototype's own container")
+    try expect(reloaded.bottomPanelVisible && reloaded.bottomPanelSize == 42,
+               "The bottom panel's geometry did not round-trip")
+    try expect(Workspace(settings: reloaded).bottomPanelVisible,
+               "The workspace must adopt the saved panel visibility")
+    try expect(Workspace(settings: reloaded).appearance.theme == .light,
+               "The workspace must adopt the saved theme")
+
+    for group in workspace.groups.values {
+        for tab in group.tabs { tab.pane?.disconnect() }
+    }
+}
+
+@MainActor
+func workspacePanelsKeepIndependentPreferences() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try Data(#"{"bottomPanelSize":42}"#.utf8).write(to: directory.appending(path: "settings.json"))
+    let workspace = Workspace(connections: ConnectionStore(directory: directory),
+                              settings: AppSettings(directory: directory))
+    try expect(!workspace.bottomPanelVisible && !workspace.rightPanelVisible &&
+               workspace.settings.rightPanelWidth == nil && workspace.settings.bottomPanelSize == 42,
+               "Existing settings must keep the bottom size while adopting monitor defaults")
+
+    workspace.bottomPanelVisible = true
+    workspace.rightPanelVisible = true
+    try expect(!workspace.showsBottomPanel && !workspace.showsRightPanel,
+               "Panels should be hidden without a terminal tab")
+
+    let tab = WorkspaceTab(id: "panel-check", name: "Local", isLocal: true, host: "localhost",
+                           username: "", status: .pending, pane: Pane())
+    workspace.addTab(tab)
+    workspace.zenMode = true
+    try expect(workspace.showsBottomPanel && workspace.showsRightPanel,
+               "Zen mode should preserve both panels")
+    workspace.settings.rightPanelWidth = 310
+    workspace.rightPanelVisible = false
+    try expect(workspace.showsBottomPanel && !workspace.showsRightPanel,
+               "Closing the monitor should leave the file browser visible")
+    var reloaded = AppSettings(directory: directory)
+    try expect(reloaded.bottomPanelVisible && !reloaded.rightPanelVisible && reloaded.rightPanelWidth == 310,
+               "Panel visibility and width must persist after changing the monitor toggle")
+    workspace.rightPanelVisible = true
+    reloaded = AppSettings(directory: directory)
+    try expect(reloaded.rightPanelVisible, "Reopening the monitor must persist")
+}
