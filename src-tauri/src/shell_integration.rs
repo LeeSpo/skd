@@ -428,7 +428,7 @@ fn marked_value<'a>(output: &'a str, start: &str, end: &str) -> Option<&'a str> 
     Some(&remainder[..end_index])
 }
 
-fn shell_quote(value: &str) -> String {
+pub(crate) fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 

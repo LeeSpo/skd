@@ -1,5 +1,6 @@
 use crate::monitoring::{
-    self, DiskInfo, GpuDetectionResult, GpuStats, NetworkBandwidth, SystemStats,
+    self, DiskInfo, GpuDetectionResult, GpuStats, LogSnapshot, LogSource, LogSourceKind,
+    NetworkBandwidth, SystemStats,
 };
 use crate::native_ssh::{NativeSshError, NativeSshSession};
 use crate::ssh::SshClient;
@@ -92,6 +93,21 @@ impl NativeSshSession {
 
     pub async fn monitor_latency(&self) -> Result<f64, NativeSshError> {
         monitoring::latency_ms(&self.monitor_client()?)
+            .await
+            .map_err(NativeSshError::failed)
+    }
+
+    pub async fn monitor_log_sources(&self) -> Result<Vec<LogSource>, NativeSshError> {
+        Ok(monitoring::log_sources(&self.monitor_client()?).await)
+    }
+
+    pub async fn monitor_read_log(
+        &self,
+        kind: LogSourceKind,
+        path: String,
+        lines: u32,
+    ) -> Result<LogSnapshot, NativeSshError> {
+        monitoring::read_log(&self.monitor_client()?, kind, &path, lines)
             .await
             .map_err(NativeSshError::failed)
     }

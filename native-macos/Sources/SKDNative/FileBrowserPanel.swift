@@ -15,6 +15,7 @@ struct FileBrowserPanel: View {
     var transferSession: (String) -> NativeSshSession? = { _ in nil }
     var onClose: (() -> Void)? = nil
     var filePanel: FilePanelActions? = nil
+    var onOpenLog: ((String, NativeSshSession) -> Void)? = nil
 
     @State private var sortOrder: [KeyPathComparator<RemoteEntry>] = []
     @State private var pathDraft = ""
@@ -386,6 +387,8 @@ struct FileBrowserPanel: View {
         if entries.count == 1, let entry = entries.first {
             if entry.isDirectory {
                 Button("Open Folder") { Task { await model.navigate(to: entry.path) } }
+            } else if let onOpenLog, let sftp = model.adapter as? SftpSession {
+                Button("Open in Log Monitor") { onOpenLog(entry.path, sftp.ssh) }
             }
             Divider()
         }

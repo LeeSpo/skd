@@ -67,6 +67,7 @@ package final class Pane {
         if case .ssh(let session)? = bridge { return session }
         return nil
     }
+    package let logMonitor = LogMonitorModel()
     /// The working directory the shell reported through OSC 7, if it does.
     package private(set) var currentDirectory: String?
 
@@ -335,6 +336,7 @@ package final class Pane {
     }
 
     package func disconnect(message: String = "Disconnected") {
+        logMonitor.disconnected()
         if let portForwards {
             portForwardCleanup = portForwards.close()
             self.portForwards = nil

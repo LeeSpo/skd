@@ -1163,36 +1163,39 @@ pub async fn read_log(
     path: String,
     lines: Option<u32>,
     state: State<'_, Arc<ConnectionManager>>,
-) -> Result<CommandResponse, String> {
+) -> Result<LogReadResponse, String> {
     let connection = state
         .get_connection(&connection_id)
         .await
         .ok_or("Connection not found")?;
     let client = connection.read().await;
 
-    let line_count = lines.unwrap_or(200);
-
-    let cmd = match source_type.as_str() {
-        "journal" => format!(
-            "journalctl -u '{}' -n {} --no-pager 2>/dev/null",
-            path, line_count
-        ),
-        "docker" => format!("docker logs --tail {} '{}' 2>&1", line_count, path),
-        _ => format!("tail -n {} '{}' 2>/dev/null", line_count, path),
+    let kind = match source_type.as_str() {
+        "journal" => crate::monitoring::LogSourceKind::Journal,
+        "docker" => crate::monitoring::LogSourceKind::Docker,
+        _ => crate::monitoring::LogSourceKind::File,
     };
 
-    match client.execute_command(&cmd).await {
-        Ok(output) => Ok(CommandResponse {
+    match crate::monitoring::read_log(&client, kind, &path, lines.unwrap_or(200)).await {
+        Ok(snapshot) => Ok(LogReadResponse {
             success: true,
-            output: Some(output),
+            snapshot: Some(snapshot),
             error: None,
         }),
-        Err(e) => Ok(CommandResponse {
+        Err(e) => Ok(LogReadResponse {
             success: false,
-            output: None,
+            snapshot: None,
             error: Some(e.to_string()),
         }),
     }
+}
+
+#[derive(Debug, Serialize)]
+pub struct LogReadResponse {
+    pub success: bool,
+    #[serde(flatten)]
+    pub snapshot: Option<crate::monitoring::LogSnapshot>,
+    pub error: Option<String>,
 }
 
 #[tauri::command]

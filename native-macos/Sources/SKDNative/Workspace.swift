@@ -146,6 +146,8 @@ package final class WorkspacePage {
 
 @MainActor @Observable
 package final class Workspace {
+    package enum RightPanelTab: String, CaseIterable { case monitor = "Monitor", logs = "Logs" }
+
     package let container = NSView()
     package let appearance = ChromeAppearance()
     package let connections: ConnectionStore
@@ -155,6 +157,7 @@ package final class Workspace {
     package var sidebarVisible = true
     package var zenMode = false
     package var settingsOpen = false
+    package var rightPanelTab: RightPanelTab = .monitor
     package var connectionDialog: PendingConnection?
     package private(set) var portForwardDialog: PortForwardSession?
     package let version = "1.3.0"
@@ -272,6 +275,15 @@ package final class Workspace {
     }
 
     package func openPortForwarding() { portForwardDialog = activePortForwards }
+
+    /// Check the browser's transport too, since reattaching the bottom panel
+    /// after a tab switch can briefly leave the previous filesystem in view.
+    package func openInLogMonitor(_ path: String, from ssh: NativeSshSession) {
+        guard let pane = activePane, pane.connected, pane.sshSession === ssh else { return }
+        pane.logMonitor.openFile(path)
+        rightPanelVisible = true
+        rightPanelTab = .logs
+    }
 
     func closePortForwarding() { portForwardDialog = nil }
 

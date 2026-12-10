@@ -96,7 +96,7 @@ interface ParsedLogLine {
   lineNumber: number;
   raw: string;
   level: LogLevel;
-  timestamp?: string;
+  timestamp?: string | null;
   message: string;
 }
 
@@ -157,72 +157,6 @@ const REFRESH_INTERVALS = [
 
 // ── Utility Functions ──
 
-/** Detect log level from a raw log line */
-function detectLevel(line: string): LogLevel {
-  const lower = line.toLowerCase();
-  if (/\b(error|err\b|fatal|crit(?:ical)?|panic|exception|fail(?:ed|ure)?)\b/.test(lower))
-    return "error";
-  if (/\b(warn(?:ing)?)\b/.test(lower)) return "warn";
-  if (/\b(info|notice)\b/.test(lower)) return "info";
-  if (/\b(debug|dbg)\b/.test(lower)) return "debug";
-  if (/\b(trace|verbose)\b/.test(lower)) return "trace";
-  return "unknown";
-}
-
-/** Extract timestamp from common log formats */
-function extractTimestamp(line: string): { timestamp?: string; rest: string } {
-  // ISO format: 2024-01-15T10:30:01.123Z or 2024-01-15 10:30:01
-  const isoMatch = line.match(
-    /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+(.*)$/
-  );
-  if (isoMatch) {
-    return { timestamp: isoMatch[1], rest: isoMatch[2] };
-  }
-
-  // Syslog format: Jan 15 10:30:01
-  const syslogMatch = line.match(
-    /^([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(.*)$/
-  );
-  if (syslogMatch) {
-    return { timestamp: syslogMatch[1], rest: syslogMatch[2] };
-  }
-
-  // Brackets format: [2024-01-15 10:30:01]
-  const bracketMatch = line.match(
-    /^\[(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?)\]\s*(.*)$/
-  );
-  if (bracketMatch) {
-    return { timestamp: bracketMatch[1], rest: bracketMatch[2] };
-  }
-
-  // Time only: 10:30:01 or 10:30:01.123
-  const timeMatch = line.match(
-    /^(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+(.*)$/
-  );
-  if (timeMatch) {
-    return { timestamp: timeMatch[1], rest: timeMatch[2] };
-  }
-
-  return { rest: line };
-}
-
-/** Parse raw lines into structured log entries */
-function parseLogLines(rawLines: string[]): ParsedLogLine[] {
-  return rawLines
-    .filter((line) => line.trim().length > 0)
-    .map((line, i) => {
-      const level = detectLevel(line);
-      const { timestamp, rest } = extractTimestamp(line);
-      return {
-        lineNumber: i + 1,
-        raw: line,
-        level,
-        timestamp,
-        message: rest,
-      };
-    });
-}
-
 /** Group log sources by type for the dropdown */
 function groupSources(sources: LogSource[]) {
   const groups: Record<string, LogSource[]> = {};
@@ -252,7 +186,8 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey }
   const [isDiscovering, setIsDiscovering] = useState(false);
 
   // Log data state
-  const [rawLines, setRawLines] = useState<string[]>([]);
+  const [snapshot, setSnapshot] = useState<{ output: string; lines: ParsedLogLine[] } | null>(null);
+  const output = snapshot?.output ?? "";
   const [isLoading, setIsLoading] = useState(false);
 
   // Filter state
@@ -335,6 +270,7 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey }
         const result = await invoke<{
           success: boolean;
           output?: string;
+          lines?: ParsedLogLine[];
           error?: string;
         }>("read_log", {
           connectionId,
@@ -343,7 +279,7 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey }
           lines: lineCount,
         });
 
-        if (result.success && result.output) {
+        if (result.success && result.output !== undefined && result.lines) {
           const _prevScrollHeight = scrollRef.current?.scrollHeight ?? 0;
           const wasAtBottom = scrollRef.current
             ? scrollRef.current.scrollHeight -
@@ -352,7 +288,7 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey }
               50
             : true;
 
-          setRawLines(result.output.split("\n"));
+          setSnapshot({ output: result.output, lines: result.lines });
 
           // Auto-scroll to bottom if locked
           if (scrollLocked || wasAtBottom) {
@@ -383,7 +319,7 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey }
   // Load when source changes
   useEffect(() => {
     if (selectedSourceId) {
-      setRawLines([]);
+      setSnapshot(null);
       loadLog();
     }
   }, [selectedSourceId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -429,7 +365,7 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey }
 
   // ── Parse and filter lines ──
 
-  const parsedLines = useMemo(() => parseLogLines(rawLines), [rawLines]);
+  const parsedLines = useMemo(() => snapshot?.lines ?? [], [snapshot]);
 
   const filteredLines = useMemo(() => {
     let lines = parsedLines;
@@ -544,9 +480,8 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey }
   }, [scrollLocked]);
 
   const handleDownload = useCallback(() => {
-    const text = rawLines.join("\n");
-    if (!text) return;
-    const blob = new Blob([text], { type: "text/plain" });
+    if (!output) return;
+    const blob = new Blob([output], { type: "text/plain" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -555,7 +490,7 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey }
     a.download = `${sourceName}_${new Date().toISOString().replace(/[:.]/g, "-")}.log`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [rawLines, selectedSource, selectedSourceId]);
+  }, [output, selectedSource, selectedSourceId]);
 
   // ── Search highlight helper ──
 
@@ -768,7 +703,7 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey }
                 variant="ghost"
                 className="h-7 w-7 shrink-0"
                 onClick={handleDownload}
-                disabled={rawLines.length === 0}
+                disabled={output.length === 0}
               >
                 <Download className="h-3.5 w-3.5" />
               </Button>
@@ -934,7 +869,7 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey }
                 </Button>
               )}
             </div>
-          ) : isLoading && rawLines.length === 0 ? (
+          ) : isLoading && output.length === 0 ? (
             <div className="flex items-center justify-center h-full text-muted-foreground gap-2">
               <RefreshCw className="h-4 w-4 animate-spin" />
               <span className="text-xs">{t('logMonitor.loadingLogs')}</span>
@@ -943,7 +878,7 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey }
             <div className="flex flex-col items-center justify-center h-full text-muted-foreground gap-1">
               <AlertCircle className="h-6 w-6 opacity-40" />
               <p className="text-xs">
-                {rawLines.length > 0
+                {output.length > 0
                   ? t('logMonitor.noMatchingLines')
                   : t('logMonitor.noLogContent')}
               </p>

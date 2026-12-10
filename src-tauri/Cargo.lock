@@ -4783,6 +4783,7 @@ dependencies = [
  "objc2-foundation",
  "open",
  "portable-pty",
+ "regex",
  "russh",
  "russh-sftp",
  "serde",

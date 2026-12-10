@@ -550,45 +550,55 @@ async fn exec_on_session(
     command: &str,
 ) -> Result<ExecOutput> {
     let mut channel = session.channel_open_session().await?;
-    collect_command(&mut channel, command).await
+    collect_command(&mut channel, command, None).await
 }
 
-async fn collect_command(channel: &mut Channel<client::Msg>, command: &str) -> Result<ExecOutput> {
+async fn collect_command(
+    channel: &mut Channel<client::Msg>,
+    command: &str,
+    output_limit: Option<usize>,
+) -> Result<ExecOutput> {
     channel.exec(true, command).await?;
 
-    let mut stdout = String::new();
-    let mut stderr = String::new();
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
     let mut code = None;
     let mut eof_received = false;
     let mut server_closed = false;
 
     loop {
-        match channel.wait().await {
-            Some(ChannelMsg::Data { ref data }) => {
-                stdout.push_str(&String::from_utf8_lossy(data));
-            }
-            // `SSH_EXTENDED_DATA_STDERR`; anything else is left alone.
-            Some(ChannelMsg::ExtendedData { ref data, ext: 1 }) => {
-                stderr.push_str(&String::from_utf8_lossy(data));
-            }
+        let captured = stdout.len() + stderr.len();
+        let (buffer, data) = match channel.wait().await {
+            Some(ChannelMsg::Data { data }) => (&mut stdout, data),
+            Some(ChannelMsg::ExtendedData { data, ext: 1 }) => (&mut stderr, data),
             Some(ChannelMsg::ExitStatus { exit_status }) => {
                 code = Some(exit_status);
                 if eof_received {
                     break;
                 }
+                continue;
             }
             Some(ChannelMsg::Eof) => {
                 eof_received = true;
                 if code.is_some() {
                     break;
                 }
+                continue;
             }
             Some(ChannelMsg::Close) | None => {
                 server_closed = true;
                 break;
             }
-            _ => {}
+            _ => continue,
+        };
+        if let Some(limit) = output_limit {
+            if data.len() > limit.saturating_sub(captured) {
+                anyhow::bail!(
+                    "Remote output exceeds {limit} bytes. Select fewer lines and try again."
+                );
+            }
         }
+        buffer.extend_from_slice(&data);
     }
 
     if !server_closed {
@@ -596,8 +606,8 @@ async fn collect_command(channel: &mut Channel<client::Msg>, command: &str) -> R
     }
 
     Ok(ExecOutput {
-        stdout,
-        stderr,
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
         exit_code: code,
     })
 }
@@ -609,18 +619,31 @@ pub async fn exec_capture(
     command: &str,
     timeout: Duration,
 ) -> Result<ExecOutput> {
+    exec_capture_with_limit(session, command, timeout, None).await
+}
+
+pub(crate) async fn exec_capture_with_limit(
+    session: &Arc<client::Handle<Client>>,
+    command: &str,
+    timeout: Duration,
+    output_limit: Option<usize>,
+) -> Result<ExecOutput> {
     let deadline = tokio::time::Instant::now() + timeout;
     let timed_out = || anyhow::anyhow!("The command timed out after {timeout:?}.");
     let mut channel = tokio::time::timeout_at(deadline, session.channel_open_session())
         .await
         .map_err(|_| timed_out())??;
-    match tokio::time::timeout_at(deadline, collect_command(&mut channel, command)).await {
-        Ok(output) => output,
-        Err(_) => {
-            let _ = tokio::time::timeout(Duration::from_secs(1), channel.close()).await;
-            Err(timed_out())
-        }
+    let result = tokio::time::timeout_at(
+        deadline,
+        collect_command(&mut channel, command, output_limit),
+    )
+    .await
+    .map_err(|_| timed_out())
+    .and_then(|output| output);
+    if result.is_err() {
+        let _ = tokio::time::timeout(Duration::from_secs(1), channel.close()).await;
     }
+    result
 }
 
 async fn request_pty(channel: &Channel<client::Msg>, cols: u32, rows: u32) -> Result<()> {

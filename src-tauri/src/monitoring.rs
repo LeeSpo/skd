@@ -7,10 +7,14 @@
 //! apart.
 
 use crate::os_detect::OsInfo;
+use crate::shell_integration::shell_quote;
 use crate::ssh::SshClient;
 use anyhow::Result;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::LazyLock;
+use std::time::Duration;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "native-prototype", derive(uniffi::Record))]
@@ -131,6 +135,7 @@ pub struct GpuDetectionResult {
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
+#[cfg_attr(feature = "native-prototype", derive(uniffi::Record))]
 pub struct LogSource {
     pub id: String,
     pub name: String,
@@ -139,6 +144,44 @@ pub struct LogSource {
     pub path: String,
     pub category: String,
     pub size_human: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "native-prototype", derive(uniffi::Enum))]
+pub enum LogSourceKind {
+    File,
+    Journal,
+    Docker,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[cfg_attr(feature = "native-prototype", derive(uniffi::Enum))]
+#[serde(rename_all = "lowercase")]
+pub enum LogLevel {
+    Error,
+    Warn,
+    Info,
+    Debug,
+    Trace,
+    Unknown,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "native-prototype", derive(uniffi::Record))]
+#[serde(rename_all = "camelCase")]
+pub struct LogLine {
+    pub line_number: u32,
+    pub raw: String,
+    pub level: LogLevel,
+    pub timestamp: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "native-prototype", derive(uniffi::Record))]
+pub struct LogSnapshot {
+    pub output: String,
+    pub lines: Vec<LogLine>,
 }
 
 /// CPU, memory and swap, each from its own command. A command that fails
@@ -667,12 +710,12 @@ pub async fn log_sources(client: &SshClient) -> Vec<LogSource> {
         "-name 'cron' -o -name 'cron.log' -o ",
         "-name 'boot.log' -o -name 'dpkg.log' -o ",
         "-name 'yum.log' -o -name 'alternatives.log' ",
-        "\\) -readable 2>/dev/null | head -80"
+        "\\) -exec sh -c 'for path do if [ -r \"$path\" ]; then printf \"%s\\n\" \"$path\"; fi; done' sh {} + 2>/dev/null | head -80"
     );
 
     if let Ok(output) = client.execute_command(file_cmd).await {
         for line in output.lines() {
-            let path = line.trim().to_string();
+            let path = line.to_string();
             if path.is_empty() {
                 continue;
             }
@@ -693,18 +736,15 @@ pub async fn log_sources(client: &SshClient) -> Vec<LogSource> {
         let file_paths: Vec<String> = sources
             .iter()
             .filter(|source| source.source_type == "file")
-            .map(|source| format!("'{}'", source.path))
+            .map(|source| shell_quote(&source.path))
             .collect();
 
         let size_cmd = format!("du -h {} 2>/dev/null", file_paths.join(" "));
         if let Ok(output) = client.execute_command(&size_cmd).await {
             for line in output.lines() {
-                let parts: Vec<&str> = line.trim().split('\t').collect();
-                if parts.len() >= 2 {
-                    let size = parts[0].trim();
-                    let path = parts[1].trim();
+                if let Some((size, path)) = line.split_once('\t') {
                     if let Some(source) = sources.iter_mut().find(|source| source.path == path) {
-                        source.size_human = Some(size.to_string());
+                        source.size_human = Some(size.trim().to_string());
                     }
                 }
             }
@@ -730,7 +770,7 @@ pub async fn log_sources(client: &SshClient) -> Vec<LogSource> {
         }
     }
 
-    let docker_cmd = r#"docker ps --format '{{.Names}}\t{{.Status}}' 2>/dev/null | head -20"#;
+    let docker_cmd = "docker ps --format '{{.Names}}\t{{.Status}}' 2>/dev/null | head -20";
     if let Ok(output) = client.execute_command(docker_cmd).await {
         if !output.contains("command not found") && !output.contains("Cannot connect") {
             for line in output.lines() {
@@ -766,4 +806,109 @@ pub async fn log_sources(client: &SshClient) -> Vec<LogSource> {
     });
 
     sources
+}
+
+/// Read a bounded tail through the existing authenticated SSH transport.
+pub async fn read_log(
+    client: &SshClient,
+    kind: LogSourceKind,
+    path: &str,
+    line_count: u32,
+) -> Result<LogSnapshot> {
+    if path.is_empty() || path.contains('\0') {
+        anyhow::bail!("Enter a log path or choose a log source.");
+    }
+    let handle = client
+        .session_handle()
+        .ok_or_else(|| anyhow::anyhow!("The SSH session is closed."))?;
+    let path = shell_quote(path);
+    let count = line_count.clamp(1, 1000);
+    let command = match kind {
+        LogSourceKind::File => format!("tail -n {count} < {path}"),
+        LogSourceKind::Journal => format!("journalctl --unit={path} --lines={count} --no-pager"),
+        LogSourceKind::Docker => format!("docker logs --tail {count} -- {path} 2>&1"),
+    };
+    let capture = crate::ssh::exec_capture_with_limit(
+        &handle,
+        &command,
+        Duration::from_secs(8),
+        Some(1024 * 1024),
+    )
+    .await?;
+    if !matches!(capture.exit_code, Some(0))
+        && (capture.exit_code.is_some() || capture.stdout.is_empty())
+    {
+        let detail = if capture.stderr.trim().is_empty() {
+            capture.stdout.trim()
+        } else {
+            capture.stderr.trim()
+        };
+        let detail: String = detail.chars().take(500).collect();
+        if detail.is_empty() {
+            anyhow::bail!("The remote log could not be read.");
+        }
+        anyhow::bail!("{detail}");
+    }
+    Ok(LogSnapshot {
+        lines: parse_log_lines(&capture.stdout),
+        output: capture.stdout,
+    })
+}
+
+fn parse_log_lines(output: &str) -> Vec<LogLine> {
+    static LEVELS: LazyLock<[(Regex, LogLevel); 5]> = LazyLock::new(|| {
+        [
+            (
+                r"(?i)\b(error|err|fatal|crit(?:ical)?|panic|exception|fail(?:ed|ure)?)\b",
+                LogLevel::Error,
+            ),
+            (r"(?i)\bwarn(?:ing)?\b", LogLevel::Warn),
+            (r"(?i)\b(info|notice)\b", LogLevel::Info),
+            (r"(?i)\b(debug|dbg)\b", LogLevel::Debug),
+            (r"(?i)\b(trace|verbose)\b", LogLevel::Trace),
+        ]
+        .map(|(pattern, level)| (Regex::new(pattern).unwrap(), level))
+    });
+    static TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"^(?:(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+|",
+            r"([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+|",
+            r"\[(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?)\]\s*|",
+            r"(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+)",
+        ))
+        .unwrap()
+    });
+
+    output
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .enumerate()
+        .map(|(index, raw)| {
+            let level = LEVELS
+                .iter()
+                .find(|(matcher, _)| matcher.is_match(raw))
+                .map(|(_, level)| *level)
+                .unwrap_or(LogLevel::Unknown);
+            let (timestamp, message) = match TIMESTAMP.captures(raw) {
+                Some(captures) => {
+                    let prefix = captures.get(0).unwrap();
+                    let time = captures
+                        .iter()
+                        .skip(1)
+                        .flatten()
+                        .next()
+                        .map(|time| time.as_str().to_string());
+                    (time, &raw[prefix.end()..])
+                }
+                None => (None, raw),
+            };
+            LogLine {
+                line_number: index as u32 + 1,
+                raw: raw.to_string(),
+                level,
+                timestamp,
+                message: message.to_string(),
+            }
+        })
+        .collect()
 }

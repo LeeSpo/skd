@@ -129,7 +129,7 @@ struct WorkspaceChrome: View {
                            workspace.bottomPanelVisible ? .bottomPanelClose : .bottomPanelOpen,
                            colors: colors, selected: workspace.bottomPanelVisible,
                            disabled: workspace.activePane == nil) { workspace.bottomPanelVisible.toggle() }
-                iconButton("Toggle Monitor Panel",
+                iconButton("Toggle Right Panel",
                            workspace.rightPanelVisible ? .rightPanelClose : .rightPanelOpen,
                            colors: colors, selected: workspace.rightPanelVisible,
                            disabled: workspace.activePane == nil) { workspace.rightPanelVisible.toggle() }
@@ -196,10 +196,17 @@ private struct RightPanelFrame: View {
                         }
                 )
             VStack(spacing: 0) {
-                HStack {
-                    Text("Monitor").font(.system(size: 13, weight: .medium))
-                    Spacer()
-                    if workspace.activeMonitorSSH != nil {
+                HStack(spacing: 6) {
+                    Picker("Right Panel", selection: $workspace.rightPanelTab) {
+                        ForEach(Workspace.RightPanelTab.allCases, id: \.self) { tab in
+                            Text(tab.rawValue).tag(tab)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    Spacer(minLength: 0)
+                    if workspace.rightPanelTab == .monitor, workspace.activeMonitorSSH != nil {
                         MonitorPanelPicker(settings: workspace.settings)
                     }
                     Button {
@@ -208,7 +215,7 @@ private struct RightPanelFrame: View {
                         ChromeIcon.rightPanelClose.view(size: 14)
                     }
                     .buttonStyle(ChromeButtonStyle(colors: colors, box: 28, selected: false))
-                    .accessibilityLabel("Close Monitor Panel")
+                    .accessibilityLabel("Close Right Panel")
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 44)
@@ -216,11 +223,18 @@ private struct RightPanelFrame: View {
                 .overlay(alignment: .bottom) {
                     Rectangle().fill(colors.hairline).frame(height: 1)
                 }
-                if let ssh = workspace.activeMonitorSSH {
-                    SystemMonitor(session: ssh, panels: workspace.settings.monitorPanels, colors: colors)
-                        .id(ObjectIdentifier(ssh))
+                if let ssh = workspace.activeMonitorSSH, let pane = workspace.activePane {
+                    Group {
+                        if workspace.rightPanelTab == .monitor {
+                            SystemMonitor(session: ssh, panels: workspace.settings.monitorPanels, colors: colors)
+                        } else {
+                            LogMonitor(model: pane.logMonitor, session: ssh, colors: colors)
+                        }
+                    }
+                    .id(ObjectIdentifier(ssh))
                 } else {
-                    Text("Connect to an SSH host to view system metrics.")
+                    Text(workspace.rightPanelTab == .monitor ? "Connect to an SSH host to view system metrics."
+                         : "Connect to an SSH host to view logs.")
                         .font(.callout)
                         .foregroundStyle(colors.muted)
                         .multilineTextAlignment(.center)
@@ -273,7 +287,8 @@ private struct BottomPanelFrame: View {
                              colors: colors, availableHeight: browserHeight,
                              title: pane?.kind == .local ? "Local Files" : "File Browser",
                              transferSession: { workspace.transferSession(for: $0) },
-                             onClose: { workspace.bottomPanelVisible = false })
+                             onClose: { workspace.bottomPanelVisible = false },
+                             onOpenLog: { workspace.openInLogMonitor($0, from: $1) })
                 .frame(height: browserHeight)
             handle
         }
@@ -661,7 +676,7 @@ private struct NewTabMenuView: View {
 }
 
 @MainActor
-private struct ChromeButtonStyle: ButtonStyle {
+struct ChromeButtonStyle: ButtonStyle {
     let colors: ChromeColors
     let box: CGFloat
     let selected: Bool
