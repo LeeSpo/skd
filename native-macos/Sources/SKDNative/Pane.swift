@@ -72,7 +72,7 @@ package final class Pane {
         return nil
     }
     package let logMonitor = LogMonitorModel()
-    /// The working directory the shell reported through OSC 7, if it does.
+    /// The working directory the shell reported through OSC 7 or local shell integration.
     package private(set) var currentDirectory: String?
 
     /// OSC 7 carries a `file://host/path` URL, though some shells send a bare
@@ -115,6 +115,18 @@ package final class Pane {
     private var startToken: UUID?
     /// The folder a local shell starts in, so a reconnect reopens the same one.
     private var localDirectory: String?
+
+    /// Prefer the live directory, falling back to the startup folder or the
+    /// default home directory if the reported path is missing or was deleted.
+    var localDirectoryForSplit: String? {
+        for directory in [currentDirectory, localDirectory].compactMap({ $0 }) {
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory), isDirectory.boolValue {
+                return directory
+            }
+        }
+        return nil
+    }
     private var connectionTask: Task<Void, Never>?
     private var sendTask: Task<Void, Never>?
     /// Whether a session that ends on its own restarts; the workspace copies the
@@ -259,7 +271,7 @@ package final class Pane {
 
     private func didConnect(_ session: Session, previousSize: GridSize) -> Bool {
         guard isCurrent(session) else { return false }
-        observeCommandState()
+        observeShellIntegration(in: session)
         busy = false
         connected = true
         hasEverConnected = true
@@ -278,12 +290,12 @@ package final class Pane {
         return true
     }
 
-    private func observeCommandState() {
+    private func observeShellIntegration(in session: Session) {
         // SwiftTerm delivers OSC events in order off the main actor. Each session
         // gets its own state so late events cannot affect a replacement session.
         let state = OSAllocatedUnfairLock(initialState: false)
         commandState = state
-        commandObservation = terminal.observeOscEvents(codes: [633]) { event in
+        commandObservation = terminal.observeOscEvents(codes: [633]) { [weak self] event in
             let payload = String(decoding: event.payload, as: UTF8.self)
             switch payload {
             case "C": state.withLock { $0 = true }
@@ -291,9 +303,38 @@ package final class Pane {
             case _ where payload.hasPrefix("D;"):
                 let status = payload.dropFirst(2)
                 if !status.isEmpty, !status.contains(";") { state.withLock { $0 = false } }
+            case _ where payload.hasPrefix("P;Cwd="):
+                // Local zsh/bash integration reports Cwd using OSC 633, not OSC 7.
+                guard case .local = session, let path = Self.decodeShellDirectory(payload.dropFirst(6)) else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, isCurrent(session) else { return }
+                    currentDirectory = path
+                }
             default: break
             }
         }
+    }
+
+    /// OSC 633 escapes literal backslashes and represents escaped bytes as `\xHH`.
+    private nonisolated static func decodeShellDirectory(_ value: Substring) -> String? {
+        var bytes = value.utf8.makeIterator()
+        var path: [UInt8] = []
+        while let byte = bytes.next() {
+            if byte != UInt8(ascii: "\\") {
+                path.append(byte)
+                continue
+            }
+            switch bytes.next() {
+            case UInt8(ascii: "\\"): path.append(byte)
+            case UInt8(ascii: "x"):
+                guard let high = bytes.next(), let low = bytes.next(),
+                      let decoded = UInt8(String(decoding: [high, low], as: UTF8.self), radix: 16) else { return nil }
+                path.append(decoded)
+            default: return nil
+            }
+        }
+        guard path.first == UInt8(ascii: "/"), path.allSatisfy({ $0 >= 32 && $0 != 127 }) else { return nil }
+        return String(bytes: path, encoding: .utf8)
     }
 
     func preparePortForwards(connectionId: String, profileId: String, name: String,

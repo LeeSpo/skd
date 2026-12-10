@@ -95,7 +95,10 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         workspace.appearance.isKey = true
         window?.positionTrafficLights()
     }
-    package func windowDidResignKey(_ notification: Notification) { workspace.appearance.isKey = false }
+    package func windowDidResignKey(_ notification: Notification) {
+        workspace.appearance.isKey = false
+        workspace.cancelTabDrag()
+    }
     package func windowDidExitFullScreen(_ notification: Notification) { window?.positionTrafficLights() }
 
     package func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -346,6 +349,7 @@ package final class WorkspaceWindow: NSWindow {
     }
 
     package override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, event.keyCode == 53, workspace?.cancelTabDrag() == true { return }
         if event.type == .keyDown, handleShortcut(event) { return }
         if event.type == .leftMouseDown, let contentView {
             let location = contentView.convert(event.locationInWindow, from: nil)

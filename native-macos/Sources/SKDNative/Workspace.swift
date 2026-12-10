@@ -95,6 +95,16 @@ package struct PaneSession {
     package let tabs: [WorkspaceTab]
 }
 
+/// `SplitDirection` in `src/lib/terminal-group-types.ts`.
+package enum SplitDirection: Sendable {
+    case up, down, left, right
+
+    /// `insertSplit`: left and right place the panes side by side.
+    var horizontal: Bool { self == .left || self == .right }
+    /// The new pane takes the first slot for `left` and `up`.
+    var placesNewGroupFirst: Bool { self == .left || self == .up }
+}
+
 package indirect enum GridNode {
     case leaf(String)
     case branch(horizontal: Bool, children: [GridNode])
@@ -187,6 +197,10 @@ package final class Workspace {
     package var bottomPanelTab: BottomPanelTab = .fileBrowser
     package let composeDrafts = ComposeDraftStore()
     package var connectionDialog: PendingConnection?
+    @ObservationIgnored private var tabDrag: TabDragPayload?
+    @ObservationIgnored private let titlebarTabs = NSHashTable<TabDragSourceView>.weakObjects()
+    @ObservationIgnored private weak var tabDropLabel: TabDragSourceView?
+    @ObservationIgnored private weak var tabDropSurface: GroupSurface?
     package private(set) var portForwardDialog: PortForwardSession?
     package let version = "1.3.0"
     /// Persisted with the rest of the layout, so the panel reopens where it was.
@@ -233,6 +247,7 @@ package final class Workspace {
         let page = makePage(grid: .leaf(group.id), activeGroupId: group.id, root: group.surface)
         pages = [page]
         activePageId = page.id
+        refresh(group)
         show(page)
     }
 
@@ -311,7 +326,7 @@ package final class Workspace {
                                name: initialDirectory.map(Self.folderName) ?? "Local", isLocal: true,
                                host: "localhost", username: "", status: .connecting, pane: Pane())
         addTab(tab)
-        tab.pane?.startLocal(initialDirectory: initialDirectory)
+        startSession(for: tab, initialDirectory: initialDirectory)
     }
 
     /// `initialDirectory.replace(/\/+$/, '').split('/').pop() || '/'` there.
@@ -462,7 +477,11 @@ package final class Workspace {
     }
 
     /// Starts the session a tab was created for, with the app's connection settings.
-    private func startSession(for tab: WorkspaceTab) {
+    private func startSession(for tab: WorkspaceTab, initialDirectory: String? = nil) {
+        if tab.isLocal {
+            tab.pane?.startLocal(initialDirectory: initialDirectory)
+            return
+        }
         guard let request = tab.request else { return }
         let auth = authMethod(for: request)
         let timeout = UInt64(settings.connectionTimeout)
@@ -509,32 +528,32 @@ package final class Workspace {
 
     package func duplicateTab(id: String) {
         guard let tab = groups.values.flatMap(\.tabs).first(where: { $0.id == id }),
-              let group = groups.values.first(where: { $0.tabs.contains { $0.id == id } }) else { return }
-        let copy: WorkspaceTab
-        if tab.isLocal {
-            copy = WorkspaceTab(id: "local-\(UUID().uuidString)", name: tab.name, isLocal: true,
-                                host: tab.host, username: tab.username, status: .connecting, pane: Pane())
-        } else {
-            guard let request = tab.request else { return }
-            // The duplicate shares the source's base id so the group numbers it.
-            let base = tab.originalConnectionId ?? tab.id
-            let id = "\(base)-dup-\(UUID().uuidString)"
-            let content: WorkspaceTab.Content = tab.filePage == nil ? .terminal(Pane())
-                : .files(DualPaneModel(id: id, name: tab.name, request: request))
-            copy = WorkspaceTab(id: id,
-                                name: tab.name, isLocal: false, host: tab.host, username: tab.username,
-                                status: .connecting, content: content,
-                                originalConnectionId: base, request: request)
-        }
+              let group = groups.values.first(where: { $0.tabs.contains { $0.id == id } }),
+              let copy = makeDuplicate(of: tab) else { return }
         group.tabs.append(copy)
         group.activeTabId = copy.id
         observe(copy)
         refresh(group)
-        if copy.isLocal {
-            copy.pane?.startLocal()
-        } else {
-            startSession(for: copy)
+        startSession(for: copy)
+    }
+
+    /// A new, independent session for the same target: another local shell, or
+    /// a connection that reuses the request the source tab started with.
+    private func makeDuplicate(of tab: WorkspaceTab) -> WorkspaceTab? {
+        if tab.isLocal {
+            return WorkspaceTab(id: "local-\(UUID().uuidString)", name: tab.name, isLocal: true,
+                                host: tab.host, username: tab.username, status: .connecting, pane: Pane())
         }
+        guard let request = tab.request else { return nil }
+        // The duplicate shares the source's base id so the group numbers it.
+        let base = tab.originalConnectionId ?? tab.id
+        let id = "\(base)-dup-\(UUID().uuidString)"
+        let content: WorkspaceTab.Content = tab.filePage == nil ? .terminal(Pane())
+            : .files(DualPaneModel(id: id, name: tab.name, request: request))
+        return WorkspaceTab(id: id,
+                            name: tab.name, isLocal: false, host: tab.host, username: tab.username,
+                            status: .connecting, content: content,
+                            originalConnectionId: base, request: request)
     }
 
     package func reconnectTab(id: String) {
@@ -554,10 +573,18 @@ package final class Workspace {
     }
 
     package func closeActiveTab() -> Bool {
-        guard let tab = activeTab else { return false }
-        // An active tab consumes the Close action even if the user cancels.
-        closeTab(groupId: activeGroup.id, tabId: tab.id)
-        return true
+        let group = activeGroup
+        if let tab = group.activeTab {
+            // An active tab consumes the Close action even if the user cancels.
+            closeTabs([tab], in: group)
+            return true
+        }
+        if group.tabs.isEmpty, groups.count > 1 {
+            removeGroupIfPossible(group)
+            focus(groupId: activeGroup.id)
+            return true
+        }
+        return hasAnyTabs
     }
 
     package func closeTab(groupId: String, tabId: String) {
@@ -567,7 +594,9 @@ package final class Workspace {
 
     private func closeTabs(_ tabs: [WorkspaceTab], in group: WorkspaceGroup) {
         guard confirmClosingBusySessions(.closeTabs, among: tabs) else { return }
+        let restoresFocus = group.id == activeGroup.id && tabs.contains { $0.id == group.activeTabId }
         for tab in tabs { removeTab(group, tabId: tab.id) }
+        if restoresFocus { focus(groupId: activeGroup.id) }
     }
 
     private func removeTab(_ group: WorkspaceGroup, tabId: String) {
@@ -580,8 +609,11 @@ package final class Workspace {
         if group.activeTabId == tabId {
             group.activeTabId = group.tabs.indices.contains(index) ? group.tabs[index].id : group.tabs.last?.id
         }
-        refresh(group)
-        if group.tabs.isEmpty { removeGroupIfPossible(group) }
+        if group.tabs.isEmpty, groups.count > 1 {
+            removeGroupIfPossible(group)
+        } else {
+            refresh(group)
+        }
     }
 
     package func closeOtherTabs(groupId: String, tabId: String) {
@@ -623,32 +655,195 @@ package final class Workspace {
         refresh(group)
     }
 
-    /// `MOVE_TAB_TO_NEW_GROUP`: the source group keeps its pane even when it empties.
-    package func moveActiveTabToNewGroup(right: Bool, first: Bool) {
-        guard let tab = activeTab, tab.filePage == nil else { return }
-        let page = activePage
-        let source = activeGroup
+    /// `ACTIVATE_TAB`
+    package func activateTab(groupId: String, tabId: String) {
+        guard let group = groups[groupId], group.tabs.contains(where: { $0.id == tabId }) else { return }
+        group.activeTabId = tabId
+        refresh(group)
+        focus(groupId: groupId)
+    }
+
+    /// `REORDER_TAB`: the active tab stays active.
+    package func reorderTab(groupId: String, from fromIndex: Int, to toIndex: Int) {
+        guard let group = groups[groupId], group.tabs.indices.contains(fromIndex),
+              group.tabs.indices.contains(toIndex), fromIndex != toIndex else { return }
+        let tab = group.tabs.remove(at: fromIndex)
+        group.tabs.insert(tab, at: toIndex)
+        refresh(group)
+    }
+
+    /// `MOVE_TAB`: the tab joins another group at `index`, or at its end.
+    package func moveTab(groupId: String, tabId: String, toGroup targetGroupId: String, index: Int?) {
+        guard groupId != targetGroupId,
+              let source = groups[groupId], let target = groups[targetGroupId],
+              let from = source.tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        let affectsFocus = activeGroup.id == groupId || activeGroup.id == targetGroupId
+        let tab = source.tabs.remove(at: from)
+        if source.activeTabId == tabId {
+            source.activeTabId = source.tabs.indices.contains(from) ? source.tabs[from].id : source.tabs.last?.id
+        }
+        source.surface.transferHost(tabId, to: target.surface)
+        target.tabs.insert(tab, at: min(max(0, index ?? target.tabs.count), target.tabs.count))
+        target.activeTabId = tab.id
+        refresh(target)
+        if source.tabs.isEmpty { removeGroupIfPossible(source) }
+        else { refresh(source) }
+        if affectsFocus { focus(groupId: activeGroup.id) }
+    }
+
+    /// `MOVE_TAB_TO_NEW_GROUP`: the tab splits out of `targetGroupId`, which
+    /// defaults to its own group. Splitting its own group needs another tab to
+    /// stay behind, so no pane is left blank; splitting another group collapses
+    /// a source that empties.
+    package func moveTabToNewGroup(groupId: String, tabId: String, direction: SplitDirection,
+                                   targetGroupId: String? = nil) {
+        let splitAt = targetGroupId ?? groupId
+        guard let source = groups[groupId], groups[splitAt] != nil,
+              splitAt != groupId || source.tabs.count > 1,
+              let page = pages.first(where: { $0.grid.leafIds.contains(splitAt) }),
+              let from = source.tabs.firstIndex(where: { $0.id == tabId }),
+              source.tabs[from].filePage == nil else { return }
+        let tab = source.tabs.remove(at: from)
+        if source.activeTabId == tabId {
+            source.activeTabId = source.tabs.indices.contains(from) ? source.tabs[from].id : source.tabs.last?.id
+        }
         let destination = makeGroup()
-        source.tabs.removeAll { $0.id == tab.id }
-        source.activeTabId = source.tabs.last?.id
+        source.surface.transferHost(tabId, to: destination.surface)
         destination.tabs = [tab]
         destination.activeTabId = tab.id
-        insertSplit(in: page, groupId: source.id, newGroup: destination, horizontal: right, newFirst: first)
+        insertSplit(in: page, groupId: splitAt, newGroup: destination,
+                    horizontal: direction.horizontal, newFirst: direction.placesNewGroupFirst)
         page.activeGroupId = destination.id
-        refresh(source)
         refresh(destination)
+        if source.tabs.isEmpty { removeGroupIfPossible(source) }
+        else { refresh(source) }
+        if page.id == activePageId { focus(groupId: destination.id) }
+    }
+
+    /// `MOVE_TAB_TO_NEW_GROUP` on the active tab; a pane's only tab stays put.
+    package func moveActiveTabToNewGroup(right: Bool, first: Bool) {
+        guard let tab = activeTab else { return }
+        let direction: SplitDirection = right ? (first ? .left : .right) : (first ? .up : .down)
+        moveTabToNewGroup(groupId: activeGroup.id, tabId: tab.id, direction: direction)
+    }
+
+    // MARK: - Tab dragging
+
+    private enum TabDropTarget {
+        case titlebar(TabDragSourceView, index: Int, before: Bool)
+        case pane(GroupSurface, TabDropZone)
+    }
+
+    func registerTitlebarTab(_ label: TabDragSourceView) {
+        titlebarTabs.add(label)
+    }
+
+    package func beginTabDrag(_ payload: TabDragPayload) {
+        cancelTabDrag()
+        tabDrag = payload
+    }
+
+    func previewTabDrop(at point: CGPoint) {
+        switch tabDropTarget(at: point) {
+        case let .titlebar(label, _, before):
+            if tabDropLabel !== label { tabDropLabel?.insertBefore = nil }
+            label.insertBefore = before
+            tabDropLabel = label
+            tabDropSurface?.showTabDrop(nil)
+            tabDropSurface = nil
+        case let .pane(surface, zone):
+            if tabDropSurface !== surface { tabDropSurface?.showTabDrop(nil) }
+            surface.showTabDrop(zone)
+            tabDropSurface = surface
+            tabDropLabel?.insertBefore = nil
+            tabDropLabel = nil
+        case nil:
+            clearTabDropPreview()
+        }
+    }
+
+    @discardableResult
+    package func cancelTabDrag() -> Bool {
+        guard tabDrag != nil else { return false }
+        clearTabDropPreview()
+        tabDrag = nil
+        return true
+    }
+
+    private func clearTabDropPreview() {
+        tabDropLabel?.insertBefore = nil
+        tabDropLabel = nil
+        tabDropSurface?.showTabDrop(nil)
+        tabDropSurface = nil
+    }
+
+    package func dropDraggedTab(at point: CGPoint) {
+        let payload = tabDrag
+        let target = tabDropTarget(at: point)
+        cancelTabDrag()
+        guard let payload, let target else { return }
+        switch target {
+        case .titlebar(let label, let index, _):
+            guard let groupId = label.payload?.groupId else { return }
+            if groupId == payload.groupId {
+                guard let from = groups[groupId]?.tabs.firstIndex(where: { $0.id == payload.tabId }) else { return }
+                reorderTab(groupId: groupId, from: from, to: index > from ? index - 1 : index)
+            } else {
+                moveTab(groupId: payload.groupId, tabId: payload.tabId, toGroup: groupId, index: index)
+            }
+        case .pane(let surface, let zone):
+            if let direction = zone.direction {
+                moveTabToNewGroup(groupId: payload.groupId, tabId: payload.tabId,
+                                 direction: direction, targetGroupId: surface.groupId)
+            } else {
+                moveTab(groupId: payload.groupId, tabId: payload.tabId, toGroup: surface.groupId, index: nil)
+            }
+        }
+    }
+
+    private func tabDropTarget(at point: CGPoint) -> TabDropTarget? {
+        guard let payload = tabDrag,
+              let tab = groups[payload.groupId]?.tabs.first(where: { $0.id == payload.tabId }) else { return nil }
+        if let window = container.window {
+            for label in titlebarTabs.allObjects where label.window === window {
+                guard let before = label.insertionSide(at: point), let destination = label.payload,
+                      let index = groups[destination.groupId]?.tabs.firstIndex(where: { $0.id == destination.tabId })
+                else { continue }
+                return .titlebar(label, index: before ? index : index + 1, before: before)
+            }
+        }
+        for groupId in activePage.grid.leafIds {
+            guard let surface = groups[groupId]?.surface, let zone = surface.tabDropZone(at: point) else { continue }
+            // A pane's only tab can neither merge into nor split away from it.
+            if groupId == payload.groupId, zone == .center || groups[groupId]?.tabs.count == 1 { return nil }
+            if zone != .center, tab.filePage != nil { return nil }
+            return .pane(surface, zone)
+        }
+        return nil
     }
 
     // MARK: - Groups and pages
 
+    /// ⌘\ / ⌘⇧\: the new pane opens its own session for the active tab's target
+    /// beside it and takes focus. A local shell continues in the directory the
+    /// source last reported, else the one it started in; a remote pane reuses
+    /// the source's request, so it connects without asking again.
     package func split(right: Bool) {
-        guard activeFilePage == nil else { return }
+        guard let tab = activeTab, tab.filePage == nil, let copy = makeDuplicate(of: tab) else { return }
         let page = activePage
         let group = activeGroup
         let fresh = makeGroup()
+        fresh.tabs = [copy]
+        fresh.activeTabId = copy.id
+        observe(copy)
         insertSplit(in: page, groupId: group.id, newGroup: fresh, horizontal: right, newFirst: false)
         page.activeGroupId = fresh.id
         refresh(fresh)
+        // Start at the pane's final size rather than resizing the new shell at once.
+        container.layoutSubtreeIfNeeded()
+        focus(groupId: fresh.id)
+        let directory = tab.isLocal ? tab.pane?.localDirectoryForSplit : nil
+        startSession(for: copy, initialDirectory: directory)
     }
 
     package func focus(index: Int) {
@@ -754,7 +949,7 @@ package final class Workspace {
     }
 
     private func refresh(_ group: WorkspaceGroup) {
-        group.surface.show(group.activeTab, isLastGroup: groups.count == 1)
+        group.surface.show(group.activeTab)
     }
 
     private func insertSplit(in page: WorkspacePage, groupId: String, newGroup: WorkspaceGroup,
@@ -862,29 +1057,38 @@ package final class GroupSurface: NSView {
     private var hosts: [String: NSView] = [:]
     private var current: NSView?
     private var pinnedConstraints: [NSLayoutConstraint] = []
+    private let dropOverlay = TabDropOverlayView()
 
     init(groupId: String) {
         self.groupId = groupId
         super.init(frame: .zero)
+        dropOverlay.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(dropOverlay)
+        NSLayoutConstraint.activate([
+            dropOverlay.leadingAnchor.constraint(equalTo: leadingAnchor),
+            dropOverlay.trailingAnchor.constraint(equalTo: trailingAnchor),
+            dropOverlay.topAnchor.constraint(equalTo: topAnchor),
+            dropOverlay.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
     }
 
     required init?(coder: NSCoder) { nil }
 
     package override var acceptsFirstResponder: Bool { true }
 
-    func show(_ tab: WorkspaceTab?, isLastGroup: Bool) {
+    func show(_ tab: WorkspaceTab?) {
         let next: NSView
         if let tab {
             next = hosts[tab.id] ?? makeHost(tab)
         } else {
-            next = makeEmptyView(isLastGroup: isLastGroup)
+            next = makeEmptyView()
         }
         guard next !== current else { return }
         NSLayoutConstraint.deactivate(pinnedConstraints)
         current?.removeFromSuperview()
         current = next
         next.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(next)
+        addSubview(next, positioned: .below, relativeTo: dropOverlay)
         pinnedConstraints = [
             next.leadingAnchor.constraint(equalTo: leadingAnchor),
             next.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -895,8 +1099,31 @@ package final class GroupSurface: NSView {
     }
 
     func release(_ tabId: String) {
-        hosts[tabId]?.removeFromSuperview()
-        hosts[tabId] = nil
+        hosts.removeValue(forKey: tabId)?.removeFromSuperview()
+    }
+
+    func transferHost(_ tabId: String, to destination: GroupSurface) {
+        guard let host = hosts.removeValue(forKey: tabId) else { return }
+        host.removeFromSuperview()
+        destination.hosts[tabId] = host
+    }
+
+    // MARK: - Tab drops
+
+    func tabDropZone(at windowPoint: CGPoint) -> TabDropZone? {
+        let point = convert(windowPoint, from: nil)
+        guard visibleRect.contains(point) else { return nil }
+        return TabDropZone(point: point, in: bounds)
+    }
+
+    func showTabDrop(_ zone: TabDropZone?) {
+        if zone != nil { dropOverlay.primary = colors.primary }
+        dropOverlay.zone = zone
+    }
+
+    private var colors: ChromeColors {
+        let dark = window?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return ChromeColors(palette: workspace?.appearance.palette ?? .system, dark: dark)
     }
 
     private func makeHost(_ tab: WorkspaceTab) -> NSView {
@@ -937,21 +1164,26 @@ package final class GroupSurface: NSView {
         return host
     }
 
-    private func makeEmptyView(isLastGroup: Bool) -> NSView {
+    private func makeEmptyView() -> NSView {
         guard let workspace else { return NSView() }
-        guard isLastGroup else {
-            return NSHostingView(rootView: EmptyGroupView(appearance: workspace.appearance))
-        }
+        let groupId = self.groupId
         return NSHostingView(rootView: WelcomeScreen(
             appearance: workspace.appearance,
             version: workspace.version,
             recentConnections: workspace.recentConnections,
-            onNewConnection: { [weak workspace] in workspace?.newConnection() },
-            onNewLocalTerminal: { [weak workspace] in workspace?.openLocalTerminal() },
+            onNewConnection: { [weak workspace] in
+                workspace?.activateGroup(groupId)
+                workspace?.newConnection()
+            },
+            onNewLocalTerminal: { [weak workspace] in
+                workspace?.activateGroup(groupId)
+                workspace?.openLocalTerminal()
+            },
             onOpenSettings: { [weak workspace] in workspace?.settingsOpen = true },
             onQuickConnect: { [weak workspace] id in
-                guard let record = workspace?.connections.connection(id: id) else { return }
-                workspace?.connect(record)
+                guard let workspace, let record = workspace.connections.connection(id: id) else { return }
+                workspace.activateGroup(groupId)
+                workspace.connect(record)
             }))
     }
 }
@@ -1016,17 +1248,6 @@ struct ExistingView: NSViewRepresentable {
     let view: NSView
     func makeNSView(context: Context) -> NSView { view }
     func updateNSView(_ nsView: NSView, context: Context) {}
-}
-
-@MainActor
-private struct EmptyGroupView: View {
-    let appearance: ChromeAppearance
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let colors = ChromeColors(palette: appearance.palette, dark: scheme == .dark)
-        SwiftUI.Color(nsColor: colors.workspaceBackground)
-    }
 }
 
 @MainActor

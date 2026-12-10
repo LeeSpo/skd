@@ -96,6 +96,23 @@ func portForwardingAgainstFixture() async throws {
     try expect(duplicate.forwards.isEmpty, "A duplicate SSH tab must not auto-start the profile's forwards again")
     _ = workspace.closeActiveTab()
     try expect(workspace.activePortForwards === reconnected, "Closing a duplicate must preserve the original forwards")
+
+    let originalGroup = workspace.activeGroup
+    let originalSSH = try unwrap(workspace.activePane?.sshSession, "Missing source SSH session")
+    workspace.split(right: false)
+    let split = try await waitFor("independent SSH session in the split") {
+        workspace.activePortForwards.flatMap { $0 === reconnected ? nil : $0 }
+    }
+    let splitSSH = try unwrap(workspace.activePane?.sshSession, "Missing split SSH session")
+    try expect(workspace.activePage.grid.leafIds == [originalGroup.id, workspace.activeGroup.id]
+               && splitSSH !== originalSSH && originalGroup.activeTab?.pane?.sshSession === originalSSH,
+               "An SSH split must reuse the connection request without replacing the source session")
+    await split.refresh()
+    try expect(split.forwards.isEmpty, "An SSH split must not bind the original's saved forwards again")
+    try expect(workspace.closeActiveTab() && workspace.activePane?.sshSession === originalSSH,
+               "Closing the split must leave the source session connected")
+    try expect(try await request(restarted.localPort) == Data("skd forwarded".utf8),
+               "Splitting and closing must keep the original listener running")
     try await reconnected.stop(restarted.id)
     do {
         _ = try await request(restarted.localPort)

@@ -101,12 +101,7 @@ struct WorkspaceChrome: View {
             }
             HStack(spacing: 4) {
                 if workspace.hasAnyTabs {
-                    ForEach(workspace.pages, id: \.id) { page in
-                        let sessions = workspace.sessions(of: page)
-                        if !sessions.isEmpty {
-                            PageCapsule(workspace: workspace, page: page, sessions: sessions, colors: colors)
-                        }
-                    }
+                    workspaceTabs(colors)
                     Button { newTabMenuOpen.toggle() } label: {
                         ChromeIcon.newTab.view(size: 14)
                     }
@@ -149,6 +144,30 @@ struct WorkspaceChrome: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(colors.hairline).frame(height: 1)
         }
+    }
+
+    private func workspaceTabs(_ colors: ChromeColors) -> some View {
+        let pages = workspace.pages.compactMap { page -> (page: WorkspacePage, sessions: [PaneSession])? in
+            let sessions = workspace.sessions(of: page)
+            return sessions.isEmpty ? nil : (page, sessions)
+        }
+        let tabCount = pages.flatMap(\.sessions).reduce(0) { $0 + $1.tabs.count }
+        let paneDividers = pages.reduce(0) { $0 + $1.sessions.count - 1 }
+        let spacing: CGFloat = 4
+
+        return GeometryReader { geometry in
+            let available = geometry.size.width - CGFloat(max(0, pages.count - 1)) * spacing - CGFloat(paneDividers)
+            let tabWidth = max(72, available / CGFloat(max(1, tabCount)))
+            ScrollView(.horizontal) {
+                HStack(spacing: spacing) {
+                    ForEach(pages, id: \.page.id) { page, sessions in
+                        PageCapsule(workspace: workspace, page: page, sessions: sessions, colors: colors, tabWidth: tabWidth)
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+        }
+        .frame(height: 28)
     }
 
     private func iconButton(_ title: String, _ icon: ChromeIcon, colors: ChromeColors,
@@ -411,34 +430,33 @@ private struct BottomPanelFrame: View {
     }
 }
 
-/// One titlebar segment per workspace page; a split page writes every visible
-/// pane into the same capsule, like `WorkspaceTabBar` in the Tauri app.
+/// One titlebar capsule per page, with the tabs of each pane kept together.
 @MainActor
 private struct PageCapsule: View {
     let workspace: Workspace
     let page: WorkspacePage
     let sessions: [PaneSession]
     let colors: ChromeColors
-    @State private var hovered = false
+    let tabWidth: CGFloat
+    @State private var hoveredTabId: String?
 
-    private var owner: PaneSession? { sessions.first { $0.groupId == page.activeGroupId } }
     private var active: Bool { workspace.activePageId == page.id }
 
     var body: some View {
-        let primary = owner ?? sessions[0]
         HStack(spacing: 0) {
             ForEach(Array(sessions.enumerated()), id: \.element.groupId) { index, session in
                 if index > 0 {
                     Rectangle().fill(SwiftUI.Color(nsColor: colors.border)).frame(width: 1)
                 }
-                paneLabel(session, isOwner: session.groupId == owner?.groupId)
+                ForEach(session.tabs, id: \.id) { tab in
+                    tabLabel(tab, in: session)
+                }
             }
         }
         .frame(height: 28)
-        .frame(minWidth: CGFloat(sessions.count) * 72, maxWidth: .infinity)
         .background {
             RoundedRectangle(cornerRadius: 6)
-                .fill(active ? colors.tabFill : (hovered ? colors.foreground.opacity(0.05) : SwiftUI.Color.clear))
+                .fill(active ? colors.tabFill : (hoveredTabId != nil ? colors.foreground.opacity(0.05) : .clear))
         }
         .overlay {
             RoundedRectangle(cornerRadius: 6)
@@ -447,53 +465,16 @@ private struct PageCapsule: View {
                 .opacity(active ? 1 : 0)
         }
         .shadow(color: .black.opacity(colors.dark ? 0.22 : 0.08), radius: 1, y: 1)
-        .onHover { hovered = $0 }
-        .help(workspace.displayName(of: primary.tab))
-        .contextMenu {
-            Button { workspace.reconnectTab(id: primary.tab.id) } label: { menuLabel("Reconnect", .refresh) }
-            Divider()
-            Button { workspace.duplicateTab(id: primary.tab.id) } label: { menuLabel("Duplicate Tab", .copy) }
-            Divider()
-            Button { workspace.closeTab(groupId: primary.groupId, tabId: primary.tab.id) } label: {
-                menuLabel("Close Tab", .close)
-            }
-            if primary.tab.filePage == nil {
-                Divider()
-                Menu {
-                    Button { workspace.moveActiveTabToNewGroup(right: true, first: false) } label: {
-                        menuLabel("Right", .arrowRight)
-                    }
-                    Button { workspace.moveActiveTabToNewGroup(right: true, first: true) } label: {
-                        menuLabel("Left", .arrowLeft)
-                    }
-                    Button { workspace.moveActiveTabToNewGroup(right: false, first: false) } label: {
-                        menuLabel("Down", .arrowDown)
-                    }
-                    Button { workspace.moveActiveTabToNewGroup(right: false, first: true) } label: {
-                        menuLabel("Up", .arrowUp)
-                    }
-                } label: {
-                    menuLabel("Move Tab to New Group", .moveRight)
-                }
-            }
-        }
     }
 
-    private func menuLabel(_ title: String, _ icon: ChromeIcon) -> some View {
-        HStack(spacing: 8) {
-            if let image = icon.menuImage(size: 16) {
-                Image(nsImage: image).renderingMode(.template)
-            }
-            Text(title)
-        }
-    }
-
-    private func paneLabel(_ session: PaneSession, isOwner: Bool) -> some View {
-        let tab = session.tab
-        return Button {
-            workspace.activatePage(page.id)
-            if !isOwner { workspace.focus(groupId: session.groupId) }
-        } label: {
+    private func tabLabel(_ tab: WorkspaceTab, in session: PaneSession) -> some View {
+        let selected = session.tab.id == tab.id
+        let isOwner = selected && session.groupId == page.activeGroupId
+        let hovered = hoveredTabId == tab.id
+        let showIcon = isOwner || (hovered && session.tabs.count > 1)
+        let name = workspace.displayName(of: tab)
+        let select = { workspace.activateTab(groupId: session.groupId, tabId: tab.id) }
+        return Button(action: select) {
             HStack(spacing: 6) {
                 if tab.status != .connected {
                     Circle()
@@ -502,19 +483,29 @@ private struct PageCapsule: View {
                               : SwiftUI.Color(nsColor: colors.destructive))
                         .frame(width: 8, height: 8)
                 }
-                Text(workspace.displayName(of: tab))
-                    .font(.system(size: 13, weight: active ? .medium : .regular))
+                Text(name)
+                    .font(.system(size: 13, weight: active && selected ? .medium : .regular))
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, isOwner ? 28 : 8)
-            .frame(height: 28)
+            .padding(.horizontal, showIcon ? 28 : 8)
+            .frame(width: tabWidth, height: 28)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(active ? colors.foreground : colors.muted)
+        .foregroundStyle(active && selected ? colors.foreground : colors.muted)
+        .background {
+            if active && selected && session.tabs.count > 1 {
+                RoundedRectangle(cornerRadius: 5).fill(colors.foreground.opacity(0.08)).padding(2)
+            }
+        }
+        .overlay {
+            TabDragSource(workspace: workspace, payload: TabDragPayload(groupId: session.groupId, tabId: tab.id),
+                          indicatorColor: colors.primary, onClick: select)
+                .accessibilityHidden(true)
+        }
         .overlay(alignment: .leading) {
-            if isOwner {
+            if showIcon {
                 Group {
                     if hovered {
                         Button { workspace.closeTab(groupId: session.groupId, tabId: tab.id) } label: {
@@ -522,7 +513,7 @@ private struct PageCapsule: View {
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(colors.muted)
-                        .accessibilityLabel("Close \(workspace.displayName(of: tab))")
+                        .accessibilityLabel("Close \(name)")
                     } else {
                         (tab.filePage == nil ? ChromeIcon.terminal : ChromeIcon.folder).view(size: 14)
                             .foregroundStyle(colors.muted)
@@ -531,6 +522,14 @@ private struct PageCapsule: View {
                 }
                 .padding(.leading, 10)
             }
+        }
+        .onHover { inside in
+            if inside { hoveredTabId = tab.id }
+            else if hovered { hoveredTabId = nil }
+        }
+        .help(name)
+        .contextMenu {
+            TabContextMenu(workspace: workspace, groupId: session.groupId, tab: tab, tabs: session.tabs)
         }
     }
 }

@@ -5,7 +5,7 @@ import SwiftUI
 import SKDNative
 
 @MainActor
-func pagesGroupsAndTabsFollowTauri() throws {
+func workspacePagesAndSplitsKeepSessions() throws {
     let workspace = temporaryWorkspace()
     workspace.container.frame = CGRect(x: 0, y: 0, width: 960, height: 600)
     try expect(!workspace.hasAnyTabs, "A fresh workspace must start without tabs")
@@ -15,12 +15,18 @@ func pagesGroupsAndTabsFollowTauri() throws {
     try expect(workspace.hasAnyTabs, "The local terminal did not create a tab")
     let firstGroup = workspace.activeGroup.id
     try expect(workspace.activeGroup.tabs.count == 1, "An empty focused group must take the new tab")
+    let firstTab = try unwrap(workspace.activeTab, "The local terminal is not active")
 
     workspace.split(right: true)
     let rightGroup = workspace.activeGroup.id
     try expect(rightGroup != firstGroup, "Splitting right did not create a group")
     try expect(workspace.activePage.grid.leafIds == [firstGroup, rightGroup], "Right split order differs")
-    try expect(workspace.activeGroup.tabs.isEmpty, "A split must create an empty group")
+    try expect(workspace.groups[firstGroup]?.tabs.map(\.id) == [firstTab.id], "A split must keep the source tab")
+    let rightTab = try unwrap(workspace.activeTab, "A split must open a session in the new pane")
+    try expect(workspace.activeGroup.tabs.count == 1 && rightTab.isLocal && rightTab.id != firstTab.id
+               && rightTab.pane != nil && rightTab.pane !== firstTab.pane,
+               "The new pane must run its own local shell")
+    try expect(workspace.activePane === rightTab.pane, "The new pane's terminal must become active")
     workspace.split(right: false)
     let downGroup = workspace.activeGroup.id
     try expect(workspace.activePage.grid.leafIds == [firstGroup, rightGroup, downGroup],
@@ -29,13 +35,11 @@ func pagesGroupsAndTabsFollowTauri() throws {
     let rightSplit = workspace.activePage.root as? NSSplitView
     try expect(rightSplit?.arrangedSubviews.allSatisfy { $0.frame.width > 300 } == true, "A split collapsed a pane")
 
+    try expect(workspace.groups.values.allSatisfy { $0.tabs.count == 1 }, "No split may leave a blank pane")
+
     workspace.focus(index: 0)
     try expect(workspace.activeGroup.id == firstGroup, "Focus did not move to the first group")
     workspace.focus(groupId: downGroup)
-    workspace.openLocalTerminal()
-    try expect(workspace.activeGroup.tabs.count == 1, "The empty split must take the new tab")
-    try expect(workspace.pages.count == 1, "Filling an empty group must not open a page")
-
     _ = workspace.closeActiveTab()
     try expect(!workspace.activePage.grid.leafIds.contains(downGroup), "Closing the last tab must drop the group")
     try expect(workspace.activePage.grid.leafIds.count == 2, "The split did not collapse")
@@ -48,22 +52,81 @@ func pagesGroupsAndTabsFollowTauri() throws {
 
     workspace.activatePage(workspace.pages[0].id)
     let sourceGroup = workspace.activeGroup.id
-    let movedTab = workspace.activeTab?.id
     let panesBeforeMove = workspace.activePage.grid.leafIds.count
+    workspace.moveActiveTabToNewGroup(right: true, first: false)
+    try expect(workspace.activeGroup.id == sourceGroup && workspace.activePage.grid.leafIds.count == panesBeforeMove,
+               "Moving a pane's only tab out of it must not leave a blank pane")
+    workspace.duplicateActiveTab()
+    let movedTab = workspace.activeTab?.id
     workspace.moveActiveTabToNewGroup(right: true, first: false)
     try expect(workspace.activeGroup.id != sourceGroup, "Moving a tab must focus the new group")
     try expect(workspace.activeGroup.tabs.first?.id == movedTab, "The moved tab did not land in the new group")
-    try expect(workspace.groups[sourceGroup]?.tabs.isEmpty == true, "The source group must keep an empty pane")
+    try expect(workspace.groups[sourceGroup]?.tabs.count == 1, "The source group must keep its other tab")
     try expect(workspace.activePage.grid.leafIds.count == panesBeforeMove + 1,
                "Moving a tab must split its own group")
     try expect(workspace.activePage.grid.leafIds.contains(workspace.activeGroup.id),
                "The new group must belong to the page")
 
     let empty = temporaryWorkspace()
+    empty.split(right: true)
+    try expect(empty.groups.count == 1 && empty.activePage.grid.leafIds.count == 1,
+               "Splitting without a session must not add a pane")
     try expect(!empty.closeActiveTab(), "Closing without a tab must report that nothing was closed")
     for group in workspace.groups.values {
         for tab in group.tabs { tab.pane?.disconnect() }
     }
+}
+
+@MainActor
+func localSplitStartsInTheCurrentDirectoryAndTakesFocus() async throws {
+    let workspace = temporaryWorkspace()
+    let directory = workspace.connections.directory
+    let target = directory.appending(path: "work; \\测试", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+    defer {
+        workspace.closeAll()
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    let frame = CGRect(x: 0, y: 0, width: 960, height: 600)
+    let window = WorkspaceWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.workspace = workspace
+    workspace.container.frame = frame
+    window.contentView?.addSubview(workspace.container)
+    workspace.openLocalTerminal(initialDirectory: directory.path)
+    let original = try unwrap(workspace.activePane, "The source pane must host a terminal")
+
+    func waitFor(_ message: String, _ ready: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !ready() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try expect(ready(), message)
+    }
+    try await waitFor("The source shell did not start") { workspace.activeTab?.status == .connected }
+    let targetPath = target.resolvingSymlinksInPath().path
+    let reportedPath = targetPath.replacingOccurrences(of: "\\", with: "\\\\")
+        .replacingOccurrences(of: ";", with: "\\x3b")
+    let report = "printf '\\033]633;P;Cwd=%s\\007' \(shellEscapePath(reportedPath))"
+    try expect(workspace.sendToActiveTerminal("cd \(shellEscapePath(targetPath)) && \(report)"),
+               "The source shell must accept commands")
+    try await waitFor("The source directory was not reported") { original.currentDirectory == targetPath }
+
+    workspace.split(right: true)
+    let newPane = try unwrap(workspace.activePane, "The split must host a new terminal")
+    try await waitFor("The new shell did not start") { workspace.activeTab?.status == .connected }
+    try expect(newPane !== original && window.firstResponder === newPane.terminal,
+               "The independent shell must receive keyboard focus")
+    try expect(workspace.sendToActiveTerminal("pwd"), "The new shell must accept commands")
+    try await waitFor("The new shell did not inherit the source working directory") {
+        String(decoding: newPane.terminal.getBufferAsData(), as: UTF8.self)
+            .replacingOccurrences(of: "\n", with: "").contains(targetPath)
+    }
+
+    try expect(workspace.closeActiveTab() && workspace.activePane === original
+               && window.firstResponder === original.terminal,
+               "Closing the split must return keyboard focus to the source shell")
+    try expect(workspace.activePage.grid.leafIds.count == 1 && workspace.activeTab?.status == .connected,
+               "Closing the split must leave the original shell running")
 }
 
 @MainActor
@@ -140,9 +203,35 @@ func busyTerminalSessionsRequireConfirmation() async throws {
     pane.terminal.feed(text: "\u{1b}]633;C\u{7}")
     try await waitFor("A new command did not mark the session busy") { pane.isCommandRunning }
     let group = try unwrap(workspace.groups.values.first { $0.tabs.contains { $0.id == ssh.id } }, "Missing SSH group")
-    workspace.closeTab(groupId: group.id, tabId: ssh.id)
-    try expect(prompts.count == promptCount + 1 && workspace.groups[group.id] == nil && !pane.isCommandRunning,
-               "Confirming Close must remove the tab and reset its command state")
+    let local = try unwrap(workspace.activeTab, "Missing local tab")
+    workspace.moveTab(groupId: workspace.activeGroup.id, tabId: local.id, toGroup: group.id, index: nil)
+    workspace.duplicateTab(id: local.id)
+    let duplicate = try unwrap(group.tabs.last, "Missing duplicate")
+    let duplicatePane = try unwrap(duplicate.pane, "Missing terminal for the duplicate")
+    try await waitFor("The duplicate local tab did not connect") { group.activeTab?.status == .connected }
+    duplicatePane.terminal.feed(text: "\u{1b}]633;C\u{7}")
+    try await waitFor("The duplicate was not marked busy") { duplicatePane.isCommandRunning }
+
+    confirm = false
+    workspace.closeOtherTabs(groupId: group.id, tabId: local.id)
+    try expect(prompts.count == promptCount + 1 && prompts.last?.0 == .closeTabs && prompts.last?.1 == 2,
+               "Close Other Tabs must ask once for both busy tabs being closed")
+    try expect(group.tabs.map(\.id) == [ssh.id, local.id, duplicate.id],
+               "Cancelling a bulk close must retain every tab in order")
+
+    workspace.closeTabs(groupId: group.id, keeping: { $0 >= 1 })
+    try expect(prompts.count == promptCount + 2 && prompts.last?.1 == 1 && group.tabs.count == 3,
+               "Close Tabs to Left must count only busy tabs to the left and honor cancellation")
+
+    confirm = true
+    workspace.closeTabs(groupId: group.id, keeping: { $0 <= 1 })
+    try expect(prompts.count == promptCount + 3 && prompts.last?.1 == 1
+               && group.tabs.map(\.id) == [ssh.id, local.id] && pane.isCommandRunning,
+               "Close Tabs to Right must close only the tabs to the right")
+
+    workspace.closeOtherTabs(groupId: group.id, tabId: local.id)
+    try expect(prompts.count == promptCount + 4 && group.tabs.map(\.id) == [local.id] && !pane.isCommandRunning,
+               "Confirming Close Other Tabs must keep the selected tab and reset closed command state")
 }
 
 @MainActor
@@ -590,4 +679,104 @@ func workspacePanelsKeepIndependentPreferences() throws {
     workspace.rightPanelVisible = true
     reloaded = AppSettings(directory: directory)
     try expect(reloaded.rightPanelVisible, "Reopening the monitor must persist")
+}
+
+@MainActor
+func tabMovesAndBulkCloseKeepSessions() throws {
+    let pane = CGRect(x: 0, y: 0, width: 200, height: 100)
+    try expect(TabDropZone(point: CGPoint(x: 100, y: 50), in: pane) == .center,
+               "The middle of a pane must merge")
+    try expect(TabDropZone(point: CGPoint(x: 100, y: 95), in: pane) == .up
+               && TabDropZone(point: CGPoint(x: 100, y: 5), in: pane) == .down,
+               "The top and bottom quarters must split")
+    try expect(TabDropZone(point: CGPoint(x: 10, y: 50), in: pane) == .left
+               && TabDropZone(point: CGPoint(x: 190, y: 50), in: pane) == .right,
+               "The left and right quarters must split")
+    try expect(TabDropZone(point: CGPoint(x: 10, y: 95), in: pane) == .up,
+               "A vertical edge must win over a horizontal one")
+    try expect(TabDropZone.up.highlight(in: pane) == CGRect(x: 0, y: 50, width: 200, height: 50),
+               "The preview must cover the half pane the drop would create")
+
+    let workspace = temporaryWorkspace()
+    workspace.container.frame = CGRect(x: 0, y: 0, width: 960, height: 600)
+    workspace.openLocalTerminal()
+    let group = workspace.activeGroup.id
+    workspace.duplicateActiveTab()
+    workspace.duplicateActiveTab()
+    let ids = workspace.activeGroup.tabs.map(\.id)
+    try expect(ids.count == 3, "Duplicating twice must leave three tabs in one group")
+
+    let surface = try unwrap(workspace.groups[group]?.surface, "The group must own a surface")
+    workspace.container.layoutSubtreeIfNeeded()
+    try expect(surface.subviews.count == 2, "A pane must host its content and the drop preview")
+    try expect(surface.subviews[0].frame == surface.bounds,
+               "All tabs belong to the titlebar, leaving the full pane for its content")
+
+    workspace.reorderTab(groupId: group, from: 2, to: 0)
+    try expect(workspace.activeGroup.tabs.map(\.id) == [ids[2], ids[0], ids[1]],
+               "REORDER_TAB must move the tab and keep the active one")
+    try expect(workspace.activeGroup.activeTabId == ids[2], "Reordering must not change the active tab")
+    workspace.reorderTab(groupId: group, from: 0, to: 0)
+    try expect(workspace.activeGroup.tabs.map(\.id) == [ids[2], ids[0], ids[1]],
+               "A reorder onto the same index must change nothing")
+
+    workspace.activateTab(groupId: group, tabId: ids[0])
+    try expect(workspace.activeGroup.activeTabId == ids[0], "ACTIVATE_TAB must select the tab")
+
+    workspace.closeTabs(groupId: group, keeping: { $0 >= 1 })
+    try expect(workspace.activeGroup.tabs.map(\.id) == [ids[0], ids[1]],
+               "Close to left must drop the tabs before the pivot")
+    workspace.closeTabs(groupId: group, keeping: { $0 <= 0 })
+    try expect(workspace.activeGroup.tabs.map(\.id) == [ids[0]],
+               "Close to right must drop the tabs after the pivot")
+    workspace.closeOtherTabs(groupId: group, tabId: ids[0])
+    try expect(workspace.activeGroup.tabs.map(\.id) == [ids[0]], "Close others must keep the pivot")
+
+    // A second pane on the same page takes the tab that leaves the first one.
+    workspace.split(right: true)
+    let rightGroup = workspace.activeGroup.id
+    let rightTab = try unwrap(workspace.activeTab?.id, "The split must open a session in the new pane")
+    try expect(workspace.activePage.grid.leafIds == [group, rightGroup], "The split must add a pane")
+    try expect(workspace.groups[rightGroup]?.surface.subviews.count == 2,
+               "A split pane must not add a second tab bar")
+
+    let terminalHost = surface.subviews[0]
+    workspace.moveTab(groupId: group, tabId: ids[0], toGroup: rightGroup, index: 0)
+    try expect(workspace.groups[rightGroup]?.tabs.map(\.id) == [ids[0], rightTab],
+               "MOVE_TAB must insert at the requested index")
+    try expect(workspace.groups[rightGroup]?.activeTabId == ids[0], "The moved tab must become active")
+    try expect(workspace.groups[rightGroup]?.surface.subviews[0] === terminalHost,
+               "Moving a tab must preserve its live terminal host")
+    try expect(workspace.groups[group] == nil, "An emptied source group must collapse")
+    try expect(workspace.activePage.grid.leafIds == [rightGroup], "The split must collapse with its empty pane")
+
+    // An edge drop on another pane splits that pane instead.
+    workspace.split(right: true)
+    let thirdGroup = workspace.activeGroup.id
+    let thirdTab = try unwrap(workspace.activeTab?.id, "The second split must open a session")
+    let rightSurface = try unwrap(workspace.groups[rightGroup]?.surface, "Missing target pane")
+    let thirdSurface = try unwrap(workspace.groups[thirdGroup]?.surface, "Missing source pane")
+    workspace.container.layoutSubtreeIfNeeded()
+    workspace.beginTabDrag(TabDragPayload(groupId: thirdGroup, tabId: thirdTab))
+    workspace.dropDraggedTab(at: thirdSurface.convert(CGPoint(x: 5, y: thirdSurface.bounds.midY), to: nil))
+    try expect(workspace.activePage.grid.leafIds == [rightGroup, thirdGroup]
+               && workspace.groups[thirdGroup]?.activeTabId == thirdTab,
+               "Dropping a pane's only tab on its own edge must not leave a blank pane")
+    let leftEdge = rightSurface.convert(CGPoint(x: 5, y: rightSurface.bounds.midY), to: nil)
+    workspace.beginTabDrag(TabDragPayload(groupId: thirdGroup, tabId: thirdTab))
+    try expect(workspace.cancelTabDrag(), "An active drag must be cancellable")
+    workspace.dropDraggedTab(at: leftEdge)
+    try expect(workspace.groups[thirdGroup]?.activeTabId == thirdTab, "A cancelled drag must leave the source intact")
+    workspace.beginTabDrag(TabDragPayload(groupId: thirdGroup, tabId: thirdTab))
+    workspace.dropDraggedTab(at: leftEdge)
+    let newGroup = workspace.activeGroup.id
+    try expect(newGroup != rightGroup && newGroup != thirdGroup, "The edge drop must create a group")
+    try expect(workspace.activePage.grid.leafIds == [newGroup, rightGroup],
+               "A drop on the left edge must place the new pane first")
+    try expect(workspace.groups[thirdGroup] == nil, "The emptied source pane must collapse")
+    try expect(workspace.activeGroup.tabs.map(\.id) == [thirdTab], "The dropped tab must land in the new pane")
+
+    for group in workspace.groups.values {
+        for tab in group.tabs { tab.pane?.disconnect() }
+    }
 }
