@@ -1043,6 +1043,12 @@ private struct PaneContent: View {
                 .opacity(showsTerminal ? 1 : 0)
                 .allowsHitTesting(showsTerminal)
                 .accessibilityHidden(!showsTerminal)
+            if pane.isFileDragOver {
+                // `ring-1 ring-inset ring-primary/40` while an OS file drag hovers.
+                Rectangle()
+                    .strokeBorder(SwiftUI.Color(nsColor: colors.primary).opacity(0.4), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
             if !isLocal {
                 if showsFailure {
                     ConnectionFailureView(attempt: attempt, colors: colors,

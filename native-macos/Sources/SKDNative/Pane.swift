@@ -368,6 +368,23 @@ package final class Pane {
         terminal.feed(byteArray: Array("\u{1b}[2J\u{1b}[H".utf8)[...])
     }
 
+    // MARK: - OS file drops
+
+    /// Whether an OS file drag hovers the terminal, so the chrome draws the ring.
+    package var isFileDragOver = false
+
+    /// `handleOsPathsDropped` in `src/components/pty-terminal.tsx`: a Finder drop
+    /// inserts the shell-escaped absolute paths at the cursor.
+    package func insertDroppedPaths(_ paths: [String]) {
+        guard connected else { return }
+        let text = formatPathsForShell(paths)
+        guard !text.isEmpty else { return }
+        terminal.window?.makeFirstResponder(terminal)
+        // `term.paste()` there: the same path as a clipboard paste, so the text
+        // is bracketed when the running program asked for it.
+        terminal.pasteText(text)
+    }
+
     // MARK: - Search
 
     /// Whether the search bar overlay shows; the SwiftUI chrome binds to it.

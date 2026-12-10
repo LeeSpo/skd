@@ -64,6 +64,8 @@ struct Checks {
         print("Passed reconnecting a local tab.")
         try await composePaneFollowsTauri()
         print("Passed compose payload shaping, per-connection drafts and terminal delivery.")
+        try await terminalDropsInsertShellEscapedPaths()
+        print("Passed shell escaping, terminal drop registration and dropped-path insertion.")
         try connectionsAndSettingsFollowTauri()
         print("Passed saved connections, tab naming, menu wiring and settings persistence.")
     }

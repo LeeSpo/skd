@@ -116,6 +116,7 @@ package final class TerminalContextMenuView: TerminalView {
     /// their place, and `viewDidMoveToWindow` keeps it tied to the window.
     package override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        registerForDraggedTypes([.fileURL])
         if window == nil {
             if let keyMonitor {
                 NSEvent.removeMonitor(keyMonitor)
@@ -133,6 +134,51 @@ package final class TerminalContextMenuView: TerminalView {
                 return nil
             }
         }
+    }
+
+    // MARK: - OS file drops
+
+    /// `useWebviewFileDrop` in `src/lib/use-webview-file-drop.ts` on the
+    /// terminal's own zone: a Finder drag rings the pane, and a drop hands the
+    /// absolute paths to the pane. Only a live session can take them.
+    private func accepts(_ sender: any NSDraggingInfo) -> Bool {
+        pane?.connected == true
+            && sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self],
+                                                       options: [.urlReadingFileURLsOnly: true])
+    }
+
+    package override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        let operation: NSDragOperation = accepts(sender) ? .copy : []
+        pane?.isFileDragOver = operation != []
+        return operation
+    }
+
+    package override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        accepts(sender) ? .copy : []
+    }
+
+    package override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        pane?.isFileDragOver = false
+    }
+
+    package override func draggingEnded(_ sender: (any NSDraggingInfo)?) {
+        pane?.isFileDragOver = false
+    }
+
+    package override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        accepts(sender)
+    }
+
+    package override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        pane?.isFileDragOver = false
+        guard accepts(sender),
+              let urls = sender.draggingPasteboard.readObjects(
+                  forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [NSURL]
+        else { return false }
+        let paths = urls.compactMap(\.path)
+        guard !paths.isEmpty else { return false }
+        pane?.insertDroppedPaths(paths)
+        return true
     }
 }
 
