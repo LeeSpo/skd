@@ -78,7 +78,12 @@ for bundle in "$bin_dir"/*.bundle; do
 done
 cp "$native_dir/Info.plist" "$app/Contents/Info.plist"
 cp "$rust_dir/icons/icon.icns" "$app/Contents/Resources/icon.icns"
-codesign --force --sign - "$app"
+if [[ -n "${SKD_MACOS_SIGN_IDENTITY:-}" ]]; then
+    codesign --force --sign "$SKD_MACOS_SIGN_IDENTITY" "$app"
+    codesign --verify --strict -R='anchor apple generic' "$app"
+else
+    codesign --force --sign - "$app"
+fi
 printf '%s\n' "$app"
 if [[ "${1:-}" == "--run" ]]; then
     open "$app"

@@ -14,6 +14,7 @@ use crate::shell_integration::{
     remote_prepare_command, RemoteShellLaunch, REMOTE_SHELL_PROBE_COMMAND,
 };
 use anyhow::Result;
+use futures::{stream, Stream, StreamExt};
 pub use key_loader::load_private_key_from_content;
 #[cfg(feature = "tauri-app")]
 pub use key_loader::{key_file_permission_warning, read_private_key_file};
@@ -22,7 +23,8 @@ use russh::*;
 use russh_sftp::client::SftpSession;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
-use std::net::SocketAddr;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -237,8 +239,31 @@ pub async fn establish_authenticated_session(
         on_stage,
         keyboard_interactive_responder,
         None,
+        false,
     )
     .await
+}
+
+fn is_local_network_address(addr: SocketAddr) -> bool {
+    match addr.ip().to_canonical() {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
+        IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local(),
+    }
+}
+
+async fn connect_with_local_network_retry<T, F: Future<Output = io::Result<T>>>(
+    mut connect: impl FnMut() -> F,
+    retry: bool,
+    retry_delay: Duration,
+) -> io::Result<T> {
+    match connect().await {
+        Err(error) if retry && error.kind() == io::ErrorKind::HostUnreachable => {
+            // macOS may briefly block a rebuilt app while refreshing its local-network identity.
+            tokio::time::sleep(retry_delay).await;
+            connect().await
+        }
+        result => result,
+    }
 }
 
 async fn establish_session(
@@ -247,6 +272,7 @@ async fn establish_session(
     on_stage: StageReporter,
     keyboard_interactive_responder: Option<KeyboardInteractiveResponder>,
     known_hosts_path: Option<PathBuf>,
+    retry_local_network: bool,
 ) -> Result<client::Handle<SshHandler>> {
     // ── 1. DNS ──────────────────────────────────────────────────────────────
     on_stage(ConnectStage::ResolvingDns);
@@ -282,8 +308,13 @@ async fn establish_session(
     let mut last_tcp_error: Option<ConnectDiagnosticError> = None;
     let mut stream: Option<TcpStream> = None;
 
-    for addr in &addrs {
-        match tokio::time::timeout(tcp_timeout, TcpStream::connect(addr)).await {
+    for addr in addrs {
+        let connect = connect_with_local_network_retry(
+            || TcpStream::connect(addr),
+            retry_local_network && is_local_network_address(addr),
+            Duration::from_millis(1250),
+        );
+        match tokio::time::timeout(tcp_timeout, connect).await {
             Ok(Ok(s)) => {
                 stream = Some(s);
                 break;
@@ -655,14 +686,64 @@ async fn request_pty(channel: &Channel<client::Msg>, cols: u32, rows: u32) -> Re
         })
 }
 
-async fn await_channel_success(channel: &mut Channel<client::Msg>, operation: &str) -> Result<()> {
-    match channel.wait().await {
-        Some(ChannelMsg::Success) => Ok(()),
-        _ => Err(ConnectDiagnosticError::pty_failed(format!(
-            "The SSH server rejected {operation}."
+const MAX_PTY_STARTUP_OUTPUT: usize = 1024 * 1024;
+
+async fn await_channel_success(
+    messages: impl Stream<Item = ChannelMsg>,
+    operation: &str,
+    startup_output: &mut Vec<u8>,
+    timeout: Duration,
+) -> Result<()> {
+    let mut messages = std::pin::pin!(messages);
+    let confirm = async {
+        loop {
+            match messages.next().await {
+                Some(ChannelMsg::Success) => return Ok(()),
+                Some(ChannelMsg::Failure) => {
+                    return Err(ConnectDiagnosticError::pty_failed(format!(
+                        "The SSH server rejected {operation}."
+                    )));
+                }
+                Some(ChannelMsg::Close | ChannelMsg::Eof) | None => {
+                    return Err(ConnectDiagnosticError::pty_failed(format!(
+                        "The SSH channel closed before the server confirmed {operation}."
+                    )));
+                }
+                Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                    if startup_output.len() + data.len() > MAX_PTY_STARTUP_OUTPUT {
+                        return Err(ConnectDiagnosticError::pty_failed(format!(
+                            "Too much terminal output arrived before the server confirmed {operation}."
+                        )));
+                    }
+                    startup_output.extend_from_slice(&data);
+                }
+                _ => {}
+            }
+        }
+    };
+    tokio::time::timeout(timeout, confirm).await.map_err(|_| {
+        ConnectDiagnosticError::pty_failed(format!(
+            "Timed out waiting for the SSH server to confirm {operation}."
         ))
-        .into()),
+    })??;
+    Ok(())
+}
+
+async fn confirm_pty_request(
+    channel: &mut Channel<client::Msg>,
+    operation: &str,
+    startup_output: &mut Vec<u8>,
+) -> Result<()> {
+    let messages = stream::unfold(&mut *channel, |channel| async move {
+        let message = channel.wait().await?;
+        Some((message, channel))
+    });
+    let result =
+        await_channel_success(messages, operation, startup_output, Duration::from_secs(10)).await;
+    if result.is_err() {
+        let _ = tokio::time::timeout(Duration::from_secs(1), channel.close()).await;
     }
+    result
 }
 
 impl SshClient {
@@ -718,6 +799,7 @@ impl SshClient {
                 on_stage,
                 keyboard_interactive_responder,
                 Some(known_hosts_path),
+                cfg!(target_os = "macos"),
             )
             .await?,
         ));
@@ -746,9 +828,10 @@ impl SshClient {
                 ))
             })?;
 
+            let mut startup_output = Vec::new();
             request_pty(&channel, cols, rows).await?;
             if !integrate_shell {
-                await_channel_success(&mut channel, "the PTY request").await?;
+                confirm_pty_request(&mut channel, "the PTY request", &mut startup_output).await?;
             }
 
             // Start through the temporary startup config. Servers that reject
@@ -785,13 +868,16 @@ impl SshClient {
             }
 
             if !integrate_shell {
-                await_channel_success(&mut channel, "the shell request").await?;
+                confirm_pty_request(&mut channel, "the shell request", &mut startup_output).await?;
             }
 
             // Create channels for bidirectional communication (like ttyd's pty_buf)
             // Increased capacity for better buffering during fast input
             let (input_tx, mut input_rx) = mpsc::channel::<Vec<u8>>(1000); // Increased from 100
             let (output_tx, output_rx) = mpsc::channel::<Vec<u8>>(128); // Bounded: back-pressure to SSH window
+            if !startup_output.is_empty() {
+                output_tx.send(startup_output).await?;
+            }
 
             let cancel = CancellationToken::new();
 

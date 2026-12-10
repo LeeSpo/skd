@@ -12,7 +12,9 @@ From the repository root, run:
 ./native-macos/build.sh --run
 ```
 
-The signed local build is `native-macos/.build/skd Native.app`. For a disposable SSH server, run the fixture in a separate terminal:
+The signed local build is `native-macos/.build/skd Native.app`. To preserve the app's Local Network identity across rebuilds, use the same Apple-issued signing identity each time. Set `SKD_MACOS_SIGN_IDENTITY` to the identity name or hash from `security find-identity -v -p codesigning` when running the build script. Without that setting, the script uses ad hoc signing for local development.
+
+For a disposable SSH server, run the fixture in a separate terminal:
 
 ```sh
 ./native-macos/.build/rust/debug/skd-native-test-ssh

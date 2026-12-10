@@ -27,6 +27,167 @@ fn incompressible_packets_survive_compression_roundtrip() {
     }
 }
 
+mod pty_request_tests {
+    use crate::ssh::{await_channel_success, MAX_PTY_STARTUP_OUTPUT};
+    use futures::stream;
+    use russh::ChannelMsg;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn waits_through_flow_control_and_preserves_early_output() {
+        let mut messages = [
+            ChannelMsg::WindowAdjusted { new_size: 4096 },
+            ChannelMsg::Data {
+                data: b"first ".to_vec().into(),
+            },
+            ChannelMsg::ExtendedData {
+                ext: 1,
+                data: b"second ".to_vec().into(),
+            },
+            ChannelMsg::Success,
+            ChannelMsg::Data {
+                data: b"third".to_vec().into(),
+            },
+        ]
+        .into_iter();
+        let mut output = Vec::new();
+        await_channel_success(
+            stream::iter(&mut messages),
+            "the shell request",
+            &mut output,
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(output, b"first second ");
+        assert!(matches!(messages.next(), Some(ChannelMsg::Data { .. })));
+    }
+
+    #[tokio::test]
+    async fn distinguishes_explicit_rejection_from_channel_closure() {
+        for (reply, expected) in [
+            (
+                Some(ChannelMsg::Failure),
+                "The SSH server rejected the PTY request.",
+            ),
+            (
+                Some(ChannelMsg::Close),
+                "The SSH channel closed before the server confirmed the PTY request.",
+            ),
+            (
+                Some(ChannelMsg::Eof),
+                "The SSH channel closed before the server confirmed the PTY request.",
+            ),
+            (
+                None,
+                "The SSH channel closed before the server confirmed the PTY request.",
+            ),
+        ] {
+            let error = await_channel_success(
+                stream::iter(reply),
+                "the PTY request",
+                &mut Vec::new(),
+                Duration::from_secs(1),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn times_out_waiting_for_a_reply() {
+        let error = await_channel_success(
+            stream::pending(),
+            "the shell request",
+            &mut Vec::new(),
+            Duration::from_millis(1),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Timed out waiting for the SSH server to confirm the shell request."
+        );
+    }
+
+    #[tokio::test]
+    async fn limits_buffered_output_across_both_requests() {
+        let mut output = vec![b'a'; MAX_PTY_STARTUP_OUTPUT];
+        let reply = ChannelMsg::Data {
+            data: vec![b'b'].into(),
+        };
+        let error = await_channel_success(
+            stream::iter([reply]),
+            "the shell request",
+            &mut output,
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Too much terminal output arrived before the server confirmed the shell request."
+        );
+        assert_eq!(output.len(), MAX_PTY_STARTUP_OUTPUT);
+    }
+}
+
+mod local_network_retry_tests {
+    use crate::ssh::{connect_with_local_network_retry, is_local_network_address};
+    use std::{future::ready, io::ErrorKind, time::Duration};
+
+    #[test]
+    fn identifies_private_and_link_local_addresses() {
+        for addr in [
+            "10.0.0.10:22",
+            "169.254.2.1:22",
+            "[::ffff:192.168.0.1]:22",
+            "[fd00::1]:22",
+            "[fe80::1%1]:22",
+        ] {
+            assert!(is_local_network_address(addr.parse().unwrap()), "{addr}");
+        }
+        for addr in ["127.0.0.1:22", "8.8.8.8:22", "[::1]:22", "[2001:db8::1]:22"] {
+            assert!(!is_local_network_address(addr.parse().unwrap()), "{addr}");
+        }
+    }
+
+    #[tokio::test]
+    async fn retries_host_unreachable_once_when_enabled() {
+        for second_result in [Ok(42), Err(ErrorKind::HostUnreachable)] {
+            let mut attempts = [Err(ErrorKind::HostUnreachable), second_result].into_iter();
+            let result = connect_with_local_network_retry(
+                || ready(attempts.next().unwrap().map_err(Into::into)),
+                true,
+                Duration::ZERO,
+            )
+            .await;
+            assert_eq!(result.map_err(|error| error.kind()), second_result);
+            assert!(attempts.next().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn returns_other_errors_and_skips_retry_when_disabled() {
+        for (retry, kind) in [
+            (true, ErrorKind::ConnectionRefused),
+            (true, ErrorKind::NetworkUnreachable),
+            (false, ErrorKind::HostUnreachable),
+        ] {
+            let mut attempts = [Err::<(), _>(kind)].into_iter();
+            let error = connect_with_local_network_retry(
+                || ready(attempts.next().unwrap().map_err(Into::into)),
+                retry,
+                Duration::ZERO,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.kind(), kind);
+        }
+    }
+}
+
 mod keyboard_interactive_tests {
     use crate::ssh::{AuthMethod, KeyboardInteractiveResponder, SshClient, SshConfig};
     use russh::server::{Auth, Response, Session};
