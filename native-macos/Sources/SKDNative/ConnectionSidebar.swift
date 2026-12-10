@@ -76,6 +76,7 @@ package struct ConnectionSidebar: View {
     // MARK: - State
 
     @State private var search = ""
+    @State private var selectedConnectionId: String?
     @State private var collapsedFolderIds: Set<String> = []
     @State private var hoveredRowId: String?
     @State private var detailsExpanded = false
@@ -227,7 +228,7 @@ package struct ConnectionSidebar: View {
                     .font(.system(size: 11))
             } else {
                 ForEach(recentConnections) { record in
-                    Button { onConnect(record) } label: {
+                    Button { selectAndConnect(record) } label: {
                         HStack(spacing: 8) {
                             if let image = ChromeIcon.server.menuImage(size: 14) {
                                 Image(nsImage: image).renderingMode(.template)
@@ -359,12 +360,12 @@ package struct ConnectionSidebar: View {
     @ViewBuilder
     private func rowBody(_ row: SidebarRow) -> some View {
         let expanded = row.folder.map { !collapsedFolderIds.contains($0.id) } ?? false
-        let selected = row.connection?.id != nil && row.connection?.id == activeConnectionId
+        let selected = row.connection != nil && row.id == selectedConnectionId
         let hint = dropHint?.id == row.id ? dropHint?.placement : nil
         let leading = CGFloat(row.level) * 12 + 4
 
         ZStack(alignment: .leading) {
-            Button { handleTap(row) } label: {
+            Button { handleSingleTap(row) } label: {
                 HStack(spacing: 6) {
                     rowIcon(row, expanded: expanded)
                     Text(row.name)
@@ -378,6 +379,7 @@ package struct ConnectionSidebar: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .simultaneousGesture(TapGesture(count: 2).onEnded { handleDoubleTap(row) })
             .background(rowBackground(selected: selected, hovered: hoveredRowId == row.id))
             .overlay(alignment: .top) {
                 if hint == .before { dropLine }
@@ -400,6 +402,7 @@ package struct ConnectionSidebar: View {
             }
             .help(row.connection.map { tooltip(for: $0) } ?? row.name)
             .accessibilityLabel(row.name)
+            .accessibilityAddTraits(selected ? [.isSelected] : [])
             .contextMenu { rowMenu(row) }
 
             if row.folder != nil {
@@ -467,12 +470,24 @@ package struct ConnectionSidebar: View {
         [record.username, record.host].filter { !$0.isEmpty }.joined(separator: "@")
     }
 
-    private func handleTap(_ row: SidebarRow) {
+    /// Single click: select a connection, or expand/collapse a folder.
+    private func handleSingleTap(_ row: SidebarRow) {
         if let record = row.connection {
-            onConnect(record)
+            selectedConnectionId = record.id
         } else if row.folder != nil {
             toggleFolder(row.id)
         }
+    }
+
+    /// Double click (via the row's `TapGesture(count: 2)`): connect.
+    private func handleDoubleTap(_ row: SidebarRow) {
+        guard let record = row.connection else { return }
+        selectAndConnect(record)
+    }
+
+    private func selectAndConnect(_ record: ConnectionRecord) {
+        selectedConnectionId = record.id
+        onConnect(record)
     }
 
     private func toggleFolder(_ id: String) {
@@ -488,7 +503,7 @@ package struct ConnectionSidebar: View {
     @ViewBuilder
     private func rowMenu(_ row: SidebarRow) -> some View {
         if let record = row.connection {
-            Button { onConnect(record) } label: {
+            Button { selectAndConnect(record) } label: {
                 menuLabel(record.id == activeConnectionId ? "Switch to Connection" : "Connect")
             }
             Button { onEdit(record) } label: { menuLabel("Edit Connection", .pencil) }
@@ -497,6 +512,7 @@ package struct ConnectionSidebar: View {
             }
             Divider()
             Button(role: .destructive) {
+                if selectedConnectionId == record.id { selectedConnectionId = nil }
                 store.delete(id: record.id)
             } label: {
                 menuLabel("Delete Connection", .trash)
@@ -608,7 +624,7 @@ package struct ConnectionSidebar: View {
 
     @ViewBuilder
     private var detailsPane: some View {
-        if let record = activeRecord {
+        if let record = selectedRecord {
             VStack(alignment: .leading, spacing: 0) {
                 Rectangle()
                     .fill(Color(nsColor: colors.panelBorder))
@@ -809,9 +825,9 @@ package struct ConnectionSidebar: View {
 
     private var recentConnections: [ConnectionRecord] { store.recent(limit: 8) }
 
-    private var activeRecord: ConnectionRecord? {
-        guard let activeConnectionId else { return nil }
-        return store.connection(id: activeConnectionId)
+    private var selectedRecord: ConnectionRecord? {
+        guard let selectedConnectionId else { return nil }
+        return store.connection(id: selectedConnectionId)
     }
 
     private var folderPaths: Set<String> { Set(store.folders.map(\.path)) }
