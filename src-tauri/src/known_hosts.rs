@@ -179,6 +179,38 @@ pub(crate) fn trust_new_host_key(
     Ok(())
 }
 
+/// Replace the saved entry for a host after the user accepted a changed key.
+/// Mirrors `trust_host_key_entry`, which the Tauri `trust_host_key` command
+/// uses, but writes to the path the native session owns.
+#[cfg(feature = "native-prototype")]
+pub(crate) fn replace_host_key(
+    path: &Path,
+    host: &str,
+    port: u16,
+    key_type: &str,
+    key_data: &str,
+) -> Result<()> {
+    let _guard = KNOWN_HOSTS_LOCK
+        .lock()
+        .map_err(|_| anyhow!("Lock poisoned"))?;
+    let label = host_port_label(host, port);
+    let mut entries = read_entries(path)?;
+    entries.retain(|(hostnames, _, _)| !hostnames.split(',').any(|name| name == label));
+    entries.push((label, key_type.to_owned(), key_data.to_owned()));
+
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow!("Invalid known_hosts path"))?;
+    fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    for (host, key_type, key_data) in entries {
+        writeln!(file, "{host} {key_type} {key_data}")?;
+    }
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
+}
+
 pub fn format_unknown_host_error(host: &str, port: u16, public_key: &PublicKey) -> String {
     format!(
         "{UNKNOWN_HOST_KEY_PREFIX}{}",
@@ -230,6 +262,19 @@ mod tests {
     use super::*;
     use russh::keys::{key::safe_rng, Algorithm, PrivateKey};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[cfg(feature = "native-prototype")]
+    #[test]
+    fn replace_host_key_overwrites_the_saved_entry() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("known_hosts");
+        replace_host_key(&path, "example.com", 22, "ssh-ed25519", "AAA").unwrap();
+        replace_host_key(&path, "example.com", 22, "ssh-ed25519", "BBB").unwrap();
+
+        let content = fs::read_to_string(&path).unwrap();
+        assert_eq!(content.lines().count(), 1);
+        assert!(content.starts_with("example.com ssh-ed25519 BBB"));
+    }
 
     static TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
     static TEST_SERIAL: Mutex<()> = Mutex::new(());
