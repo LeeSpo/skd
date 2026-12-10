@@ -13,6 +13,8 @@ package struct ConnectionRequest: Sendable {
     package let host: String
     package let port: Int
     package let username: String
+    package let protocolName: String
+    package let ftpsEnabled: Bool
     /// "password" | "publickey"
     package let authMethod: String
     package let password: String
@@ -39,11 +41,15 @@ package struct ConnectionRequest: Sendable {
                  compression: Bool,
                  keepAlive: Bool,
                  keepAliveInterval: Int,
-                 serverAliveCountMax: Int) {
+                 serverAliveCountMax: Int,
+                 protocolName: String? = nil,
+                 ftpsEnabled: Bool? = nil) {
         self.record = record
         self.host = host
         self.port = port
         self.username = username
+        self.protocolName = (protocolName ?? record?.protocolName ?? ConnectionDefaults.defaultProtocol).uppercased()
+        self.ftpsEnabled = ftpsEnabled ?? record?.ftpsEnabled ?? false
         self.authMethod = authMethod
         self.password = password
         self.privateKeySource = privateKeySource
@@ -71,6 +77,7 @@ package struct ConnectionDialog: View {
         var tab: Tab = .connection
         var name = ""
         var protocolName = ConnectionDefaults.defaultProtocol
+        var ftpsEnabled = false
         var host = ""
         var portText = String(ConnectionDefaults.defaultPort)
         var username = "root"
@@ -94,7 +101,8 @@ package struct ConnectionDialog: View {
         init(editing: ConnectionRecord?, store: ConnectionStore) {
             guard let editing else { return }
             name = editing.name
-            protocolName = editing.protocolName
+            protocolName = editing.protocolName.uppercased()
+            ftpsEnabled = editing.ftpsEnabled
             host = editing.host
             portText = String(editing.port)
             username = editing.username
@@ -340,6 +348,9 @@ package struct ConnectionDialog: View {
              : "SSH and SFTP use your server's SSH port (usually 22).")
             .font(.system(size: 12))
             .foregroundStyle(colors.muted)
+        if draft.protocolName == "FTP" {
+            Toggle("Use explicit TLS (FTPS)", isOn: $draft.ftpsEnabled)
+        }
 
         HStack(alignment: .top, spacing: 16) {
             field("Username", colors: colors) {
@@ -810,6 +821,7 @@ package struct ConnectionDialog: View {
             record.port = port
             record.username = username
             record.protocolName = draft.protocolName
+            record.ftpsEnabled = draft.protocolName == "FTP" && draft.ftpsEnabled
             record.folder = draft.folder.isEmpty ? ConnectionDefaults.rootFolderPath : draft.folder
             record.authMethod = draft.authMethod
             record.privateKeySource = draft.privateKeySource
@@ -870,7 +882,9 @@ package struct ConnectionDialog: View {
             compression: draft.compression,
             keepAlive: draft.keepAlive,
             keepAliveInterval: interval,
-            serverAliveCountMax: maxCount))
+            serverAliveCountMax: maxCount,
+            protocolName: draft.protocolName,
+            ftpsEnabled: draft.protocolName == "FTP" && draft.ftpsEnabled))
     }
 
     /// Reads the Keychain entries of a saved record, including the legacy

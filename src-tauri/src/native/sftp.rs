@@ -70,6 +70,10 @@ impl NativeSftp {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl NativeSftp {
+    pub async fn home_path(&self) -> Result<String, NativeSshError> {
+        self.inner.home_path().await.map_err(NativeSshError::failed)
+    }
+
     pub async fn list_dir(&self, path: String) -> Result<Vec<NativeFileEntry>, NativeSshError> {
         self.inner
             .list_dir(&path)

@@ -371,22 +371,24 @@ private struct PageCapsule: View {
             Button { workspace.closeTab(groupId: primary.groupId, tabId: primary.tab.id) } label: {
                 menuLabel("Close Tab", .close)
             }
-            Divider()
-            Menu {
-                Button { workspace.moveActiveTabToNewGroup(right: true, first: false) } label: {
-                    menuLabel("Right", .arrowRight)
+            if primary.tab.filePage == nil {
+                Divider()
+                Menu {
+                    Button { workspace.moveActiveTabToNewGroup(right: true, first: false) } label: {
+                        menuLabel("Right", .arrowRight)
+                    }
+                    Button { workspace.moveActiveTabToNewGroup(right: true, first: true) } label: {
+                        menuLabel("Left", .arrowLeft)
+                    }
+                    Button { workspace.moveActiveTabToNewGroup(right: false, first: false) } label: {
+                        menuLabel("Down", .arrowDown)
+                    }
+                    Button { workspace.moveActiveTabToNewGroup(right: false, first: true) } label: {
+                        menuLabel("Up", .arrowUp)
+                    }
+                } label: {
+                    menuLabel("Move Tab to New Group", .moveRight)
                 }
-                Button { workspace.moveActiveTabToNewGroup(right: true, first: true) } label: {
-                    menuLabel("Left", .arrowLeft)
-                }
-                Button { workspace.moveActiveTabToNewGroup(right: false, first: false) } label: {
-                    menuLabel("Down", .arrowDown)
-                }
-                Button { workspace.moveActiveTabToNewGroup(right: false, first: true) } label: {
-                    menuLabel("Up", .arrowUp)
-                }
-            } label: {
-                menuLabel("Move Tab to New Group", .moveRight)
             }
         }
     }
@@ -436,7 +438,7 @@ private struct PageCapsule: View {
                         .foregroundStyle(colors.muted)
                         .accessibilityLabel("Close \(workspace.displayName(of: tab))")
                     } else {
-                        ChromeIcon.terminal.view(size: 14)
+                        (tab.filePage == nil ? ChromeIcon.terminal : ChromeIcon.folder).view(size: 14)
                             .foregroundStyle(colors.muted)
                             .allowsHitTesting(false)
                     }

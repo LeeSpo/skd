@@ -46,6 +46,8 @@ struct Checks {
         print("Passed the file browser's browsing, sorting, selection and mutations.")
         try await fileBrowserCopiesDroppedFolders()
         print("Passed file browser folder drops into local and SFTP destinations.")
+        try await standaloneFileTabsAgainstFixtures()
+        print("Passed standalone SFTP and FTP tabs, dual-pane file operations and transfer round trips.")
         try await fileBrowserDiscardsASupersededListing()
         print("Passed the file browser's stale listing guard.")
         try workspacePanelsKeepIndependentPreferences()
@@ -77,15 +79,17 @@ private final class Fixture {
     let request: NativeConnection
     let fingerprint: String
 
-    init(executable: String, port: UInt16? = nil, sftpDelay: Int? = nil) throws {
+    init(executable: String, port: UInt16? = nil, sftpDelay: Int? = nil,
+         sftpOnly: Bool = false, ftpRoot: URL? = nil) throws {
         let pipe = Pipe()
         let process = Process()
         self.process = process
         process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = port.map { [String($0)] } ?? []
-        if let sftpDelay {
+        process.arguments = ftpRoot.map { ["--ftp", $0.path] } ?? port.map { [String($0)] } ?? []
+        if sftpDelay != nil || sftpOnly {
             var environment = ProcessInfo.processInfo.environment
-            environment["SKD_FIXTURE_SFTP_DELAY_MS"] = String(sftpDelay)
+            if let sftpDelay { environment["SKD_FIXTURE_SFTP_DELAY_MS"] = String(sftpDelay) }
+            if sftpOnly { environment["SKD_FIXTURE_SFTP_ONLY"] = "1" }
             process.environment = environment
         }
         process.standardOutput = pipe
@@ -104,10 +108,15 @@ private final class Fixture {
             guard let port = address.split(separator: ":").last.flatMap({ UInt16($0) }) else {
                 throw TestFailure(message: "SSH fixture did not print a port")
             }
-            let user = String(try line().dropFirst("Username: ".count))
-            let password = String(try line().dropFirst("Password: ".count))
-            fingerprint = String(try line().dropFirst("Host key: ".count))
-            request = NativeConnection(host: "127.0.0.1", port: port, username: user, password: password)
+            if ftpRoot != nil {
+                fingerprint = ""
+                request = NativeConnection(host: "127.0.0.1", port: port, username: "anonymous", password: "")
+            } else {
+                let user = String(try line().dropFirst("Username: ".count))
+                let password = String(try line().dropFirst("Password: ".count))
+                fingerprint = String(try line().dropFirst("Host key: ".count))
+                request = NativeConnection(host: "127.0.0.1", port: port, username: user, password: password)
+            }
         } catch {
             process.terminate()
             process.waitUntilExit()
@@ -428,7 +437,7 @@ private func pagesGroupsAndTabsFollowTauri() throws {
     let empty = temporaryWorkspace()
     try expect(!empty.closeActiveTab(), "Closing without a tab must report that nothing was closed")
     for group in workspace.groups.values {
-        for tab in group.tabs { tab.pane.disconnect() }
+        for tab in group.tabs { tab.pane?.disconnect() }
     }
 }
 
@@ -630,7 +639,7 @@ private func shortcutsMatchTauri() throws {
 
     window.sendEvent(key("b", 11, [.command]))
     try expect(!workspace.sidebarVisible, "⌘B did not hide the sidebar")
-    guard let terminal = workspace.activeTab?.pane.terminal else {
+    guard let terminal = workspace.activePane?.terminal else {
         throw TestFailure(message: "The focused group has no terminal")
     }
     try expect(window.makeFirstResponder(terminal), "Cannot focus the terminal")
@@ -651,7 +660,7 @@ private func shortcutsMatchTauri() throws {
     try expect(workspace.activeGroup.activeTabId == tabs[1], "The menu item must clamp at the last tab")
 
     for group in workspace.groups.values {
-        for tab in group.tabs { tab.pane.disconnect() }
+        for tab in group.tabs { tab.pane?.disconnect() }
     }
 }
 
@@ -692,7 +701,7 @@ private func rebindingShortcutsChangesBehaviour() throws {
     try expect(workspace.activeGroup.tabs.count == 1, "The rebound close shortcut did not close a tab")
 
     for group in workspace.groups.values {
-        for tab in group.tabs { tab.pane.disconnect() }
+        for tab in group.tabs { tab.pane?.disconnect() }
     }
 }
 
@@ -708,7 +717,7 @@ private func reconnectingALocalTabDoesNotRecurse() throws {
     // delegate through `onReconnect` a second time.
     workspace.reconnectTab(id: tab.id)
     try expect(workspace.activeGroup.tabs.count == 1, "Reconnecting must keep the tab")
-    tab.pane.disconnect()
+    tab.pane?.disconnect()
 }
 
 private func rgb(_ hex: Int) -> NSColor {
@@ -798,7 +807,7 @@ private func connectionsAndSettingsFollowTauri() throws {
                "The workspace must adopt the saved theme")
 
     for group in workspace.groups.values {
-        for tab in group.tabs { tab.pane.disconnect() }
+        for tab in group.tabs { tab.pane?.disconnect() }
     }
 }
 
@@ -1285,6 +1294,112 @@ private func fileBrowserCopiesDroppedFolders() async throws {
     try expect(uploaded == payload, "An SFTP drop did not upload the nested file")
     await model.detach()
     await ssh.close()
+}
+
+@MainActor
+private func standaloneFileTabsAgainstFixtures() async throws {
+    guard let executable = ProcessInfo.processInfo.environment["SKD_FIXTURE"] else {
+        throw TestFailure(message: "Fixture executable is missing")
+    }
+    let base = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: base) }
+    let workspace = Workspace(connections: ConnectionStore(directory: base),
+                              settings: AppSettings(directory: base))
+    defer { workspace.closeAll() }
+    workspace.settings.hostKeyVerification = false
+    workspace.settings.bottomPanelVisible = true
+    workspace.settings.rightPanelVisible = true
+    workspace.openLocalTerminal()
+    let terminalPage = workspace.activePageId
+
+    func waitFor(_ description: String, until condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { throw TestFailure(message: "Timed out waiting for \(description)") }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+    }
+
+    for protocolName in ["SFTP", "FTP"] {
+        let remote = base.appending(path: "\(protocolName)-remote")
+        let local = base.appending(path: "\(protocolName)-local")
+        let received = base.appending(path: "\(protocolName)-received")
+        for directory in [remote, local, received] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let ftp = protocolName == "FTP"
+        let fixture = try Fixture(executable: executable, sftpOnly: !ftp, ftpRoot: ftp ? remote : nil)
+        defer { fixture.stop() }
+        let request = fixture.request
+        if ftp {
+            let record = ConnectionRecord(name: "FTP fixture", host: request.host, port: Int(request.port),
+                                          username: request.username, protocolName: "FTP", authMethod: "anonymous")
+            workspace.connections.upsert(record)
+            workspace.connect(record)
+        } else {
+            workspace.connect(ConnectionRequest(host: request.host, port: Int(request.port), username: request.username,
+                                                authMethod: "password", password: request.password,
+                                                privateKeySource: "path", privateKeyPath: "", privateKeyContent: "",
+                                                passphrase: "", compression: true, keepAlive: true,
+                                                keepAliveInterval: 60, serverAliveCountMax: 3, protocolName: "SFTP"))
+        }
+        guard let files = workspace.activeFilePage else { throw TestFailure(message: "\(protocolName) opened a terminal") }
+        try expect(workspace.activePane == nil && !workspace.showsBottomPanel && !workspace.showsRightPanel,
+                   "Standalone file tabs must suppress both terminal panels")
+        try await waitFor("\(protocolName) connection") { files.status == .connected || files.status == .disconnected }
+        try expect(files.status == .connected, "\(protocolName) did not connect")
+        await files.local.navigateTo(local.path)
+        await files.remote.navigateTo(ftp ? "/" : remote.path)
+        await files.remote.browser.createDirectory(named: "work")
+        try expect(files.remote.browser.entries.contains { $0.name == "work" && $0.isDirectory },
+                   "\(protocolName) could not create a remote folder")
+        let work = remote.appending(path: "work")
+        await files.remote.navigateTo(ftp ? "/work" : work.path)
+        try expect(workspace.activeFilePage === files, "A terminal connecting in the background stole the active tab")
+        let page = workspace.activePageId
+        workspace.split(right: true)
+        try expect(workspace.activePage.grid.leafIds.count == 1, "A file page must occupy the full workspace")
+        workspace.activatePage(terminalPage)
+        try expect(workspace.showsBottomPanel && workspace.showsRightPanel, "File tabs should preserve panel settings")
+        workspace.activatePage(page)
+        try expect(workspace.activeFilePage === files && files.local.getCurrentPath() == local.path,
+                   "Returning to the file tab should keep its session and directory")
+
+        let first = Data("first \(protocolName) file ✓".utf8)
+        let second = Data("second \(protocolName) file ✓".utf8)
+        try first.write(to: local.appending(path: "first.txt"))
+        try second.write(to: local.appending(path: "second.txt"))
+        await files.local.refresh()
+        files.local.selectAll()
+        try expect(files.local.getSelectedEntries().count == 2, "The local panel should select both files")
+        await files.transfer(from: .local)
+        try await waitFor("\(protocolName) uploads") {
+            (try? Data(contentsOf: work.appending(path: "first.txt"))) == first &&
+            (try? Data(contentsOf: work.appending(path: "second.txt"))) == second
+        }
+
+        await files.remote.refresh()
+        let original = try unwrap(files.remote.browser.entries.first { $0.name == "second.txt" }, "Remote file was not listed")
+        await files.remote.browser.rename(original, to: "renamed.txt")
+        try expect(files.remote.browser.entries.contains { $0.name == "renamed.txt" },
+                   "\(protocolName) could not rename the remote file")
+        await files.local.navigateTo(received.path)
+        files.remote.selectAll()
+        await files.transfer(from: .remote)
+        try await waitFor("\(protocolName) downloads") {
+            (try? Data(contentsOf: received.appending(path: "first.txt"))) == first &&
+            (try? Data(contentsOf: received.appending(path: "renamed.txt"))) == second
+        }
+        await files.remote.browser.delete(files.remote.browser.entries)
+        try expect(files.remote.browser.entries.isEmpty, "\(protocolName) could not delete remote files")
+        try expect(workspace.closeActiveTab() && files.status == .disconnected,
+                   "Closing the file tab must disconnect it")
+    }
+}
+
+private func unwrap<T>(_ value: T?, _ message: String) throws -> T {
+    guard let value else { throw TestFailure(message: message) }
+    return value
 }
 
 /// Lists `slowPath` only after the model already moved on to `fastPath`, which

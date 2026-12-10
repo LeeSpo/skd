@@ -50,6 +50,7 @@ package final class FileBrowserModel {
     package private(set) var tree = FileTreeModel()
 
     @ObservationIgnored private var loadGeneration = 0
+    @ObservationIgnored private var attachmentGeneration = 0
     private var transferBinding: TransferBinding?
 
     package init() {}
@@ -66,7 +67,13 @@ package final class FileBrowserModel {
     /// Binds the browser to a filesystem and loads its first directory. A
     /// `path` the terminal reported wins over the adapter's home directory.
     package func attach(_ adapter: any FileSystemAdapter, path: String? = nil) async {
-        await detach()
+        let previous = reset()
+        let generation = attachmentGeneration
+        await previous?.close()
+        guard generation == attachmentGeneration else {
+            await (adapter as? any RemoteSession)?.close()
+            return
+        }
         self.adapter = adapter
         error = nil
         message = nil
@@ -78,9 +85,11 @@ package final class FileBrowserModel {
         } else {
             start = await adapter.homePath() ?? "/"
         }
+        guard generation == attachmentGeneration else { return }
         history = [start]
         historyIndex = 0
         await load(start)
+        guard generation == attachmentGeneration else { return }
         if error != nil, start != "/" {
             // A home directory that does not exist should not leave the panel
             // empty; the root always lists something.
@@ -92,6 +101,11 @@ package final class FileBrowserModel {
     }
 
     package func detach() async {
+        await reset()?.close()
+    }
+
+    func reset() -> (any RemoteSession)? {
+        attachmentGeneration += 1
         loadGeneration += 1
         isLoading = false
         // The Rust queue watches the SSH transport. Detaching a browser releases
@@ -110,7 +124,7 @@ package final class FileBrowserModel {
         history = ["/"]
         historyIndex = 0
         tree.reset()
-        await (previous as? any RemoteSession)?.close()
+        return previous as? any RemoteSession
     }
 
     // MARK: - Loading
@@ -434,10 +448,10 @@ package final class FileBrowserModel {
     /// Uploads what Finder dropped, or what the upload panel returned. Files go
     /// through the transfer queue when the adapter has one, so they show up
     /// with progress; everything else round-trips through the adapter.
-    package func upload(urls: [URL], source: NativeTransferSource = .finder) async {
+    package func upload(urls: [URL], source: NativeTransferSource = .finder, destination: String? = nil) async {
         let files = urls.filter(\.isFileURL)
         guard let adapter, !files.isEmpty else { return }
-        let destination = currentPath
+        let destination = destination ?? currentPath
         let local = LocalSession()
         var failures: [String] = []
         for url in files {
@@ -458,6 +472,8 @@ package final class FileBrowserModel {
             error = failures.prefix(3).joined(separator: "\n")
         }
     }
+
+    func showError(_ message: String) { error = message }
 
     private func upload(_ url: URL, from local: LocalSession, into destination: String,
                         through adapter: any FileSystemAdapter, source: NativeTransferSource) async throws {

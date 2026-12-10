@@ -182,12 +182,19 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         case "clone_tab": workspace.duplicateActiveTab()
         case "next_tab": workspace.activateAdjacentTab(forward: true, wrapping: false)
         case "prev_tab": workspace.activateAdjacentTab(forward: false, wrapping: false)
-        case "find": workspace.activePane?.searchVisible = true
+        case "find":
+            if let files = workspace.activeFilePage {
+                files.panel(files.activeSide).browser.searchVisible = true
+            } else {
+                workspace.activePane?.searchVisible = true
+            }
         case "clear_screen": workspace.activePane?.clearScreen()
         case "settings": workspace.settingsOpen = true
         case "reconnect":
             if let tab = workspace.activeTab { workspace.reconnectTab(id: tab.id) }
-        case "disconnect": workspace.activePane?.disconnect()
+        case "disconnect":
+            workspace.activePane?.disconnect()
+            workspace.activeFilePage?.disconnect()
         default: break
         }
     }
@@ -204,12 +211,15 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         case "next_tab", "prev_tab":
             return workspace.activeGroup.tabs.count > 1
         case "find":
+            if let files = workspace.activeFilePage { return files.panel(files.activeSide).browser.isAttached }
             return pane?.connected == true
         case "clear_screen":
             return pane?.connected == true
         case "reconnect":
+            if let files = workspace.activeFilePage { return files.status != .connecting }
             return pane.map { !$0.host.isEmpty && !$0.busy } ?? false
         case "disconnect":
+            if let files = workspace.activeFilePage { return files.status != .disconnected }
             return pane.map { $0.connected || $0.busy || $0.fingerprint != nil } ?? false
         default:
             return false
@@ -288,6 +298,10 @@ package final class WorkspaceWindow: NSWindow {
         let responder = firstResponder
         if responder is NSText, !(responder is TerminalView) { return false }
         let modifiers = event.modifierFlags.intersection([.control, .shift, .command, .option])
+        if event.keyCode == 96, modifiers.isEmpty, let files = workspace?.activeFilePage {
+            Task { await files.transfer(from: files.activeSide) }
+            return true
+        }
         guard modifiers.contains(.control) || modifiers.contains(.command),
               !modifiers.contains(.option) else { return false }
         let shift = modifiers.contains(.shift)
@@ -310,7 +324,7 @@ package final class WorkspaceWindow: NSWindow {
                 workspace?.zenMode.toggle()
                 return true
             case "j":
-                workspace?.bottomPanelVisible.toggle()
+                if workspace?.activeFilePage == nil { workspace?.bottomPanelVisible.toggle() }
                 return true
             case ",":
                 // The welcome screen advertises ⌘, but the Tauri menu leaves the

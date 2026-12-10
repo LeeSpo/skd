@@ -193,6 +193,14 @@ impl StandaloneSftpClient {
         })
     }
 
+    pub async fn home_path(&self) -> Result<String> {
+        let sftp = self
+            .sftp
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("SFTP session not connected"))?;
+        Ok(sftp.canonicalize(".").await?)
+    }
+
     /// Metadata for one path, without listing its parent directory.
     pub async fn stat(&self, path: &str) -> Result<FileEntry> {
         let sftp = self

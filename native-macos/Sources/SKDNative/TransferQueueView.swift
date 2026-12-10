@@ -2,11 +2,27 @@ import AppKit
 import SwiftUI
 
 @MainActor
-struct TransferQueueView: View {
-    @Bindable var model: TransferQueueModel
+protocol TransferQueueDisplaying: AnyObject, Observable {
+    var items: [NativeTransferItem] { get }
+    var error: String? { get }
+    var expanded: Bool { get set }
+    var retrying: Set<String> { get }
+    var supportsLiveTransfers: Bool { get }
+    func clearCompleted()
+    func cancel(_ id: String)
+    func report(_ message: String?)
+}
+
+extension TransferQueueModel: TransferQueueDisplaying {
+    var supportsLiveTransfers: Bool { true }
+}
+
+@MainActor
+struct TransferQueueView<Model: TransferQueueDisplaying>: View {
+    @Bindable var model: Model
     let colors: ChromeColors
     let availableHeight: CGFloat
-    let session: (String) -> NativeSshSession?
+    let retry: (NativeTransferItem) async -> Void
 
     var body: some View {
         Group {
@@ -96,7 +112,7 @@ struct TransferQueueView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 actions(item)
             }
-            if item.status == .transferring {
+            if item.status == .transferring && model.supportsLiveTransfers {
                 progress(item)
             } else if item.status == .failed, let error = item.error {
                 Text(error).foregroundStyle(Color(nsColor: colors.destructive))
@@ -112,11 +128,15 @@ struct TransferQueueView: View {
     @ViewBuilder
     private func actions(_ item: NativeTransferItem) -> some View {
         switch item.status {
-        case .queued, .transferring:
+        case .queued:
             iconButton("Cancel", icon: "xmark") { model.cancel(item.id) }
+        case .transferring:
+            if model.supportsLiveTransfers {
+                iconButton("Cancel", icon: "xmark") { model.cancel(item.id) }
+            }
         case .failed, .cancelled:
             iconButton("Retry", icon: "arrow.counterclockwise") {
-                Task { await model.retry(item.id, on: session(item.connectionId)) }
+                Task { await retry(item) }
             }
             .disabled(model.retrying.contains(item.id))
         case .completed:

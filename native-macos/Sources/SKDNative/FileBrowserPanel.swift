@@ -8,18 +8,20 @@ import UniformTypeIdentifiers
 @MainActor
 struct FileBrowserPanel: View {
     @Bindable var model: FileBrowserModel
-    let transferQueue: TransferQueueModel
+    var transferQueue: TransferQueueModel? = nil
     let colors: ChromeColors
-    let availableHeight: CGFloat
+    var availableHeight: CGFloat = 0
     let title: String
-    let transferSession: (String) -> NativeSshSession?
-    let onClose: () -> Void
+    var transferSession: (String) -> NativeSshSession? = { _ in nil }
+    var onClose: (() -> Void)? = nil
+    var filePanel: FilePanelActions? = nil
 
     @State private var sortOrder: [KeyPathComparator<RemoteEntry>] = []
     @State private var pathDraft = ""
     @State private var deleteTargets: [RemoteEntry] = []
     @State private var prompt: Prompt?
     @FocusState private var editing: Bool
+    @FocusState private var listFocused: Bool
 
     private enum Prompt: String, Identifiable {
         case folder, file
@@ -36,9 +38,9 @@ struct FileBrowserPanel: View {
                 if model.searchVisible { searchRow }
                 content
                 statusBar
-                if model.capabilities.transfer {
+                if model.capabilities.transfer, let transferQueue {
                     TransferQueueView(model: transferQueue, colors: colors, availableHeight: availableHeight,
-                                      session: transferSession)
+                                      retry: { await transferQueue.retry($0.id, on: transferSession($0.connectionId)) })
                 }
             } else {
                 unavailable
@@ -46,17 +48,24 @@ struct FileBrowserPanel: View {
         }
         .background(SwiftUI.Color(nsColor: colors.background))
         .task(id: model.capabilities.transfer) {
-            if model.capabilities.transfer { await transferQueue.poll() }
+            if model.capabilities.transfer { await transferQueue?.poll() }
         }
         .onAppear { pathDraft = model.currentPath }
         .onChange(of: model.currentPath) { _, path in pathDraft = path }
         .onChange(of: model.transferSubmissionError) { _, error in
-            if let error { transferQueue.report(error) }
+            if let error { transferQueue?.report(error) }
         }
-        .onChange(of: transferQueue.completedUploads) { previous, uploads in
+        .onChange(of: transferQueue?.completedUploads ?? []) { previous, uploads in
             let knownIDs = Set(previous.map(\.id))
             let completed = uploads.filter { !knownIDs.contains($0.id) }
             if !completed.isEmpty { Task { await model.refreshAfterUploads(completed) } }
+        }
+        .onChange(of: filePanel?.handle.focusRequest) { _, _ in listFocused = true }
+        .onChange(of: listFocused) { _, focused in
+            if focused { filePanel?.onFocus() }
+        }
+        .onChange(of: editing) { _, focused in
+            if focused { filePanel?.onFocus() }
         }
         .onKeyPress { handle($0) }
         .alert(deleteTitle, isPresented: deleteBinding, presenting: deleteTargets) { targets in
@@ -91,11 +100,13 @@ struct FileBrowserPanel: View {
             Text(title).font(.system(size: 13, weight: .medium))
             Spacer()
             if model.isLoading { ProgressView().controlSize(.small) }
-            Button(action: onClose) { ChromeIcon.down.view(size: 14) }
-                .buttonStyle(.plain)
-                .foregroundStyle(colors.muted)
-                .accessibilityLabel("Close")
-                .help("Close")
+            if let onClose {
+                Button(action: onClose) { ChromeIcon.down.view(size: 14) }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(colors.muted)
+                    .accessibilityLabel("Close")
+                    .help("Close")
+            }
         }
         .padding(.horizontal, 10)
         .frame(height: 40)
@@ -120,13 +131,17 @@ struct FileBrowserPanel: View {
                 .focused($editing)
                 .onSubmit { Task { await model.navigate(to: pathDraft) } }
                 .accessibilityLabel("Path")
-            iconButton(model.followTerminalCwd ? "Stop following terminal directory"
-                        : "Follow terminal directory", .locateFixed,
-                       selected: model.followTerminalCwd) { model.followTerminalCwd.toggle() }
+            if filePanel == nil {
+                iconButton(model.followTerminalCwd ? "Stop following terminal directory"
+                            : "Follow terminal directory", .locateFixed,
+                           selected: model.followTerminalCwd) { model.followTerminalCwd.toggle() }
+            }
             iconButton("Refresh", .refresh, disabled: model.isLoading) {
                 Task { await model.refresh() }
             }
-            if model.capabilities.transfer {
+            if filePanel?.onUpload != nil {
+                iconButton("Upload files", .upload) { chooseUpload(folders: false) }
+            } else if filePanel == nil && model.capabilities.transfer {
                 Menu {
                     Button("Upload files") { chooseUpload(folders: false) }
                     Button("Upload folder") { chooseUpload(folders: true) }
@@ -148,7 +163,7 @@ struct FileBrowserPanel: View {
                 if model.capabilities.createFile { Button("New File") { prompt = .file } }
                 Divider()
                 Toggle("Toggle directory tree", isOn: $model.treeVisible)
-                Toggle("Follow terminal directory", isOn: $model.followTerminalCwd)
+                if filePanel == nil { Toggle("Follow terminal directory", isOn: $model.followTerminalCwd) }
                 Divider()
                 Button("Clear Selection") { model.clearSelection() }
                     .disabled(model.selection.isEmpty)
@@ -306,10 +321,17 @@ struct FileBrowserPanel: View {
             open(ids)
         }
         .onChange(of: sortOrder) { _, order in apply(order) }
+        .focused($listFocused)
         .overlay { emptyState }
         .dropDestination(for: DroppedFile.self) { files, _ in
             guard !files.isEmpty else { return false }
-            Task { await model.upload(urls: files.map(\.url)) }
+            let urls = files.map(\.url)
+            if let filePanel {
+                guard let onUpload = filePanel.onUpload else { return false }
+                Task { await onUpload(urls, .finder) }
+            } else {
+                Task { await model.upload(urls: urls) }
+            }
             return true
         }
     }
@@ -341,12 +363,18 @@ struct FileBrowserPanel: View {
                 .onChange(of: editing) { _, focused in
                     if !focused, model.renaming == entry.path { commitRename(entry) }
                 }
+        } else if let filePanel, !entry.isDirectory {
+            fileName(entry).draggable(filePanel.dragPayload(entry))
         } else {
-            HStack(spacing: 6) {
-                (entry.isDirectory ? ChromeIcon.folder : ChromeIcon.fileText).view(size: 14)
-                    .foregroundStyle(colors.muted)
-                Text(entry.name).lineLimit(1)
-            }
+            fileName(entry)
+        }
+    }
+
+    private func fileName(_ entry: RemoteEntry) -> some View {
+        HStack(spacing: 6) {
+            (entry.isDirectory ? ChromeIcon.folder : ChromeIcon.fileText).view(size: 14)
+                .foregroundStyle(colors.muted)
+            Text(entry.name).lineLimit(1)
         }
     }
 
@@ -376,7 +404,10 @@ struct FileBrowserPanel: View {
             }
             Divider()
         }
-        if model.capabilities.transfer, entries.contains(where: { !$0.isDirectory }) {
+        if let filePanel, let transfer = filePanel.onTransfer, entries.contains(where: { !$0.isDirectory }) {
+            Button(filePanel.transferLabel) { Task { await transfer(entries) } }
+            Divider()
+        } else if filePanel == nil && model.capabilities.transfer && entries.contains(where: { !$0.isDirectory }) {
             Button(entries.count > 1 ? "Download \(entries.count) Selected" : "Download") {
                 chooseDownloadDestination(entries)
             }
@@ -395,9 +426,12 @@ struct FileBrowserPanel: View {
 
     private func open(_ ids: Set<String>) {
         guard let path = ids.first,
-              let entry = model.visibleEntries.first(where: { $0.path == path }),
-              entry.isDirectory else { return }
-        Task { await model.navigate(to: entry.path) }
+              let entry = model.visibleEntries.first(where: { $0.path == path }) else { return }
+        if entry.isDirectory {
+            Task { await model.navigate(to: entry.path) }
+        } else if filePanel?.openLocalFiles == true {
+            _ = NSWorkspace.shared.open(URL(fileURLWithPath: entry.path))
+        }
     }
 
     private func commitRename(_ entry: RemoteEntry) {
@@ -434,6 +468,10 @@ struct FileBrowserPanel: View {
             }
         }
         switch press.key {
+        case .tab where listFocused && press.modifiers.intersection([.command, .control, .option]).isEmpty:
+            guard let switchPanel = filePanel?.switchPanel else { return .ignored }
+            switchPanel()
+            return .handled
         case .delete:
             let targets = model.selectedEntries
             guard !targets.isEmpty else { return .ignored }
@@ -454,7 +492,11 @@ struct FileBrowserPanel: View {
         panel.allowsMultipleSelection = true
         guard panel.runModal() == .OK else { return }
         let urls = panel.urls
-        Task { await model.upload(urls: urls, source: folders ? .directory : .browser) }
+        if let onUpload = filePanel?.onUpload {
+            Task { await onUpload(urls, .browser) }
+        } else {
+            Task { await model.upload(urls: urls, source: folders ? .directory : .browser) }
+        }
     }
 
     private func chooseDownloadDestination(_ entries: [RemoteEntry]) {

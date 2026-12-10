@@ -46,6 +46,7 @@ package struct ConnectionRecord: Codable, Identifiable, Equatable, Sendable {
     package var username: String
     /// "SSH" | "SFTP" | "FTP"
     package var protocolName: String
+    package var ftpsEnabled: Bool
     /// Defaults to "All Connections"
     package var folder: String
     /// "password" | "publickey" | "keyboard-interactive" | "anonymous"
@@ -67,6 +68,7 @@ package struct ConnectionRecord: Codable, Identifiable, Equatable, Sendable {
                  port: Int = ConnectionDefaults.defaultPort,
                  username: String = "",
                  protocolName: String = ConnectionDefaults.defaultProtocol,
+                 ftpsEnabled: Bool = false,
                  folder: String = ConnectionDefaults.rootFolderPath,
                  authMethod: String = ConnectionDefaults.defaultAuthMethod,
                  privateKeySource: String? = nil,
@@ -83,6 +85,7 @@ package struct ConnectionRecord: Codable, Identifiable, Equatable, Sendable {
         self.port = port
         self.username = username
         self.protocolName = protocolName
+        self.ftpsEnabled = ftpsEnabled
         self.folder = folder
         self.authMethod = authMethod
         self.privateKeySource = privateKeySource
@@ -98,7 +101,7 @@ package struct ConnectionRecord: Codable, Identifiable, Equatable, Sendable {
     /// The JSON key stays `protocol` so the file shape matches the Tauri app's
     /// `ConnectionData` and imported localStorage rows decode unchanged.
     private enum CodingKeys: String, CodingKey {
-        case id, name, host, port, username
+        case id, name, host, port, username, ftpsEnabled
         case protocolName = "protocol"
         case folder, authMethod, privateKeySource, privateKeyPath
         case hasStoredPassword, hasStoredPassphrase
@@ -115,6 +118,7 @@ package struct ConnectionRecord: Codable, Identifiable, Equatable, Sendable {
         username = try container.decodeIfPresent(String.self, forKey: .username) ?? ""
         protocolName = try container.decodeIfPresent(String.self, forKey: .protocolName)
             ?? ConnectionDefaults.defaultProtocol
+        ftpsEnabled = try container.decodeIfPresent(Bool.self, forKey: .ftpsEnabled) ?? false
         folder = try container.decodeIfPresent(String.self, forKey: .folder)
             ?? ConnectionDefaults.rootFolderPath
         authMethod = try container.decodeIfPresent(String.self, forKey: .authMethod)
@@ -663,6 +667,7 @@ private enum InstalledAppStorage {
                 username: string(fields["username"]) ?? "",
                 protocolName: string(fields["protocol"]) ?? string(fields["protocolName"])
                     ?? ConnectionDefaults.defaultProtocol,
+                ftpsEnabled: bool(fields["ftpsEnabled"]),
                 folder: nonEmpty(string(fields["folder"])) ?? ConnectionDefaults.rootFolderPath,
                 authMethod: string(fields["authMethod"]) ?? ConnectionDefaults.defaultAuthMethod,
                 privateKeySource: string(fields["privateKeySource"]),

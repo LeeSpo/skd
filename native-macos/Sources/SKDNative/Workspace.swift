@@ -16,8 +16,24 @@ package struct WorkspaceTab {
     package let isLocal: Bool
     package var host: String
     package var username: String
-    package var status: TabStatus
-    package let pane: Pane
+    private var terminalStatus: TabStatus
+    package var status: TabStatus {
+        get { filePage?.status ?? terminalStatus }
+        set { terminalStatus = newValue }
+    }
+    fileprivate enum Content {
+        case terminal(Pane)
+        case files(DualPaneModel)
+    }
+    fileprivate let content: Content
+    package var pane: Pane? {
+        if case .terminal(let pane) = content { return pane }
+        return nil
+    }
+    package var filePage: DualPaneModel? {
+        if case .files(let model) = content { return model }
+        return nil
+    }
     /// The saved connection this tab came from, so duplicates share its base id.
     package var originalConnectionId: String?
     /// The request the session started with; reconnect, duplicate and
@@ -27,13 +43,20 @@ package struct WorkspaceTab {
     package init(id: String, name: String, isLocal: Bool, host: String, username: String,
                  status: TabStatus, pane: Pane,
                  originalConnectionId: String? = nil, request: ConnectionRequest? = nil) {
+        self.init(id: id, name: name, isLocal: isLocal, host: host, username: username,
+                  status: status, content: .terminal(pane), originalConnectionId: originalConnectionId, request: request)
+    }
+
+    fileprivate init(id: String, name: String, isLocal: Bool, host: String, username: String,
+                     status: TabStatus, content: Content,
+                     originalConnectionId: String? = nil, request: ConnectionRequest? = nil) {
         self.id = id
         self.name = name
         self.isLocal = isLocal
         self.host = host
         self.username = username
-        self.status = status
-        self.pane = pane
+        terminalStatus = status
+        self.content = content
         self.originalConnectionId = originalConnectionId
         self.request = request
     }
@@ -183,19 +206,22 @@ package final class Workspace {
     package var activeGroup: WorkspaceGroup { groups[activePage.activeGroupId] ?? groups.values.first! }
     package var activeTab: WorkspaceTab? { activeGroup.activeTab }
     package var activePane: Pane? { activeTab?.pane }
+    package var activeFilePage: DualPaneModel? { activeTab?.filePage }
     package var showsBottomPanel: Bool { activePane != nil && bottomPanelVisible }
     package var showsRightPanel: Bool { activePane != nil && rightPanelVisible }
     package var hasAnyTabs: Bool { groups.values.contains { !$0.tabs.isEmpty } }
     package var activeConnectionId: String? { activeTab?.originalConnectionId ?? activeTab?.request?.record?.id }
 
     func transferSession(for id: String) -> NativeSshSession? {
-        groups.values.lazy.flatMap(\.tabs).first { $0.id == id && $0.pane.connected }?.pane.sshSession
+        guard let tab = groups.values.lazy.flatMap(\.tabs).first(where: { $0.id == id && $0.status == .connected })
+        else { return nil }
+        return tab.pane?.sshSession ?? tab.filePage?.ssh
     }
 
     /// The pane waiting for its host key to be trusted, if any.
     package var paneAwaitingTrust: Pane? {
         for group in groups.values.sorted(by: { (Int($0.id) ?? 0) < (Int($1.id) ?? 0) }) {
-            if let tab = group.tabs.first(where: { $0.pane.fingerprint != nil }) { return tab.pane }
+            if let tab = group.tabs.first(where: { $0.pane?.fingerprint != nil }) { return tab.pane }
         }
         return nil
     }
@@ -203,7 +229,7 @@ package final class Workspace {
     /// The pane waiting for a keyboard-interactive answer, if any.
     package var paneAwaitingKeyboardInteractive: Pane? {
         for group in groups.values.sorted(by: { (Int($0.id) ?? 0) < (Int($1.id) ?? 0) }) {
-            if let tab = group.tabs.first(where: { $0.pane.keyboardInteractive != nil }) { return tab.pane }
+            if let tab = group.tabs.first(where: { $0.pane?.keyboardInteractive != nil }) { return tab.pane }
         }
         return nil
     }
@@ -232,7 +258,7 @@ package final class Workspace {
         let tab = WorkspaceTab(id: "local-\(UUID().uuidString)", name: "Local", isLocal: true,
                                host: "localhost", username: "", status: .connecting, pane: Pane())
         addTab(tab)
-        tab.pane.startLocal()
+        tab.pane?.startLocal()
     }
 
     package func newConnection() {
@@ -264,17 +290,23 @@ package final class Workspace {
 
     /// Opens a tab for a request built by the connection dialog.
     package func connect(_ request: ConnectionRequest) {
+        guard ["SSH", "SFTP", "FTP"].contains(request.protocolName) else {
+            if let record = request.record { editConnection(record) }
+            return
+        }
         let record = request.record
         let existsAnywhere = record.map { record in
             groups.values.flatMap(\.tabs).contains {
                 $0.id == record.id || $0.originalConnectionId == record.id
             }
         } ?? false
-        let sessionId = record.map { existsAnywhere ? "\($0.id)-dup-\(Int(Date().timeIntervalSince1970 * 1000))" : $0.id }
-            ?? "ssh-\(UUID().uuidString)"
+        let sessionId = record.map { existsAnywhere ? "\($0.id)-dup-\(UUID().uuidString)" : $0.id }
+            ?? "\(request.protocolName.lowercased())-\(UUID().uuidString)"
         let name = record?.name.isEmpty == false ? record!.name : request.host
+        let content: WorkspaceTab.Content = request.protocolName == "SSH" ? .terminal(Pane())
+            : .files(DualPaneModel(id: sessionId, name: name, request: request))
         let tab = WorkspaceTab(id: sessionId, name: name, isLocal: false, host: request.host,
-                               username: request.username, status: .connecting, pane: Pane(),
+                               username: request.username, status: .connecting, content: content,
                                originalConnectionId: existsAnywhere ? record?.id : nil,
                                request: request)
         addTab(tab)
@@ -282,7 +314,7 @@ package final class Workspace {
         startSession(for: tab)
     }
 
-    /// ⌘S: persists the active SSH tab, the way the Tauri menu item was meant to.
+    /// ⌘S: persists the active remote tab.
     package func saveActiveConnection() {
         guard let tab = activeTab, !tab.isLocal, let request = tab.request else { return }
         var record = request.record ?? ConnectionRecord(
@@ -292,6 +324,8 @@ package final class Workspace {
         record.host = request.host
         record.port = request.port
         record.username = request.username
+        record.protocolName = request.protocolName
+        record.ftpsEnabled = request.ftpsEnabled
         record.authMethod = request.authMethod
         record.privateKeySource = request.privateKeySource
         record.privateKeyPath = request.privateKeyPath.isEmpty ? nil : request.privateKeyPath
@@ -340,8 +374,15 @@ package final class Workspace {
     /// Starts the session a tab was created for, with the app's connection settings.
     private func startSession(for tab: WorkspaceTab) {
         guard let request = tab.request else { return }
-        let pane = tab.pane
         let auth = authMethod(for: request)
+        let timeout = UInt64(settings.connectionTimeout)
+        let keepAlive = UInt64(request.keepAlive ? request.keepAliveInterval : settings.keepAliveInterval)
+        if let files = tab.filePage {
+            files.start(options: NativeSshOptions(timeoutSeconds: timeout, keepAliveSeconds: keepAlive,
+                                                  authMethod: auth, hostKeyVerification: settings.hostKeyVerification))
+            return
+        }
+        guard let pane = tab.pane else { return }
         pane.host = request.host
         pane.port = String(request.port)
         pane.username = request.username
@@ -349,15 +390,13 @@ package final class Workspace {
         pane.auth = auth
         pane.start(auth: auth,
                    hostKeyVerification: settings.hostKeyVerification,
-                   timeoutSeconds: UInt64(settings.connectionTimeout),
-                   keepAliveSeconds: UInt64(request.keepAlive ? request.keepAliveInterval
-                                                              : settings.keepAliveInterval))
+                   timeoutSeconds: timeout, keepAliveSeconds: keepAlive)
     }
 
     /// `ADD_TAB`: an empty focused group takes the tab, otherwise a new page is opened.
     package func addTab(_ tab: WorkspaceTab) {
         let group = activeGroup
-        guard group.tabs.isEmpty else {
+        guard group.tabs.isEmpty, tab.filePage == nil || activePage.grid.leafIds.count == 1 else {
             let fresh = makeGroup()
             fresh.tabs = [tab]
             fresh.activeTabId = tab.id
@@ -389,9 +428,12 @@ package final class Workspace {
             guard let request = tab.request else { return }
             // The duplicate shares the source's base id so the group numbers it.
             let base = tab.originalConnectionId ?? tab.id
-            copy = WorkspaceTab(id: "\(base)-dup-\(Int(Date().timeIntervalSince1970 * 1000))",
+            let id = "\(base)-dup-\(UUID().uuidString)"
+            let content: WorkspaceTab.Content = tab.filePage == nil ? .terminal(Pane())
+                : .files(DualPaneModel(id: id, name: tab.name, request: request))
+            copy = WorkspaceTab(id: id,
                                 name: tab.name, isLocal: false, host: tab.host, username: tab.username,
-                                status: .connecting, pane: Pane(),
+                                status: .connecting, content: content,
                                 originalConnectionId: base, request: request)
         }
         group.tabs.append(copy)
@@ -399,7 +441,7 @@ package final class Workspace {
         observe(copy)
         refresh(group)
         if copy.isLocal {
-            copy.pane.startLocal()
+            copy.pane?.startLocal()
         } else {
             startSession(for: copy)
         }
@@ -407,12 +449,17 @@ package final class Workspace {
 
     package func reconnectTab(id: String) {
         guard let tab = groups.values.flatMap(\.tabs).first(where: { $0.id == id }) else { return }
-        guard !tab.isLocal, tab.request != nil else {
-            tab.pane.reconnect()
+        if tab.filePage != nil {
+            startSession(for: tab)
             return
         }
-        tab.pane.disconnect(message: "Reconnecting…")
-        tab.pane.clearScreen()
+        guard let pane = tab.pane else { return }
+        guard !tab.isLocal, tab.request != nil else {
+            pane.reconnect()
+            return
+        }
+        pane.disconnect(message: "Reconnecting…")
+        pane.clearScreen()
         startSession(for: tab)
     }
 
@@ -425,7 +472,8 @@ package final class Workspace {
     package func closeTab(groupId: String, tabId: String) {
         guard let group = groups[groupId], let index = group.tabs.firstIndex(where: { $0.id == tabId }) else { return }
         let tab = group.tabs[index]
-        tab.pane.disconnect()
+        tab.pane?.disconnect()
+        tab.filePage?.disconnect()
         group.surface.release(tabId)
         group.tabs.remove(at: index)
         if group.activeTabId == tabId {
@@ -463,7 +511,7 @@ package final class Workspace {
 
     /// `MOVE_TAB_TO_NEW_GROUP`: the source group keeps its pane even when it empties.
     package func moveActiveTabToNewGroup(right: Bool, first: Bool) {
-        guard let tab = activeTab else { return }
+        guard let tab = activeTab, tab.filePage == nil else { return }
         let page = activePage
         let source = activeGroup
         let destination = makeGroup()
@@ -480,6 +528,7 @@ package final class Workspace {
     // MARK: - Groups and pages
 
     package func split(right: Bool) {
+        guard activeFilePage == nil else { return }
         let page = activePage
         let group = activeGroup
         let fresh = makeGroup()
@@ -501,11 +550,13 @@ package final class Workspace {
             group.surface.window?.makeFirstResponder(group.surface)
             return
         }
-        if tab.pane.connected {
-            group.surface.window?.makeFirstResponder(tab.pane.terminal)
+        if let files = tab.filePage {
+            files.panel(files.activeSide).focus()
+        } else if let pane = tab.pane, pane.connected {
+            group.surface.window?.makeFirstResponder(pane.terminal)
         } else {
             group.surface.window?.makeFirstResponder(group.surface)
-            tab.pane.formFocusRequest += 1
+            tab.pane?.formFocusRequest += 1
         }
     }
 
@@ -535,7 +586,10 @@ package final class Workspace {
 
     package func closeAll() {
         for group in groups.values {
-            for tab in group.tabs { tab.pane.disconnect() }
+            for tab in group.tabs {
+                tab.pane?.disconnect()
+                tab.filePage?.disconnect()
+            }
         }
     }
 
@@ -557,22 +611,24 @@ package final class Workspace {
     }
 
     private func observe(_ tab: WorkspaceTab) {
-        tab.pane.autoReconnect = settings.autoReconnect
-        tab.pane.onConnect = { [weak self] in self?.updateStatus(of: tab.id, to: .connected) }
-        tab.pane.onDisconnect = { [weak self] in self?.updateStatus(of: tab.id, to: .disconnected) }
-        tab.pane.onReconnect = { [weak self] in self?.reconnectTab(id: tab.id) }
+        guard let pane = tab.pane else { return }
+        let id = tab.id
+        pane.autoReconnect = settings.autoReconnect
+        pane.onConnect = { [weak self] in self?.updateStatus(of: id, to: .connected) }
+        pane.onDisconnect = { [weak self] in self?.updateStatus(of: id, to: .disconnected) }
+        pane.onReconnect = { [weak self] in self?.reconnectTab(id: id) }
     }
 
     private func updateStatus(of tabId: String, to status: TabStatus) {
         guard let group = groups.values.first(where: { $0.tabs.contains { $0.id == tabId } }),
               let index = group.tabs.firstIndex(where: { $0.id == tabId }) else { return }
         group.tabs[index].status = status
-        if status == .connected {
-            group.tabs[index].host = group.tabs[index].pane.host
-            group.tabs[index].username = group.tabs[index].pane.username
+        if status == .connected, let pane = group.tabs[index].pane {
+            group.tabs[index].host = pane.host
+            group.tabs[index].username = pane.username
         }
         refresh(group)
-        if status == .connected { focus(groupId: group.id) }
+        if status == .connected && activeTab?.id == tabId { focus(groupId: group.id) }
     }
 
     private func refresh(_ group: WorkspaceGroup) {
@@ -681,7 +737,7 @@ package final class Workspace {
 package final class GroupSurface: NSView {
     package let groupId: String
     weak var workspace: Workspace?
-    private var hosts: [String: PaneSurface] = [:]
+    private var hosts: [String: NSView] = [:]
     private var current: NSView?
     private var pinnedConstraints: [NSLayoutConstraint] = []
 
@@ -721,9 +777,23 @@ package final class GroupSurface: NSView {
         hosts[tabId] = nil
     }
 
-    private func makeHost(_ tab: WorkspaceTab) -> PaneSurface {
+    private func makeHost(_ tab: WorkspaceTab) -> NSView {
         let workspace = self.workspace
-        let host = PaneSurface(pane: tab.pane,
+        if let files = tab.filePage, let workspace {
+            let id = tab.id
+            let record = tab.request?.record
+            let edit: (() -> Void)? = record.map { record in
+                { [weak workspace] in workspace?.editConnection(workspace?.connections.connection(id: record.id) ?? record) }
+            }
+            let host = NSHostingView(rootView: DualPanePage(
+                model: files, appearance: workspace.appearance, transferQueue: workspace.transferQueue,
+                transferSession: { [weak workspace] in workspace?.transferSession(for: $0) },
+                reconnect: { [weak workspace] in workspace?.reconnectTab(id: id) }, editConnection: edit))
+            hosts[tab.id] = host
+            return host
+        }
+        guard let pane = tab.pane else { return NSView() }
+        let host = PaneSurface(pane: pane,
                                appearance: workspace?.appearance ?? ChromeAppearance(),
                                settings: workspace?.settings ?? AppSettings(),
                                isLocal: tab.isLocal,

@@ -175,7 +175,7 @@ struct HostKey {
 
 #[derive(Default)]
 struct State {
-    active: Option<(SshClient, PtySession)>,
+    active: Option<(SshClient, Option<PtySession>)>,
     connecting: bool,
     challenge: Option<HostKey>,
     /// Delivers the answers for the keyboard-interactive challenge the bridge is
@@ -260,6 +260,38 @@ impl NativeSshSession {
         request: NativeConnection,
         columns: u32,
         rows: u32,
+        options: NativeSshOptions,
+        observer: Option<Arc<dyn NativeConnectObserver>>,
+        keyboard_interactive: Option<Arc<dyn NativeKeyboardInteractiveObserver>>,
+    ) -> Result<NativeConnectResult, NativeSshError> {
+        self.connect_session(
+            request,
+            Some((columns, rows)),
+            options,
+            observer,
+            keyboard_interactive,
+        )
+        .await
+    }
+
+    /// Authenticate an SFTP-only tab without requesting a PTY or starting a shell.
+    pub async fn connect_files_with_observer(
+        &self,
+        request: NativeConnection,
+        options: NativeSshOptions,
+        observer: Option<Arc<dyn NativeConnectObserver>>,
+        keyboard_interactive: Option<Arc<dyn NativeKeyboardInteractiveObserver>>,
+    ) -> Result<NativeConnectResult, NativeSshError> {
+        self.connect_session(request, None, options, observer, keyboard_interactive)
+            .await
+    }
+}
+
+impl NativeSshSession {
+    async fn connect_session(
+        &self,
+        request: NativeConnection,
+        terminal_size: Option<(u32, u32)>,
         options: NativeSshOptions,
         observer: Option<Arc<dyn NativeConnectObserver>>,
         keyboard_interactive: Option<Arc<dyn NativeKeyboardInteractiveObserver>>,
@@ -352,8 +384,14 @@ impl NativeSshSession {
             client
                 .connect_native(&config, self.path.clone(), stage_reporter, responder)
                 .await?;
-            report_stage(&observer, ConnectStage::RequestingPty);
-            client.open_pty(columns.max(1), rows.max(1), false).await
+            if let Some((columns, rows)) = terminal_size {
+                report_stage(&observer, ConnectStage::RequestingPty);
+                return client
+                    .open_pty(columns.max(1), rows.max(1), false)
+                    .await
+                    .map(Some);
+            }
+            Ok(None)
         };
         let result = tokio::select! {
             biased;
@@ -371,7 +409,7 @@ impl NativeSshSession {
             state.connecting = false;
             state.keyboard_interactive = None;
             if self.io.closed.is_cancelled() {
-                if let Ok(pty) = result {
+                if let Ok(Some(pty)) = result {
                     pty.cancel.cancel();
                 }
                 Some(Err(NativeSshError::Closed))
@@ -383,7 +421,9 @@ impl NativeSshSession {
                             None
                         }
                         None => {
-                            pty.cancel.cancel();
+                            if let Some(pty) = pty {
+                                pty.cancel.cancel();
+                            }
                             Some(Err(NativeSshError::failed(
                                 "The connection was already closed.",
                             )))
@@ -406,7 +446,10 @@ impl NativeSshSession {
             }
         }
     }
+}
 
+#[uniffi::export(async_runtime = "tokio")]
+impl NativeSshSession {
     pub async fn trust_host(&self) -> Result<(), NativeSshError> {
         let mut state = self.state.lock().unwrap();
         if self.io.closed.is_cancelled() {
@@ -483,6 +526,7 @@ impl NativeSshSession {
             .active
             .as_ref()?
             .1
+            .as_ref()?
             .output_rx
             .clone();
         self.io.read(&receiver).await
@@ -497,6 +541,8 @@ impl NativeSshSession {
             .as_ref()
             .ok_or(NativeSshError::Closed)?
             .1
+            .as_ref()
+            .ok_or(NativeSshError::Closed)?
             .input_tx
             .clone();
         self.io.write(&sender, bytes).await
@@ -511,6 +557,8 @@ impl NativeSshSession {
             .as_ref()
             .ok_or(NativeSshError::Closed)?
             .1
+            .as_ref()
+            .ok_or(NativeSshError::Closed)?
             .resize_tx
             .clone();
         self.io.resize(&sender, columns, rows).await
@@ -534,7 +582,9 @@ impl NativeSshSession {
         self.io.closed.cancel();
         let active = self.state.lock().unwrap().active.take();
         if let Some((mut client, pty)) = active {
-            pty.cancel.cancel();
+            if let Some(pty) = &pty {
+                pty.cancel.cancel();
+            }
             drop(pty);
             let _ = tokio::time::timeout(Duration::from_secs(2), client.disconnect()).await;
         }
@@ -544,7 +594,7 @@ impl NativeSshSession {
 impl Drop for NativeSshSession {
     fn drop(&mut self) {
         self.io.closed.cancel();
-        if let Some((_, pty)) = self.state.get_mut().unwrap().active.take() {
+        if let Some((_, Some(pty))) = self.state.get_mut().unwrap().active.take() {
             pty.cancel.cancel();
         }
     }

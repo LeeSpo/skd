@@ -21,6 +21,8 @@ use tokio::io::{
 };
 use tokio::sync::mpsc;
 
+mod test_ftp;
+
 struct Shell {
     child: Box<dyn Child + Send + Sync>,
     master: Box<dyn MasterPty + Send>,
@@ -37,6 +39,7 @@ impl Drop for Shell {
 struct Fixture {
     password: Arc<String>,
     sftp_delay: Duration,
+    sftp_only: bool,
     pty: Option<ChannelId>,
     size: Option<PtySize>,
     shell: Option<Shell>,
@@ -91,6 +94,10 @@ impl Handler for Fixture {
         _: &[(Pty, u32)],
         session: &mut Session,
     ) -> Result<()> {
+        if self.sftp_only {
+            session.channel_failure(channel)?;
+            return Ok(());
+        }
         self.pty = Some(channel);
         self.size = Some(size(columns, rows));
         session.channel_success(channel)?;
@@ -146,6 +153,10 @@ impl Handler for Fixture {
         data: &[u8],
         session: &mut Session,
     ) -> Result<()> {
+        if self.sftp_only {
+            session.channel_failure(channel)?;
+            return Ok(());
+        }
         session.channel_success(channel)?;
         let handle = session.handle();
         let command = String::from_utf8_lossy(data).to_string();
@@ -596,6 +607,12 @@ impl SftpHandler for FsHandler {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--ftp") {
+        let root = std::env::args_os()
+            .nth(2)
+            .ok_or_else(|| anyhow::anyhow!("Pass a temporary FTP fixture root."))?;
+        return test_ftp::serve(root.into()).await;
+    }
     let port = std::env::args()
         .nth(1)
         .map(|value| value.parse::<u16>())
@@ -609,6 +626,7 @@ async fn main() -> Result<()> {
         .transpose()?
         .map(Duration::from_millis)
         .unwrap_or_default();
+    let sftp_only = std::env::var_os("SKD_FIXTURE_SFTP_ONLY").is_some();
     let mut random = [0; 16];
     getrandom::fill(&mut random).map_err(|error| anyhow::anyhow!("{error}"))?;
     let password = Arc::new(
@@ -635,6 +653,7 @@ async fn main() -> Result<()> {
         let fixture = Fixture {
             password: password.clone(),
             sftp_delay,
+            sftp_only,
             pty: None,
             size: None,
             shell: None,

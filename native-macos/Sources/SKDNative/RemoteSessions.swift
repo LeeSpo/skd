@@ -197,12 +197,9 @@ package final class SftpSession: RemoteSession, FileSystemAdapter {
         sftp = nil
     }
 
-    /// The remote login directory, read once per session from the shell the
-    /// terminal already authenticated.
+    /// Resolves the login directory through SFTP, including servers without shell access.
     package func homePath() async -> String? {
-        guard let output = try? await ssh.exec(command: "printf %s \"$HOME\"", timeoutSeconds: 10),
-              output.exitCode == 0 else { return nil }
-        let path = output.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let path = try? await current({ try await $0.homePath() }) else { return nil }
         return path.hasPrefix("/") ? path : nil
     }
 
@@ -267,8 +264,7 @@ package final class SftpSession: RemoteSession, FileSystemAdapter {
 package final class FtpSession: RemoteSession, FileSystemAdapter {
     package let connectionId: String
     package private(set) var generation = 0
-    /// Transfers stay out: the Rust queue speaks SFTP, and FTP gets its own
-    /// serial queue later.
+    /// FTP uses a separate serial queue backed by the file-to-file methods below.
     package let capabilities = AdapterCapabilities(move: true, createFile: true, copy: true,
                                                   permissions: true)
     @ObservationIgnored private var ftp: NativeFtp?
@@ -308,6 +304,14 @@ package final class FtpSession: RemoteSession, FileSystemAdapter {
 
     package func createDirectory(_ path: String) async throws {
         try await current { try await $0.createDir(path: path) }
+    }
+
+    func upload(localPath: String, remotePath: String) async throws -> UInt64 {
+        try await current { try await $0.uploadFile(localPath: localPath, remotePath: remotePath) }
+    }
+
+    func download(remotePath: String, localPath: String) async throws -> UInt64 {
+        try await current { try await $0.downloadFile(remotePath: remotePath, localPath: localPath) }
     }
 
     package func readFile(_ path: String) async throws -> Data {

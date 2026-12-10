@@ -468,7 +468,7 @@ package func sshMessage(_ error: Error) -> String {
 }
 
 /// Forwards the bridge's connection stages onto the main actor.
-private final class PaneStageObserver: NativeConnectObserver, @unchecked Sendable {
+final class PaneStageObserver: NativeConnectObserver, @unchecked Sendable {
     private let handler: @Sendable (String) -> Void
 
     init(_ handler: @escaping @Sendable (String) -> Void) {
@@ -488,7 +488,7 @@ package struct KeyboardInteractiveChallenge: Identifiable {
 
 /// Forwards keyboard-interactive challenges onto the main actor. The answers go
 /// back through `Pane.respondKeyboardInteractive`.
-private final class PaneKeyboardInteractiveObserver: NativeKeyboardInteractiveObserver,
+final class PaneKeyboardInteractiveObserver: NativeKeyboardInteractiveObserver,
                                                      @unchecked Sendable {
     private let handler: @Sendable (String, String, [NativeKeyboardInteractivePrompt]) -> Void
 
