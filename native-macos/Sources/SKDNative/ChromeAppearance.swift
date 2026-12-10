@@ -253,6 +253,7 @@ package enum ChromeIcon: String, CaseIterable {
     case palette = "Palette", code = "Code2", shield = "Shield", keyboard = "Keyboard", monitor = "Monitor"
     case check = "Check", info = "Info", loader = "Loader2", pencil = "Pencil", upload = "Upload"
     case alert = "TriangleAlert", retry = "RotateCcw"
+    case send = "Send", eraser = "Eraser"
     case folderClosed = "Folder", folderEdit = "FolderEdit", folderPlus = "FolderPlus"
     case more = "MoreHorizontal", locateFixed = "LocateFixed"
 

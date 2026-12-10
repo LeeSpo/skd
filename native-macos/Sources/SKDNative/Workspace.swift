@@ -147,6 +147,7 @@ package final class WorkspacePage {
 @MainActor @Observable
 package final class Workspace {
     package enum RightPanelTab: String, CaseIterable { case monitor = "Monitor", logs = "Logs" }
+    package enum BottomPanelTab: String, CaseIterable { case fileBrowser, compose }
 
     package let container = NSView()
     package let appearance = ChromeAppearance()
@@ -159,6 +160,9 @@ package final class Workspace {
     package var zenMode = false
     package var settingsOpen = false
     package var rightPanelTab: RightPanelTab = .monitor
+    /// `bottomPanelTab` in `src/App.tsx`, which lives for the session only.
+    package var bottomPanelTab: BottomPanelTab = .fileBrowser
+    package let composeDrafts = ComposeDraftStore()
     package var connectionDialog: PendingConnection?
     package private(set) var portForwardDialog: PortForwardSession?
     package let version = "1.3.0"
@@ -226,6 +230,15 @@ package final class Workspace {
         guard let tab = groups.values.lazy.flatMap(\.tabs).first(where: { $0.id == id && $0.status == .connected })
         else { return nil }
         return tab.pane?.sshSession ?? tab.filePage?.ssh
+    }
+
+    /// `sendToTerminal(connectionId, text, COMPOSE_PANE_SEND_OPTIONS)` in
+    /// `src/lib/terminal-input-context.tsx`: the compose draft reaches the active
+    /// terminal as raw PTY input.
+    package func sendToActiveTerminal(_ text: String) -> Bool {
+        guard let pane = activePane, pane.connected else { return false }
+        pane.enqueue(Array(ComposePayload.prepare(text).utf8)[...])
+        return true
     }
 
     /// The pane waiting for its host key to be trusted, if any.

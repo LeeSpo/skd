@@ -75,6 +75,9 @@ package final class AppSettings {
     package var rightPanelWidth: Double?
     package var monitorPanels: Set<MonitorPanel> = [.overview]
     package var editorOptions = EditorOptions()
+    /// `skd-compose-clear-after-send` in `localStorage`. It is not a dialog
+    /// field, so the settings draft and Reset to Defaults leave it alone.
+    package var composeClearAfterSend = false
 
     @ObservationIgnored private let directory: URL
 
@@ -148,6 +151,7 @@ package final class AppSettings {
             "bottomPanelVisible": bottomPanelVisible,
             "bottomPanelSize": bottomPanelSize,
             "rightPanelVisible": rightPanelVisible,
+            "composeClearAfterSend": composeClearAfterSend,
             "monitorPanels": monitorPanels.map(\.rawValue).sorted(),
         ]
         if let fontFamily { payload["fontFamily"] = fontFamily }
@@ -241,6 +245,7 @@ package final class AppSettings {
             bottomPanelSize = Self.clamp(value, AppSettingsDefaults.bottomPanelSizeRange)
         }
         if let value = Self.boolean(json["rightPanelVisible"]) { rightPanelVisible = value }
+        if let value = Self.boolean(json["composeClearAfterSend"]) { composeClearAfterSend = value }
         if let value = Self.number(json["rightPanelWidth"]) {
             rightPanelWidth = Self.clamp(value, AppSettingsDefaults.rightPanelWidthRange)
         }

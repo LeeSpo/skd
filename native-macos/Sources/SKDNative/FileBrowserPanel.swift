@@ -12,6 +12,8 @@ struct FileBrowserPanel: View {
     let colors: ChromeColors
     var availableHeight: CGFloat = 0
     let title: String
+    /// The bottom panel draws its own tab header, so the browser drops its own.
+    var showsHeader: Bool = true
     var transferSession: (String) -> NativeSshSession? = { _ in nil }
     var onClose: (() -> Void)? = nil
     var filePanel: FilePanelActions? = nil
@@ -33,7 +35,7 @@ struct FileBrowserPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
+            if showsHeader { header }
             if let error = model.error, !error.isEmpty { errorRow(error) }
             if model.isAttached {
                 toolbar

@@ -82,6 +82,8 @@ struct Checks {
         print("Passed rebinding the close and tab shortcuts.")
         try reconnectingALocalTabDoesNotRecurse()
         print("Passed reconnecting a local tab.")
+        try await composePaneFollowsTauri()
+        print("Passed compose payload shaping, per-connection drafts and terminal delivery.")
         try connectionsAndSettingsFollowTauri()
         print("Passed saved connections, tab naming, menu wiring and settings persistence.")
     }
@@ -736,6 +738,54 @@ private func reconnectingALocalTabDoesNotRecurse() throws {
     workspace.reconnectTab(id: tab.id)
     try expect(workspace.activeGroup.tabs.count == 1, "Reconnecting must keep the tab")
     tab.pane?.disconnect()
+}
+
+@MainActor
+private func composePaneFollowsTauri() async throws {
+    try expect(ComposePayload.prepare("echo hi") == "echo hi\r",
+               "A draft without a line break must be submitted with Enter")
+    try expect(ComposePayload.prepare("echo one\necho two\n") == "echo one\recho two\r",
+               "Draft newlines must become Enter submissions")
+    try expect(ComposePayload.prepare("echo one\r\necho two\r") == "echo one\recho two\r",
+               "CRLF and CR line breaks must normalize to Enter")
+    try expect(ComposePayload.prepare("") == "", "An empty draft must stay empty")
+
+    let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+        .appending(path: "skd-native-checks-\(UUID().uuidString)", directoryHint: .isDirectory)
+    let workspace = Workspace(connections: ConnectionStore(directory: directory),
+                              settings: AppSettings(directory: directory))
+    let drafts = workspace.composeDrafts
+    drafts.save("conn-1", "echo hi")
+    try expect(drafts.load("conn-1") == "echo hi" && drafts.load("conn-2").isEmpty,
+               "Drafts must be kept per connection")
+    drafts.save("conn-1", "")
+    try expect(drafts.load("conn-1").isEmpty, "An empty draft must drop the stored one")
+
+    workspace.settings.composeClearAfterSend = true
+    workspace.settings.save()
+    try expect(AppSettings(directory: directory).composeClearAfterSend,
+               "Clear after send must persist like the localStorage preference")
+
+    try expect(!workspace.sendToActiveTerminal("echo hi"),
+               "A workspace without a connected terminal must refuse the draft")
+    workspace.openLocalTerminal()
+    guard let pane = workspace.activeTab?.pane else {
+        throw TestFailure(message: "The local terminal did not create a tab")
+    }
+    for _ in 0..<200 where workspace.activeTab?.status != .connected {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try expect(workspace.activeTab?.status == .connected, "The local terminal did not connect")
+    try expect(workspace.sendToActiveTerminal("echo skd-compose-check"),
+               "A connected terminal must accept the draft")
+    var delivered = false
+    for _ in 0..<200 where !delivered {
+        delivered = String(decoding: pane.terminal.getBufferAsData(), as: UTF8.self)
+            .contains("skd-compose-check")
+        if !delivered { try await Task.sleep(for: .milliseconds(10)) }
+    }
+    try expect(delivered, "The draft did not reach the terminal")
+    workspace.closeAll()
 }
 
 private func rgb(_ hex: Int) -> NSColor {

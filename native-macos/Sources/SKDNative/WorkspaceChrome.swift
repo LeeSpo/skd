@@ -280,23 +280,71 @@ private struct BottomPanelFrame: View {
         return "\(pane.id)|\(pane.connected)|\(pane.kind == .local)"
     }
 
+    private static let headerHeight: CGFloat = 40
+
     var body: some View {
-        let browserHeight = max(0, height - 4)
+        let contentHeight = max(0, height - 4 - Self.headerHeight)
         VStack(spacing: 0) {
-            FileBrowserPanel(model: workspace.fileBrowser, transferQueue: workspace.transferQueue,
-                             colors: colors, availableHeight: browserHeight,
-                             title: pane?.kind == .local ? "Local Files" : "File Browser",
-                             transferSession: { workspace.transferSession(for: $0) },
-                             onClose: { workspace.bottomPanelVisible = false },
-                             onOpenLog: { workspace.openInLogMonitor($0, from: $1) },
-                             onOpenRemoteFile: { workspace.openRemoteFile($0, from: $1, mode: $2) })
-                .frame(height: browserHeight)
+            header
+            Group {
+                if workspace.bottomPanelTab == .fileBrowser {
+                    FileBrowserPanel(model: workspace.fileBrowser, transferQueue: workspace.transferQueue,
+                                     colors: colors, availableHeight: contentHeight,
+                                     title: title(of: .fileBrowser), showsHeader: false,
+                                     transferSession: { workspace.transferSession(for: $0) },
+                                     onOpenLog: { workspace.openInLogMonitor($0, from: $1) },
+                                     onOpenRemoteFile: { workspace.openRemoteFile($0, from: $1, mode: $2) })
+                } else if let tab = workspace.activeTab, let pane {
+                    ComposePane(connectionId: tab.id, isConnected: pane.connected,
+                                drafts: workspace.composeDrafts, settings: workspace.settings,
+                                colors: colors, sendToTerminal: { workspace.sendToActiveTerminal($0) })
+                        .id(tab.id)
+                } else {
+                    Text("Select a terminal tab to compose commands")
+                        .font(.callout)
+                        .foregroundStyle(colors.muted)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .frame(height: contentHeight)
             handle
         }
         .task(id: sessionKey) { await attach() }
         .onChange(of: pane?.currentDirectory) { _, directory in
             guard let directory else { return }
             Task { await workspace.fileBrowser.follow(directory) }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 6) {
+            Picker("Bottom Panel", selection: $workspace.bottomPanelTab) {
+                ForEach(Workspace.BottomPanelTab.allCases, id: \.self) { tab in
+                    Text(title(of: tab)).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            Spacer(minLength: 0)
+            if workspace.bottomPanelTab == .fileBrowser, workspace.fileBrowser.isLoading {
+                ProgressView().controlSize(.small)
+            }
+            Button { workspace.bottomPanelVisible = false } label: { ChromeIcon.down.view(size: 14) }
+                .buttonStyle(ChromeButtonStyle(colors: colors, box: 28, selected: false))
+                .accessibilityLabel("Close")
+                .help("Close")
+        }
+        .padding(.horizontal, 10)
+        .frame(height: Self.headerHeight)
+        .background(colors.toolbarTint)
+        .overlay(alignment: .bottom) { Rectangle().fill(colors.hairline).frame(height: 1) }
+    }
+
+    private func title(of tab: Workspace.BottomPanelTab) -> String {
+        switch tab {
+        case .fileBrowser: pane?.kind == .local ? "Local Files" : "File Browser"
+        case .compose: "Compose"
         }
     }
 
