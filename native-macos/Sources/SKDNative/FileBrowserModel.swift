@@ -50,7 +50,7 @@ package final class FileBrowserModel {
     package private(set) var tree = FileTreeModel()
 
     @ObservationIgnored private var loadGeneration = 0
-    @ObservationIgnored private var transferBinding: TransferBinding?
+    private var transferBinding: TransferBinding?
 
     package init() {}
 
@@ -59,6 +59,7 @@ package final class FileBrowserModel {
     package var canGoBack: Bool { historyIndex > 0 }
     package var canGoForward: Bool { historyIndex < history.count - 1 }
     package var isRootPath: Bool { currentPath == "/" }
+    var transferSubmissionError: String? { transferBinding?.error }
 
     // MARK: - Attachment
 
@@ -93,7 +94,8 @@ package final class FileBrowserModel {
     package func detach() async {
         loadGeneration += 1
         isLoading = false
-        transferBinding?.close()
+        // The Rust queue watches the SSH transport. Detaching a browser releases
+        // its SFTP channel without cancelling the SSH tab's queued jobs.
         transferBinding = nil
         let previous = adapter
         adapter = nil
@@ -432,7 +434,7 @@ package final class FileBrowserModel {
     /// Uploads what Finder dropped, or what the upload panel returned. Files go
     /// through the transfer queue when the adapter has one, so they show up
     /// with progress; everything else round-trips through the adapter.
-    package func upload(urls: [URL]) async {
+    package func upload(urls: [URL], source: NativeTransferSource = .finder) async {
         let files = urls.filter(\.isFileURL)
         guard let adapter, !files.isEmpty else { return }
         let destination = currentPath
@@ -441,7 +443,7 @@ package final class FileBrowserModel {
         for url in files {
             guard self.adapter === adapter else { return }
             do {
-                try await upload(url, from: local, into: destination, through: adapter)
+                try await upload(url, from: local, into: destination, through: adapter, source: source)
             } catch {
                 failures.append(url.lastPathComponent)
             }
@@ -458,11 +460,11 @@ package final class FileBrowserModel {
     }
 
     private func upload(_ url: URL, from local: LocalSession, into destination: String,
-                        through adapter: any FileSystemAdapter) async throws {
+                        through adapter: any FileSystemAdapter, source: NativeTransferSource) async throws {
         let entry = try await local.stat(url.path)
         let root = RemotePath.join(destination, url.lastPathComponent)
         guard entry.isDirectory else {
-            try await uploadFile(url.path, to: root, through: adapter)
+            try await uploadFile(url.path, to: root, through: adapter, source: source)
             return
         }
         let walked = try await local.listRecursive(url.path, maxDepth: .max)
@@ -472,7 +474,7 @@ package final class FileBrowserModel {
         }
         for entry in walked where !entry.isDirectory {
             try await uploadFile(url.path + "/" + entry.relativePath,
-                                 to: RemotePath.join(root, entry.relativePath), through: adapter)
+                                 to: RemotePath.join(root, entry.relativePath), through: adapter, source: source)
         }
     }
 
@@ -485,7 +487,8 @@ package final class FileBrowserModel {
         }
     }
 
-    private func uploadFile(_ localPath: String, to remotePath: String, through adapter: any FileSystemAdapter) async throws {
+    private func uploadFile(_ localPath: String, to remotePath: String, through adapter: any FileSystemAdapter,
+                            source: NativeTransferSource) async throws {
         guard self.adapter === adapter else { throw RemoteSessionError.stale }
         guard adapter.capabilities.transfer, let sftp = adapter as? SftpSession else {
             try await adapter.copy(localPath, to: remotePath)
@@ -494,11 +497,11 @@ package final class FileBrowserModel {
         let binding = try await binding(for: sftp)
         guard self.adapter === adapter else { throw RemoteSessionError.stale }
         binding.enqueue(NativeTransferInput(
-            id: nil, connectionId: sftp.connectionId, connectionName: sftp.connectionId,
+            id: nil, connectionId: sftp.connectionId, connectionName: sftp.connectionName,
             fileName: RemotePath.name(of: localPath), direction: .upload,
             sourcePath: localPath, destinationPath: remotePath,
             totalBytes: (try? FileManager.default.attributesOfItem(atPath: localPath)[.size] as? NSNumber)?.uint64Value,
-            source: .finder, ownerId: nil))
+            source: source, ownerId: nil))
     }
 
     /// Queues downloads for the selected files; directories are skipped, the
@@ -509,28 +512,36 @@ package final class FileBrowserModel {
         guard !files.isEmpty else { return }
         do {
             let binding = try await binding(for: sftp)
+            guard adapter === sftp else { return }
             for entry in files {
                 binding.enqueue(NativeTransferInput(
-                    id: nil, connectionId: sftp.connectionId, connectionName: sftp.connectionId,
+                    id: nil, connectionId: sftp.connectionId, connectionName: sftp.connectionName,
                     fileName: entry.name, direction: .download, sourcePath: entry.path,
                     destinationPath: directory.appending(path: entry.name).path,
                     totalBytes: entry.size, source: .browser, ownerId: nil))
             }
             message = "Queued \(files.count) file(s) for download"
         } catch {
-            self.error = message(for: error)
+            if adapter === sftp { self.error = message(for: error) }
         }
     }
 
     private func binding(for sftp: SftpSession) async throws -> TransferBinding {
         if let existing = transferBinding { return existing }
         let created = try await TransferBinding(connectionId: sftp.connectionId,
-                                                connectionName: sftp.connectionId, session: sftp.ssh)
-        created.onEvent = { [weak self] _, _ in
-            Task { @MainActor in await self?.refresh() }
-        }
+                                                connectionName: sftp.connectionName, session: sftp.ssh)
+        guard adapter === sftp else { throw RemoteSessionError.stale }
+        if let existing = transferBinding { return existing }
         transferBinding = created
         return created
+    }
+
+    func refreshAfterUploads(_ uploads: [NativeTransferItem]) async {
+        guard let sftp = adapter as? SftpSession, !isLoading,
+              uploads.contains(where: {
+                  $0.connectionId == sftp.connectionId && RemotePath.parent(of: $0.destinationPath) == currentPath
+              }) else { return }
+        await refresh()
     }
 
     /// The status bar's stand-in for the web version's File Info toast.

@@ -224,15 +224,37 @@ impl TransferQueue {
         }
     }
     pub fn bind(self: &Arc<Self>, id: String, session: Session) {
-        self.unbind(&id);
         let cancel = CancellationToken::new();
-        self.state.lock().unwrap().bindings.insert(
-            id.clone(),
-            Binding {
-                session: session.clone(),
-                cancel: cancel.clone(),
-            },
-        );
+        let old_jobs = {
+            let mut state = self.state.lock().unwrap();
+            // Reopening a file browser reuses the same authenticated SSH transport.
+            if state
+                .bindings
+                .get(&id)
+                .is_some_and(|binding| Arc::ptr_eq(&binding.session, &session))
+            {
+                return;
+            }
+            let previous = state.bindings.insert(
+                id.clone(),
+                Binding {
+                    session: session.clone(),
+                    cancel: cancel.clone(),
+                },
+            );
+            if let Some(previous) = previous {
+                previous.cancel.cancel();
+            }
+            state
+                .jobs
+                .iter()
+                .filter(|(_, job)| job.request.connection_id == id)
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>()
+        };
+        for job in old_jobs {
+            self.cancel(&job);
+        }
         let weak_queue = Arc::downgrade(self);
         let weak_session = Arc::downgrade(&session);
         tokio::spawn(async move {

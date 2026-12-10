@@ -8,8 +8,11 @@ import UniformTypeIdentifiers
 @MainActor
 struct FileBrowserPanel: View {
     @Bindable var model: FileBrowserModel
+    let transferQueue: TransferQueueModel
     let colors: ChromeColors
+    let availableHeight: CGFloat
     let title: String
+    let transferSession: (String) -> NativeSshSession?
     let onClose: () -> Void
 
     @State private var sortOrder: [KeyPathComparator<RemoteEntry>] = []
@@ -33,13 +36,28 @@ struct FileBrowserPanel: View {
                 if model.searchVisible { searchRow }
                 content
                 statusBar
+                if model.capabilities.transfer {
+                    TransferQueueView(model: transferQueue, colors: colors, availableHeight: availableHeight,
+                                      session: transferSession)
+                }
             } else {
                 unavailable
             }
         }
         .background(SwiftUI.Color(nsColor: colors.background))
+        .task(id: model.capabilities.transfer) {
+            if model.capabilities.transfer { await transferQueue.poll() }
+        }
         .onAppear { pathDraft = model.currentPath }
         .onChange(of: model.currentPath) { _, path in pathDraft = path }
+        .onChange(of: model.transferSubmissionError) { _, error in
+            if let error { transferQueue.report(error) }
+        }
+        .onChange(of: transferQueue.completedUploads) { previous, uploads in
+            let knownIDs = Set(previous.map(\.id))
+            let completed = uploads.filter { !knownIDs.contains($0.id) }
+            if !completed.isEmpty { Task { await model.refreshAfterUploads(completed) } }
+        }
         .onKeyPress { handle($0) }
         .alert(deleteTitle, isPresented: deleteBinding, presenting: deleteTargets) { targets in
             Button("Cancel", role: .cancel) { deleteTargets = [] }
@@ -436,7 +454,7 @@ struct FileBrowserPanel: View {
         panel.allowsMultipleSelection = true
         guard panel.runModal() == .OK else { return }
         let urls = panel.urls
-        Task { await model.upload(urls: urls) }
+        Task { await model.upload(urls: urls, source: folders ? .directory : .browser) }
     }
 
     private func chooseDownloadDestination(_ entries: [RemoteEntry]) {

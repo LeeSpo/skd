@@ -245,11 +245,14 @@ private struct BottomPanelFrame: View {
     }
 
     var body: some View {
+        let browserHeight = max(0, height - 4)
         VStack(spacing: 0) {
-            FileBrowserPanel(model: workspace.fileBrowser, colors: colors,
+            FileBrowserPanel(model: workspace.fileBrowser, transferQueue: workspace.transferQueue,
+                             colors: colors, availableHeight: browserHeight,
                              title: pane?.kind == .local ? "Local Files" : "File Browser",
+                             transferSession: { workspace.transferSession(for: $0) },
                              onClose: { workspace.bottomPanelVisible = false })
-                .frame(height: max(0, height - 4))
+                .frame(height: browserHeight)
             handle
         }
         .task(id: sessionKey) { await attach() }
@@ -304,15 +307,20 @@ private struct BottomPanelFrame: View {
             return
         }
         do {
+            let tab = workspace.activeTab
             let session = try await SftpSession(
-                connectionId: workspace.activeTab?.id ?? pane.id.uuidString, ssh: ssh)
-            guard key == sessionKey else {
+                connectionId: tab?.id ?? pane.id.uuidString,
+                connectionName: tab.map { workspace.displayName(of: $0) } ?? pane.sessionLabel,
+                ssh: ssh)
+            guard key == sessionKey, !Task.isCancelled else {
                 await session.close()
                 return
             }
             await browser.attach(session, path: pane.currentDirectory)
-        } catch {
+        } catch where key == sessionKey && !Task.isCancelled {
             await browser.report(sshMessage(error))
+        } catch {
+            return
         }
     }
 }

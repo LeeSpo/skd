@@ -36,6 +36,7 @@ impl Drop for Shell {
 
 struct Fixture {
     password: Arc<String>,
+    sftp_delay: Duration,
     pty: Option<ChannelId>,
     size: Option<PtySize>,
     shell: Option<Shell>,
@@ -246,7 +247,11 @@ impl Handler for Fixture {
             offset: 0,
             outgoing: outgoing_tx,
         };
-        russh_sftp::server::run(stream, FsHandler::default()).await;
+        let handler = FsHandler {
+            io_delay: self.sftp_delay,
+            ..Default::default()
+        };
+        russh_sftp::server::run(stream, handler).await;
         Ok(())
     }
 
@@ -359,6 +364,7 @@ enum OpenHandle {
 struct FsHandler {
     handles: HashMap<String, OpenHandle>,
     next: u64,
+    io_delay: Duration,
 }
 
 impl FsHandler {
@@ -431,6 +437,9 @@ impl SftpHandler for FsHandler {
         offset: u64,
         len: u32,
     ) -> Result<Data, StatusReply> {
+        if !self.io_delay.is_zero() {
+            tokio::time::sleep(self.io_delay).await;
+        }
         let Some(OpenHandle::File(file)) = self.handles.get_mut(&handle) else {
             return Err(StatusCode::Failure.with_message("Unknown handle"));
         };
@@ -463,6 +472,9 @@ impl SftpHandler for FsHandler {
         offset: u64,
         data: Vec<u8>,
     ) -> Result<Status, StatusReply> {
+        if !self.io_delay.is_zero() {
+            tokio::time::sleep(self.io_delay).await;
+        }
         let Some(OpenHandle::File(file)) = self.handles.get_mut(&handle) else {
             return Err(StatusCode::Failure.with_message("Unknown handle"));
         };
@@ -590,6 +602,13 @@ async fn main() -> Result<()> {
         .transpose()?
         .unwrap_or(0);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    // Let the acceptance suite observe bytes in flight before loopback I/O finishes.
+    let sftp_delay = std::env::var("SKD_FIXTURE_SFTP_DELAY_MS")
+        .ok()
+        .map(|value| value.parse::<u64>())
+        .transpose()?
+        .map(Duration::from_millis)
+        .unwrap_or_default();
     let mut random = [0; 16];
     getrandom::fill(&mut random).map_err(|error| anyhow::anyhow!("{error}"))?;
     let password = Arc::new(
@@ -615,6 +634,7 @@ async fn main() -> Result<()> {
         let config = config.clone();
         let fixture = Fixture {
             password: password.clone(),
+            sftp_delay,
             pty: None,
             size: None,
             shell: None,

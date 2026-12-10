@@ -128,6 +128,7 @@ package final class Workspace {
     package let connections: ConnectionStore
     package let settings: AppSettings
     package let fileBrowser = FileBrowserModel()
+    let transferQueue = TransferQueueModel()
     package var sidebarVisible = true
     package var zenMode = false
     package var settingsOpen = false
@@ -186,6 +187,10 @@ package final class Workspace {
     package var showsRightPanel: Bool { activePane != nil && rightPanelVisible }
     package var hasAnyTabs: Bool { groups.values.contains { !$0.tabs.isEmpty } }
     package var activeConnectionId: String? { activeTab?.originalConnectionId ?? activeTab?.request?.record?.id }
+
+    func transferSession(for id: String) -> NativeSshSession? {
+        groups.values.lazy.flatMap(\.tabs).first { $0.id == id && $0.pane.connected }?.pane.sshSession
+    }
 
     /// The pane waiting for its host key to be trusted, if any.
     package var paneAwaitingTrust: Pane? {

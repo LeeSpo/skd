@@ -177,6 +177,7 @@ extension RemoteEntry {
 @MainActor @Observable
 package final class SftpSession: RemoteSession, FileSystemAdapter {
     package let connectionId: String
+    package let connectionName: String?
     package private(set) var generation = 0
     package let capabilities = AdapterCapabilities(move: true, createFile: true, copy: true,
                                                   permissions: true, transfer: true)
@@ -184,8 +185,9 @@ package final class SftpSession: RemoteSession, FileSystemAdapter {
     package let ssh: NativeSshSession
     @ObservationIgnored private var sftp: NativeSftp?
 
-    package init(connectionId: String, ssh: NativeSshSession) async throws {
+    package init(connectionId: String, connectionName: String? = nil, ssh: NativeSshSession) async throws {
         self.connectionId = connectionId
+        self.connectionName = connectionName
         self.ssh = ssh
         self.sftp = try await ssh.sftp()
     }
@@ -509,8 +511,8 @@ package final class TransferBinding {
 
     private func schedule() {
         guard drainTask == nil else { return }
-        drainTask = Task { [weak self] in
-            guard let self else { return }
+        // Finish submitting accepted UI actions even if the browser detaches.
+        drainTask = Task {
             while !closed {
                 if !pendingCancels.isEmpty {
                     let ids = pendingCancels

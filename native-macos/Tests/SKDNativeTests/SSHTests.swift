@@ -40,6 +40,8 @@ struct Checks {
         print("Passed the local adapter round trip.")
         try await transferBindingCoalescesABurstOfDownloads()
         print("Passed the coalesced transfer binding.")
+        try await transferQueueRunsFixtureJobs()
+        print("Passed native queue upload/download progress, mid-transfer cancel, retry and clear.")
         try await fileBrowserAgainstFixture()
         print("Passed the file browser's browsing, sorting, selection and mutations.")
         try await fileBrowserCopiesDroppedFolders()
@@ -75,12 +77,17 @@ private final class Fixture {
     let request: NativeConnection
     let fingerprint: String
 
-    init(executable: String, port: UInt16? = nil) throws {
+    init(executable: String, port: UInt16? = nil, sftpDelay: Int? = nil) throws {
         let pipe = Pipe()
         let process = Process()
         self.process = process
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = port.map { [String($0)] } ?? []
+        if let sftpDelay {
+            var environment = ProcessInfo.processInfo.environment
+            environment["SKD_FIXTURE_SFTP_DELAY_MS"] = String(sftpDelay)
+            process.environment = environment
+        }
         process.standardOutput = pipe
         try process.run()
         do {
@@ -1004,6 +1011,91 @@ private func transferBindingCoalescesABurstOfDownloads() async throws {
 
     await adapter.close()
     await session.close()
+}
+
+@MainActor
+private func transferQueueRunsFixtureJobs() async throws {
+    guard let executable = ProcessInfo.processInfo.environment["SKD_FIXTURE"] else {
+        throw TestFailure(message: "SSH fixture executable is missing")
+    }
+    let fixture = try Fixture(executable: executable, sftpDelay: 20)
+    defer { fixture.stop() }
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let remote = root.appending(path: "remote")
+    let downloads = root.appending(path: "downloads")
+    for directory in [remote, downloads] {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+    let payload = Data(repeating: 0x73, count: 4 * 1024 * 1024)
+    let source = root.appending(path: "test.bin")
+    try payload.write(to: source)
+    let remoteFile = remote.appending(path: source.lastPathComponent)
+    let downloaded = downloads.appending(path: source.lastPathComponent)
+    let connectionId = UUID().uuidString
+    let ssh = try await connectToFixture(fixture, knownHosts: root.appending(path: "trust"))
+    let queue = nativeTransferQueue()
+    let model = TransferQueueModel(queue: queue)
+    let browser = FileBrowserModel()
+
+    func waitFor(_ description: String, where matches: (NativeTransferItem) -> Bool) async throws -> NativeTransferItem {
+        let deadline = ContinuousClock.now + .seconds(12)
+        repeat {
+            model.refresh()
+            if let item = model.items.first(where: { $0.connectionId == connectionId && matches($0) }) {
+                return item
+            }
+            try await Task.sleep(for: .milliseconds(15))
+        } while ContinuousClock.now < deadline
+        let statuses = model.items.filter { $0.connectionId == connectionId }.map(\.status)
+        throw TestFailure(message: "Timed out waiting for \(description): \(statuses)")
+    }
+
+    let sftp = try await SftpSession(connectionId: connectionId, connectionName: "Slow fixture", ssh: ssh)
+    await browser.attach(sftp, path: remote.path)
+    await browser.upload(urls: [source])
+    let upload = try await waitFor("upload progress") {
+        $0.direction == .upload && $0.status == .transferring && $0.progress > 0 && $0.speed > 0
+    }
+    try expect(upload.connectionName == "Slow fixture" && upload.source == .finder,
+               "Browser uploads must carry the visible connection name and source")
+    model.clearCompleted()
+    try expect(model.items.contains { $0.id == upload.id }, "Clear must keep active jobs")
+    await browser.detach()
+    try await queue.bind(connectionId: connectionId, session: ssh)
+    _ = try await waitFor("upload completion after browsing detaches") { $0.id == upload.id && $0.status == .completed }
+    try expect(try Data(contentsOf: remoteFile) == payload, "The completed upload has the wrong bytes")
+
+    let reopened = try await SftpSession(connectionId: connectionId, connectionName: "Slow fixture", ssh: ssh)
+    await browser.attach(reopened, path: remote.path)
+    await browser.download(browser.entries, into: downloads)
+    let download = try await waitFor("download progress") {
+        $0.direction == .download && $0.status == .transferring && $0.bytesTransferred > 0 &&
+            $0.bytesTransferred < payload.count && $0.speed > 0
+    }
+    model.cancel(download.id)
+    _ = try await waitFor("download cancellation") { $0.id == download.id && $0.status == .cancelled }
+    await model.retry(download.id, on: ssh)
+    _ = try await waitFor("cancelled download retry") {
+        $0.direction == .download && $0.id != download.id && $0.status == .completed
+    }
+    try expect(try Data(contentsOf: downloaded) == payload, "The retried download has the wrong bytes")
+
+    let missing = root.appending(path: "missing")
+    let recoveredFile = missing.appending(path: source.lastPathComponent)
+    await browser.download(browser.entries, into: missing)
+    let failed = try await waitFor("download failure") { $0.destinationPath == recoveredFile.path && $0.status == .failed }
+    try expect(failed.error?.isEmpty == false, "Failed jobs must include their error")
+    try FileManager.default.createDirectory(at: missing, withIntermediateDirectories: true)
+    await model.retry(failed.id, on: ssh)
+    _ = try await waitFor("failed download retry") {
+        $0.destinationPath == recoveredFile.path && $0.id != failed.id && $0.status == .completed
+    }
+    try expect(try Data(contentsOf: recoveredFile) == payload, "Retry after fixing the destination did not write the file")
+    model.clearCompleted()
+    try expect(model.items.allSatisfy { $0.connectionId != connectionId }, "Clear must remove finished queue rows")
+    await browser.detach()
+    await ssh.close()
 }
 
 @MainActor
