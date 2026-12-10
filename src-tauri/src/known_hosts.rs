@@ -3,7 +3,7 @@ use russh::keys::{HashAlg, PublicKey, PublicKeyBase64};
 use serde::Serialize;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 static KNOWN_HOSTS_LOCK: Mutex<()> = Mutex::new(());
@@ -64,17 +64,15 @@ fn parse_line(line: &str) -> Option<(String, String, String)> {
     ))
 }
 
-fn read_entries() -> Result<Vec<(String, String, String)>> {
-    let path = known_hosts_path()?;
+fn read_entries(path: &Path) -> Result<Vec<(String, String, String)>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let content = fs::read_to_string(&path)?;
+    let content = fs::read_to_string(path)?;
     Ok(content.lines().filter_map(parse_line).collect())
 }
 
-fn write_entries(entries: &[(String, String, String)]) -> Result<()> {
-    let path = known_hosts_path()?;
+fn write_entries(path: &Path, entries: &[(String, String, String)]) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -82,7 +80,7 @@ fn write_entries(entries: &[(String, String, String)]) -> Result<()> {
         .create(true)
         .write(true)
         .truncate(true)
-        .open(&path)?;
+        .open(path)?;
     for (host, key_type, key_data) in entries {
         writeln!(file, "{host} {key_type} {key_data}")?;
     }
@@ -90,6 +88,15 @@ fn write_entries(entries: &[(String, String, String)]) -> Result<()> {
 }
 
 pub fn verify_host_key(host: &str, port: u16, public_key: &PublicKey) -> Result<VerifyResult> {
+    verify_host_key_at(&known_hosts_path()?, host, port, public_key)
+}
+
+pub(crate) fn verify_host_key_at(
+    path: &Path,
+    host: &str,
+    port: u16,
+    public_key: &PublicKey,
+) -> Result<VerifyResult> {
     let _guard = KNOWN_HOSTS_LOCK
         .lock()
         .map_err(|_| anyhow!("Lock poisoned"))?;
@@ -98,7 +105,7 @@ pub fn verify_host_key(host: &str, port: u16, public_key: &PublicKey) -> Result<
     let key_data = public_key.public_key_base64();
     let fingerprint = public_key.fingerprint(HashAlg::Sha256).to_string();
 
-    let entries = read_entries()?;
+    let entries = read_entries(path)?;
     for (hostnames, stored_type, stored_data) in &entries {
         if !hostnames.split(',').any(|h| h == label) {
             continue;
@@ -127,10 +134,49 @@ pub fn trust_host_key_entry(host: &str, port: u16, key_type: &str, key_data: &st
         .map_err(|_| anyhow!("Lock poisoned"))?;
     let label = host_port_label(host, port);
 
-    let mut entries = read_entries()?;
+    let path = known_hosts_path()?;
+    let mut entries = read_entries(&path)?;
     entries.retain(|(hostnames, _, _)| !hostnames.split(',').any(|h| h == label));
     entries.push((label, key_type.to_string(), key_data.to_string()));
-    write_entries(&entries)
+    write_entries(&path, &entries)
+}
+
+#[cfg(feature = "native-prototype")]
+pub(crate) fn trust_new_host_key(
+    path: &Path,
+    host: &str,
+    port: u16,
+    key_type: &str,
+    key_data: &str,
+) -> Result<()> {
+    let _guard = KNOWN_HOSTS_LOCK
+        .lock()
+        .map_err(|_| anyhow!("Lock poisoned"))?;
+    let label = host_port_label(host, port);
+    let mut entries = read_entries(path)?;
+    if let Some((_, saved_type, saved_key)) = entries
+        .iter()
+        .find(|(hosts, _, _)| hosts.split(',').any(|name| name == label))
+    {
+        anyhow::ensure!(
+            saved_type == key_type && saved_key == key_data,
+            "The saved host key has changed."
+        );
+        return Ok(());
+    }
+    entries.push((label, key_type.to_owned(), key_data.to_owned()));
+
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow!("Invalid known_hosts path"))?;
+    fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    for (host, key_type, key_data) in entries {
+        writeln!(file, "{host} {key_type} {key_data}")?;
+    }
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
 }
 
 pub fn format_unknown_host_error(host: &str, port: u16, public_key: &PublicKey) -> String {

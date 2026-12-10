@@ -5,7 +5,8 @@ use crate::connection_diagnostics::{
     ConnectStage,
 };
 use crate::known_hosts::{
-    format_mismatch_host_error, format_unknown_host_error, verify_host_key, VerifyResult,
+    format_mismatch_host_error, format_unknown_host_error, verify_host_key, verify_host_key_at,
+    VerifyResult,
 };
 use crate::pty_session::PtySession;
 use crate::shell_integration::{
@@ -13,15 +14,16 @@ use crate::shell_integration::{
     remote_prepare_command, RemoteShellLaunch, REMOTE_SHELL_PROBE_COMMAND,
 };
 use anyhow::Result;
-pub use key_loader::{
-    key_file_permission_warning, load_private_key_from_content, read_private_key_file,
-};
+pub use key_loader::load_private_key_from_content;
+#[cfg(feature = "tauri-app")]
+pub use key_loader::{key_file_permission_warning, read_private_key_file};
 use russh::keys::*;
 use russh::*;
 use russh_sftp::client::SftpSession;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -115,6 +117,7 @@ pub struct SshHandler {
     pub port: u16,
     pub verify_host_key: bool,
     stage_reporter: Option<StageReporter>,
+    known_hosts_path: Option<PathBuf>,
 }
 
 impl SshHandler {
@@ -129,6 +132,7 @@ impl SshHandler {
             port,
             verify_host_key,
             stage_reporter,
+            known_hosts_path: None,
         }
     }
 }
@@ -161,7 +165,11 @@ impl client::Handler for SshHandler {
             return Ok(true);
         }
 
-        match verify_host_key(&self.host, self.port, server_public_key)? {
+        let result = match &self.known_hosts_path {
+            Some(path) => verify_host_key_at(path, &self.host, self.port, server_public_key),
+            None => verify_host_key(&self.host, self.port, server_public_key),
+        }?;
+        match result {
             VerifyResult::Known => Ok(true),
             VerifyResult::Unknown { .. } => Err(anyhow::anyhow!(format_unknown_host_error(
                 &self.host,
@@ -211,6 +219,23 @@ pub async fn establish_authenticated_session(
     tcp_timeout: Duration,
     on_stage: StageReporter,
     keyboard_interactive_responder: Option<KeyboardInteractiveResponder>,
+) -> Result<client::Handle<SshHandler>> {
+    establish_session(
+        config,
+        tcp_timeout,
+        on_stage,
+        keyboard_interactive_responder,
+        None,
+    )
+    .await
+}
+
+async fn establish_session(
+    config: &SshConfig,
+    tcp_timeout: Duration,
+    on_stage: StageReporter,
+    keyboard_interactive_responder: Option<KeyboardInteractiveResponder>,
+    known_hosts_path: Option<PathBuf>,
 ) -> Result<client::Handle<SshHandler>> {
     // ── 1. DNS ──────────────────────────────────────────────────────────────
     on_stage(ConnectStage::ResolvingDns);
@@ -305,12 +330,14 @@ pub async fn establish_authenticated_session(
         ..client::Config::default()
     };
 
-    let handler = SshHandler::new(
+    let mut handler = SshHandler::new(
         config.host.clone(),
         config.port,
         config.host_key_verification,
         Some(on_stage.clone()),
     );
+
+    handler.known_hosts_path = known_hosts_path;
 
     let mut ssh_session = match client::connect_stream(Arc::new(ssh_config), stream, handler).await
     {
@@ -555,6 +582,16 @@ async fn request_pty(channel: &Channel<client::Msg>, cols: u32, rows: u32) -> Re
         })
 }
 
+async fn await_channel_success(channel: &mut Channel<client::Msg>, operation: &str) -> Result<()> {
+    match channel.wait().await {
+        Some(ChannelMsg::Success) => Ok(()),
+        _ => Err(ConnectDiagnosticError::pty_failed(format!(
+            "The SSH server rejected {operation}."
+        ))
+        .into()),
+    }
+}
+
 impl SshClient {
     // Changed to &self instead of &mut self to allow concurrent access
     pub async fn execute_command(&self, command: &str) -> Result<String> {
@@ -583,10 +620,42 @@ impl SshClient {
     /// Create a persistent PTY shell session (like ttyd)
     /// This enables interactive commands like vim, less, more, top, etc.
     pub async fn create_pty_session(&self, cols: u32, rows: u32) -> Result<PtySession> {
+        self.open_pty(cols, rows, true).await
+    }
+
+    #[cfg(feature = "native-prototype")]
+    pub(crate) async fn connect_native(
+        &mut self,
+        config: &SshConfig,
+        known_hosts_path: PathBuf,
+    ) -> Result<()> {
+        self.session = Some(Arc::new(
+            establish_session(
+                config,
+                crate::connection_diagnostics::default_tcp_timeout(),
+                Arc::new(|_| {}),
+                None,
+                Some(known_hosts_path),
+            )
+            .await?,
+        ));
+        Ok(())
+    }
+
+    pub(crate) async fn open_pty(
+        &self,
+        cols: u32,
+        rows: u32,
+        integrate_shell: bool,
+    ) -> Result<PtySession> {
         if let Some(session) = &self.session {
             // Integration setup is best-effort. Unsupported or restricted
             // hosts retain the original request_shell behavior.
-            let remote_launch = self.prepare_remote_shell_integration().await;
+            let remote_launch = if integrate_shell {
+                self.prepare_remote_shell_integration().await
+            } else {
+                None
+            };
 
             // Open a new SSH channel
             let mut channel = session.channel_open_session().await.map_err(|e| {
@@ -596,6 +665,9 @@ impl SshClient {
             })?;
 
             request_pty(&channel, cols, rows).await?;
+            if !integrate_shell {
+                await_channel_success(&mut channel, "the PTY request").await?;
+            }
 
             // Start through the temporary startup config. Servers that reject
             // exec requests get a fresh channel with the standard shell flow.
@@ -630,10 +702,16 @@ impl SshClient {
                 })?;
             }
 
+            if !integrate_shell {
+                await_channel_success(&mut channel, "the shell request").await?;
+            }
+
             // Create channels for bidirectional communication (like ttyd's pty_buf)
             // Increased capacity for better buffering during fast input
             let (input_tx, mut input_rx) = mpsc::channel::<Vec<u8>>(1000); // Increased from 100
             let (output_tx, output_rx) = mpsc::channel::<Vec<u8>>(128); // Bounded: back-pressure to SSH window
+
+            let cancel = CancellationToken::new();
 
             // Clone channel for input task
             let input_channel = channel.make_writer();
@@ -644,11 +722,16 @@ impl SshClient {
             // Spawn task to handle input (frontend → SSH)
             // This is similar to ttyd's pty_write and INPUT command handling
             // Key: immediate write + flush for responsiveness
+            let cancel_input = cancel.clone();
             tokio::spawn(async move {
                 let mut writer = input_channel;
                 while let Some(data) = input_rx.recv().await {
                     // Write data immediately
-                    if let Err(e) = writer.write_all(&data).await {
+                    let written = tokio::select! {
+                        _ = cancel_input.cancelled() => break,
+                        written = writer.write_all(&data) => written,
+                    };
+                    if let Err(e) = written {
                         eprintln!("[PTY] Failed to send data to SSH: {}", e);
                         break;
                     }
@@ -666,20 +749,28 @@ impl SshClient {
             // but we also need `window_change()` which only requires `&self`.
             // We use `tokio::select!` to multiplex between output reading and resize.
             let session_for_cleanup = session.clone();
+            let cancel_output = cancel.clone();
             tokio::spawn(async move {
                 loop {
                     tokio::select! {
+                        _ = cancel_output.cancelled() => break,
                         msg = channel.wait() => {
                             match msg {
                                 Some(ChannelMsg::Data { data }) => {
-                                    if output_tx.send(data.to_vec()).await.is_err() {
-                                        break;
+                                    tokio::select! {
+                                        _ = cancel_output.cancelled() => break,
+                                        result = output_tx.send(data.to_vec()) => {
+                                            if result.is_err() { break; }
+                                        }
                                     }
                                 }
                                 Some(ChannelMsg::ExtendedData { data, .. }) => {
                                     // stderr data (also send to output)
-                                    if output_tx.send(data.to_vec()).await.is_err() {
-                                        break;
+                                    tokio::select! {
+                                        _ = cancel_output.cancelled() => break,
+                                        result = output_tx.send(data.to_vec()) => {
+                                            if result.is_err() { break; }
+                                        }
                                     }
                                 }
                                 Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => {
@@ -710,6 +801,7 @@ impl SshClient {
                     }
                 }
 
+                let _ = channel.close().await;
                 if let Some(temp_dir) = active_remote_temp_dir {
                     if let Some(command) = remote_cleanup_command(&temp_dir) {
                         if let Err(error) =
@@ -729,7 +821,7 @@ impl SshClient {
                 input_tx,
                 output_rx: Arc::new(tokio::sync::Mutex::new(output_rx)),
                 resize_tx,
-                cancel: CancellationToken::new(),
+                cancel,
                 _shell_integration_dir: None,
             })
         } else {
