@@ -16,6 +16,7 @@ struct FileBrowserPanel: View {
     var onClose: (() -> Void)? = nil
     var filePanel: FilePanelActions? = nil
     var onOpenLog: ((String, NativeSshSession) -> Void)? = nil
+    var onOpenRemoteFile: ((RemoteEntry, SftpSession, RemoteFileViewMode) -> Void)? = nil
 
     @State private var sortOrder: [KeyPathComparator<RemoteEntry>] = []
     @State private var pathDraft = ""
@@ -387,8 +388,12 @@ struct FileBrowserPanel: View {
         if entries.count == 1, let entry = entries.first {
             if entry.isDirectory {
                 Button("Open Folder") { Task { await model.navigate(to: entry.path) } }
-            } else if let onOpenLog, let sftp = model.adapter as? SftpSession {
-                Button("Open in Log Monitor") { onOpenLog(entry.path, sftp.ssh) }
+            } else if let sftp = model.adapter as? SftpSession {
+                if let onOpenRemoteFile {
+                    Button("Open") { onOpenRemoteFile(entry, sftp, .preview) }
+                    Button("Edit") { onOpenRemoteFile(entry, sftp, .edit) }
+                }
+                if let onOpenLog { Button("Open in Log Monitor") { onOpenLog(entry.path, sftp.ssh) } }
             }
             Divider()
         }
@@ -432,6 +437,8 @@ struct FileBrowserPanel: View {
               let entry = model.visibleEntries.first(where: { $0.path == path }) else { return }
         if entry.isDirectory {
             Task { await model.navigate(to: entry.path) }
+        } else if let onOpenRemoteFile, let sftp = model.adapter as? SftpSession {
+            onOpenRemoteFile(entry, sftp, .preview)
         } else if filePanel?.openLocalFiles == true {
             _ = NSWorkspace.shared.open(URL(fileURLWithPath: entry.path))
         }

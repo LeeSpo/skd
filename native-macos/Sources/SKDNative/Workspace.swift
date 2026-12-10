@@ -154,6 +154,7 @@ package final class Workspace {
     package let settings: AppSettings
     package let fileBrowser = FileBrowserModel()
     let transferQueue = TransferQueueModel()
+    let editorWindows = RemoteEditorWindows()
     package var sidebarVisible = true
     package var zenMode = false
     package var settingsOpen = false
@@ -283,6 +284,21 @@ package final class Workspace {
         pane.logMonitor.openFile(path)
         rightPanelVisible = true
         rightPanelTab = .logs
+    }
+
+    func openRemoteFile(_ entry: RemoteEntry, from browser: SftpSession, mode: RemoteFileViewMode) {
+        guard !entry.isDirectory, let tab = activeTab, tab.status == .connected,
+              let owner = tab.pane.map({ $0 as AnyObject }) ?? tab.filePage.map({ $0 as AnyObject }),
+              (tab.pane?.sshSession ?? tab.filePage?.ssh) === browser.ssh else { return }
+        let name = displayName(of: tab)
+        let key = RemoteEditorWindows.Key(owner: ObjectIdentifier(owner), path: entry.path, mode: mode)
+        editorWindows.show(key: key, model: RemoteFileEditorModel(
+            entry: entry, mode: mode, connectionID: tab.id, connectionName: name,
+            session: { [weak pane = tab.pane, weak files = tab.filePage] in
+                if let pane, pane.connected { return pane.sshSession }
+                if let files, files.status == .connected { return files.ssh }
+                return nil
+            }), settings: settings)
     }
 
     func closePortForwarding() { portForwardDialog = nil }
@@ -820,7 +836,10 @@ package final class GroupSurface: NSView {
             let host = NSHostingView(rootView: DualPanePage(
                 model: files, appearance: workspace.appearance, transferQueue: workspace.transferQueue,
                 transferSession: { [weak workspace] in workspace?.transferSession(for: $0) },
-                reconnect: { [weak workspace] in workspace?.reconnectTab(id: id) }, editConnection: edit))
+                reconnect: { [weak workspace] in workspace?.reconnectTab(id: id) }, editConnection: edit,
+                onOpenRemoteFile: { [weak workspace] entry, browser, mode in
+                    workspace?.openRemoteFile(entry, from: browser, mode: mode)
+                }))
             hosts[tab.id] = host
             return host
         }

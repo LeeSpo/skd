@@ -288,7 +288,8 @@ private struct BottomPanelFrame: View {
                              title: pane?.kind == .local ? "Local Files" : "File Browser",
                              transferSession: { workspace.transferSession(for: $0) },
                              onClose: { workspace.bottomPanelVisible = false },
-                             onOpenLog: { workspace.openInLogMonitor($0, from: $1) })
+                             onOpenLog: { workspace.openInLogMonitor($0, from: $1) },
+                             onOpenRemoteFile: { workspace.openRemoteFile($0, from: $1, mode: $2) })
                 .frame(height: browserHeight)
             handle
         }

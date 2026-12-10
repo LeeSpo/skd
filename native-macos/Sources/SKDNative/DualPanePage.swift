@@ -31,9 +31,11 @@ struct FilePanel: View {
     let active: Bool
     let actions: FilePanelActions
     let drop: (FilePanelDrag) -> Bool
+    let onOpenRemoteFile: ((RemoteEntry, SftpSession, RemoteFileViewMode) -> Void)?
 
     var body: some View {
-        FileBrowserPanel(model: actions.handle.browser, colors: colors, title: title, filePanel: actions)
+        FileBrowserPanel(model: actions.handle.browser, colors: colors, title: title, filePanel: actions,
+                         onOpenRemoteFile: onOpenRemoteFile)
             .overlay(alignment: .top) {
                 if active {
                     Rectangle().fill(Color(nsColor: colors.primary)).frame(height: 2).allowsHitTesting(false)
@@ -54,6 +56,7 @@ struct DualPanePage: View {
     let transferSession: (String) -> NativeSshSession?
     let reconnect: () -> Void
     let editConnection: (() -> Void)?
+    let onOpenRemoteFile: (RemoteEntry, SftpSession, RemoteFileViewMode) -> Void
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -152,7 +155,7 @@ struct DualPanePage: View {
                 return FilePanelDrag(tab: model.id, fromLocal: local, paths: files.map(\.path))
             })
         return FilePanel(title: local ? "Local" : "\(model.name) · \(model.request.protocolName)",
-                         colors: colors, active: model.activeSide == side, actions: actions) { payload in
+                         colors: colors, active: model.activeSide == side, actions: actions, drop: { payload in
             guard model.status == .connected, payload.tab == model.id, payload.fromLocal != local else { return false }
             let source: DualPaneModel.Side = payload.fromLocal ? .local : .remote
             let paths = Set(payload.paths)
@@ -161,7 +164,7 @@ struct DualPanePage: View {
             model.activeSide = side
             Task { await model.transfer(from: source, entries: entries) }
             return true
-        }
+        }, onOpenRemoteFile: local || model.isFTP ? nil : onOpenRemoteFile)
     }
 
     @ViewBuilder

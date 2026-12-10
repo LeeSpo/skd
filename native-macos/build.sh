@@ -11,6 +11,37 @@ export CLANG_MODULE_CACHE_PATH="$build_dir/ModuleCache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$CLANG_MODULE_CACHE_PATH"
 mkdir -p "$CLANG_MODULE_CACHE_PATH"
 
+symbols_manifest="$build_dir/checkouts/CodeEditSymbols/Package.swift"
+symbols_copy='.copy("Symbols.xcassets")'
+editor_sources="$build_dir/checkouts/CodeEditSourceEditor/Sources/CodeEditSourceEditor"
+clt=false
+# CodeEdit's build plugin tries to launch SwiftLint with the full Xcode
+# SourceKit toolchain. Its supported opt-out keeps CLT builds working.
+if [[ "$(xcode-select -p)" == */CommandLineTools ]]; then
+    clt=true
+    export DISABLE_SWIFTLINT=1
+    if [[ ! -f "$symbols_manifest" || ! -d "$editor_sources" ]]; then
+        swift package --package-path "$native_dir" resolve
+    fi
+    # CodeEditSymbols 0.2.3 relies on Xcode to find Symbols.xcassets. In a
+    # CLT checkout, declare it explicitly so SwiftPM generates Bundle.module.
+    if ! grep -Fq "$symbols_copy" "$symbols_manifest"; then
+        sed -i '' 's/dependencies: \[\]$/dependencies: [], resources: [.copy("Symbols.xcassets")]/' "$symbols_manifest"
+    fi
+    # The pinned editor's #Preview blocks are at the ends of their files.
+    # CLT does not provide the Xcode-only PreviewsMacros plugin.
+    while IFS= read -r -d '' source; do
+        if grep -q '^#Preview' "$source" && ! grep -q '^#if !SKD_CODEEDIT_CLT$' "$source"; then
+            awk '/^#Preview/ && !guard { print "#if !SKD_CODEEDIT_CLT"; guard=1 }
+                 { print }
+                 END { if (guard) print "#endif" }' "$source" > "$source.skd-tmp"
+            mv "$source.skd-tmp" "$source"
+        fi
+    done < <(find "$editor_sources" -type f -name '*.swift' -print0)
+elif [[ -f "$symbols_manifest" ]] && grep -Fq "$symbols_copy" "$symbols_manifest"; then
+    sed -i '' 's/, resources: \[\.copy("Symbols.xcassets")\]$//' "$symbols_manifest"
+fi
+
 cargo build --locked --manifest-path "$rust_dir/Cargo.toml" --no-default-features \
     --features native-bindgen --lib --bin skd-native-bindgen --bin skd-native-test-ssh
 
@@ -27,6 +58,9 @@ cp "$generated/skd_libFFI.modulemap" "$native_dir/Sources/SkdRustFFI/module.modu
 swift_args=(--package-path "$native_dir" --disable-sandbox
     -Xlinker "$rust_target/debug/libskd_lib.a" -Xlinker -framework -Xlinker Security
     -Xlinker -framework -Xlinker SystemConfiguration)
+if "$clt"; then
+    swift_args+=(-Xswiftc -DSKD_CODEEDIT_CLT)
+fi
 if [[ "${1:-}" == "--test" ]]; then
     swift build "${swift_args[@]}" --product SKDNativeChecks
     bin_dir="$(swift build "${swift_args[@]}" --show-bin-path)"
@@ -39,7 +73,9 @@ bin_dir="$(swift build "${swift_args[@]}" --show-bin-path)"
 app="$build_dir/skd Native.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin_dir/SKDNative" "$app/Contents/MacOS/SKDNative"
-ditto "$bin_dir/SKDNative_SKDNative.bundle" "$app/Contents/Resources/SKDNative_SKDNative.bundle"
+for bundle in "$bin_dir"/*.bundle; do
+    ditto "$bundle" "$app/Contents/Resources/$(basename "$bundle")"
+done
 cp "$native_dir/Info.plist" "$app/Contents/Info.plist"
 cp "$rust_dir/icons/icon.icns" "$app/Contents/Resources/icon.icns"
 codesign --force --sign - "$app"

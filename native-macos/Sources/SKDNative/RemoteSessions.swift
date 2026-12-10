@@ -469,7 +469,7 @@ package final class TransferBinding {
     package let connectionName: String?
     /// The last error a drain hit, so the UI can surface it.
     package private(set) var error: String?
-    /// Finished-job events from the queue, delivered on the main actor.
+    /// Job state changes from the queue, delivered on the main actor.
     var onEvent: ((NativeTransferItem, NativeTransferOutcome?) -> Void)?
 
     private let queue: NativeTransferQueue
@@ -539,9 +539,8 @@ package final class TransferBinding {
     }
 }
 
-/// Forwards the queue's finished-job events onto the main actor, the way
-/// `PaneStageObserver` forwards connect stages.
-private final class TransferJobObserver: NativeJobObserver, @unchecked Sendable {
+/// Bridges queue events to Swift. Callers that update UI route them to the main actor.
+final class TransferJobObserver: NativeJobObserver, @unchecked Sendable {
     private let handler: @Sendable (NativeTransferItem, NativeTransferOutcome?) -> Void
 
     init(_ handler: @escaping @Sendable (NativeTransferItem, NativeTransferOutcome?) -> Void) {

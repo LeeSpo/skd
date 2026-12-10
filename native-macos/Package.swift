@@ -6,13 +6,18 @@ let package = Package(
     platforms: [.macOS(.v15)],
     products: [.executable(name: "SKDNative", targets: ["SKDNativeMain"])],
     dependencies: [
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.6")
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.6"),
+        .package(url: "https://github.com/CodeEditApp/CodeEditSourceEditor.git", exact: "0.15.2")
     ],
     targets: [
         .systemLibrary(name: "SkdRustFFI"),
         .target(
+            name: "SKDCodeEditor",
+            dependencies: [.product(name: "CodeEditSourceEditor", package: "CodeEditSourceEditor")]
+        ),
+        .target(
             name: "SKDNative",
-            dependencies: ["SkdRustFFI", .product(name: "SwiftTerm", package: "SwiftTerm")],
+            dependencies: ["SkdRustFFI", "SKDCodeEditor", .product(name: "SwiftTerm", package: "SwiftTerm")],
             resources: [.copy("ChromeIcons"), .copy("Appearance.json"), .copy("AppIcon.png")]
         ),
         .executableTarget(name: "SKDNativeMain", dependencies: ["SKDNative"]),

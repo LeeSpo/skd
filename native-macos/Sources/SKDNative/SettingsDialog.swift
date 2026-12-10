@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import SKDCodeEditor
 
 /// Tokens `ChromeColors` does not expose (`popover`, `panel-header-bg`,
 /// `surface-hover`, …), resolved from the same generated `Appearance.json`.
@@ -301,9 +302,10 @@ package struct SettingsDialog: View {
                     colors, tokens) {
                 VStack(alignment: .leading, spacing: 8) {
                     fieldLabel("Theme")
-                    DialogMenu(title: "One Dark", colors: colors, tokens: tokens, disabled: true) {
-                        Button("One Dark") {}
-                        Button("Light") {}
+                    DialogMenu(title: draft.editorOptions.theme.title, colors: colors, tokens: tokens) {
+                        ForEach(EditorThemeChoice.allCases, id: \.self) { theme in
+                            Button(theme.title) { draft.editorOptions.theme = theme }
+                        }
                     }
                 }
             }
@@ -447,7 +449,6 @@ package struct SettingsDialog: View {
 
     // MARK: - Editor
 
-    /// The embedded CodeMirror editor does not exist in the prototype yet.
     private func editorTab(_ colors: ChromeColors, _ tokens: DialogTokens) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             Button("Go to Appearance settings") { activeTab = .appearance }
@@ -457,40 +458,45 @@ package struct SettingsDialog: View {
                     colors, tokens) {
                 VStack(alignment: .leading, spacing: 8) {
                     fieldLabel("Font Family")
-                    DialogMenu(title: AppSettingsDefaults.systemFontName, colors: colors, tokens: tokens,
-                               disabled: true) {
-                        Button(AppSettingsDefaults.systemFontName) {}
+                    DialogMenu(title: draft.editorOptions.fontFamily ?? AppSettingsDefaults.systemFontName,
+                               colors: colors, tokens: tokens) {
+                        Button(AppSettingsDefaults.systemFontName) { draft.editorOptions.fontFamily = nil }
                         if let installedFonts, !installedFonts.isEmpty {
                             Section(AppSettingsDefaults.installedFontsGroup) {
-                                ForEach(installedFonts, id: \.self) { Button($0) {} }
+                                ForEach(installedFonts, id: \.self) { font in
+                                    Button(font) { draft.editorOptions.fontFamily = font }
+                                }
                             }
                         }
                     }
                 }
                 HStack(alignment: .top, spacing: 16) {
-                    sliderRow("Font Size: 14px", value: .constant(14), range: 10...28, step: 1, disabled: true)
+                    sliderRow("Font Size: \(Int(draft.editorOptions.fontSize))pt",
+                              value: binding(\.editorOptions.fontSize), range: 10...28, step: 1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     VStack(alignment: .leading, spacing: 8) {
-                        fieldLabel("Tab Size: 2 spaces")
-                        DialogMenu(title: "2 spaces", colors: colors, tokens: tokens, disabled: true) {
-                            ForEach([2, 4, 8], id: \.self) { Button("\($0) spaces") {} }
+                        fieldLabel("Tab Size")
+                        DialogMenu(title: "\(draft.editorOptions.tabSize) spaces", colors: colors, tokens: tokens) {
+                            ForEach([2, 4, 8], id: \.self) { size in
+                                Button("\(size) spaces") { draft.editorOptions.tabSize = size }
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Divider()
                 toggleRow("Line Numbers", description: "Show line numbers in the gutter",
-                          isOn: .constant(true), disabled: true, colors)
+                          isOn: binding(\.editorOptions.lineNumbers), colors)
                 toggleRow("Word Wrap", description: "Soft-wrap long lines to fit the viewport",
-                          isOn: .constant(true), disabled: true, colors)
+                          isOn: binding(\.editorOptions.wordWrap), colors)
                 toggleRow("Highlight Active Line",
                           description: "Visually highlight the line where the cursor is",
-                          isOn: .constant(true), disabled: true, colors)
+                          isOn: binding(\.editorOptions.highlightActiveLine), colors)
                 toggleRow("Code Folding", description: "Show fold/unfold arrows in the gutter",
-                          isOn: .constant(true), disabled: true, colors)
+                          isOn: binding(\.editorOptions.foldGutter), colors)
                 toggleRow("Bracket Matching",
                           description: "Highlight matching brackets when the cursor is next to one",
-                          isOn: .constant(true), disabled: true, colors)
+                          isOn: binding(\.editorOptions.bracketMatching), colors)
             }
         }
     }

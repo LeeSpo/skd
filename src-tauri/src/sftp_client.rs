@@ -376,6 +376,136 @@ impl StandaloneSftpClient {
         Ok(total_bytes)
     }
 
+    #[cfg(feature = "native-prototype")]
+    pub(crate) async fn editor_file(
+        &self,
+        path: &str,
+        max_bytes: u64,
+    ) -> Result<(String, Vec<u8>)> {
+        anyhow::ensure!(max_bytes <= 20 * 1024 * 1024, "Invalid preview limit");
+        let sftp = self
+            .sftp
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("SFTP session not connected"))?;
+        let target = sftp.canonicalize(path).await?;
+        let attrs = sftp.metadata(&target).await?;
+        anyhow::ensure!(
+            attrs.permissions.is_none() || attrs.is_regular(),
+            "The remote path is not a regular file"
+        );
+        anyhow::ensure!(
+            attrs.size.unwrap_or(0) <= max_bytes,
+            "The file is too large for the editor. Download it to open locally."
+        );
+        let mut reader = sftp.open(&target).await?.take(max_bytes + 1);
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).await?;
+        anyhow::ensure!(
+            bytes.len() as u64 <= max_bytes,
+            "The file is too large for the editor. Download it to open locally."
+        );
+        Ok((target, bytes))
+    }
+
+    #[cfg(feature = "native-prototype")]
+    pub(crate) async fn save_editor_file(
+        &self,
+        path: &str,
+        target: &str,
+        expected: &[u8],
+        contents: &[u8],
+    ) -> Result<()> {
+        use russh_sftp::protocol::{FileAttributes, OpenFlags};
+
+        const LIMIT: u64 = 2 * 1024 * 1024;
+        anyhow::ensure!(
+            contents.len() as u64 <= LIMIT,
+            "The edited text exceeds the 2 MiB editor limit"
+        );
+        let sftp = self
+            .sftp
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("SFTP session not connected"))?;
+        let handle = self
+            .session
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("SSH session not connected"))?;
+        let directory = target
+            .rsplit_once('/')
+            .map(|(parent, _)| parent)
+            .ok_or_else(|| anyhow::anyhow!("The server did not return an absolute path"))?;
+        anyhow::ensure!(
+            target.starts_with('/'),
+            "The server did not return an absolute path"
+        );
+        let mut random = [0; 16];
+        getrandom::fill(&mut random).map_err(|error| anyhow::anyhow!("{error}"))?;
+        let unique: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        let staged = format!("{directory}/.skd-edit-{unique}");
+        let mut created = false;
+
+        let result = tokio::time::timeout(Duration::from_secs(30), async {
+            let (resolved, original) = self.editor_file(path, LIMIT).await?;
+            anyhow::ensure!(
+                resolved == target && original == expected,
+                "The remote file changed since it was opened. Reload it before saving."
+            );
+            let original_attrs = sftp.metadata(target).await?;
+            // Verify that the same user can write the target before staging a
+            // replacement using the directory's permissions.
+            sftp.open_with_flags(target, OpenFlags::WRITE)
+                .await?
+                .close()
+                .await?;
+            let mut file = sftp
+                .open_with_flags_and_attributes(
+                    &staged,
+                    OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
+                    FileAttributes {
+                        permissions: Some(0o600),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            created = true;
+            file.write_all(contents).await?;
+            file.flush().await?;
+            file.close().await?;
+            let staged_attrs = sftp.metadata(&staged).await?;
+            if staged_attrs.permissions != original_attrs.permissions
+                || staged_attrs.uid != original_attrs.uid
+                || staged_attrs.gid != original_attrs.gid
+            {
+                sftp.set_metadata(
+                    &staged,
+                    FileAttributes {
+                        permissions: original_attrs.permissions.map(|mode| mode & 0o7777),
+                        uid: original_attrs.uid,
+                        gid: original_attrs.gid,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            }
+            let (resolved, original) = self.editor_file(path, LIMIT).await?;
+            anyhow::ensure!(
+                resolved == target && original == expected,
+                "The remote file changed while saving. Reload it before saving again."
+            );
+            crate::sftp_transfer::replace_existing(handle, &staged, target).await
+        })
+        .await;
+
+        if created && !matches!(&result, Ok(Ok(()))) {
+            let _ = tokio::time::timeout(Duration::from_secs(2), sftp.remove_file(&staged)).await;
+        }
+        result.map_err(|_| {
+            anyhow::anyhow!(
+                "Save timed out. Reload the remote file to check its last saved contents."
+            )
+        })?
+    }
+
     /// Download a remote file to a local path. Returns bytes downloaded.
     #[allow(dead_code)] // Compatibility wrapper; IPC paths use the application queue.
     pub async fn download_file(&self, remote_path: &str, local_path: &str) -> Result<u64> {

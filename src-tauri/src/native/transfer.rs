@@ -78,8 +78,8 @@ pub struct NativeTransferSnapshot {
     pub items: Vec<NativeTransferItem>,
 }
 
-/// Receives one event per finished job. Progress is not pushed, because the
-/// queue's progress callback carries no job id; callers poll `snapshot` instead.
+/// Receives job state changes. `outcome` is present only after a job finishes;
+/// callers poll `snapshot` for byte-level progress.
 #[uniffi::export(with_foreign)]
 pub trait NativeJobObserver: Send + Sync {
     fn event(&self, item: NativeTransferItem, outcome: Option<NativeTransferOutcome>);

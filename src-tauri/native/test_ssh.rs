@@ -445,7 +445,7 @@ impl SftpHandler for FsHandler {
         id: u32,
         filename: String,
         pflags: OpenFlags,
-        _: FileAttributes,
+        attrs: FileAttributes,
     ) -> Result<SftpHandle, StatusReply> {
         let mut options = tokio::fs::OpenOptions::new();
         options.read(pflags.contains(OpenFlags::READ));
@@ -459,6 +459,9 @@ impl SftpHandler for FsHandler {
             }
         }
         options.truncate(pflags.contains(OpenFlags::TRUNCATE));
+        if let Some(mode) = attrs.permissions {
+            options.mode(mode & 0o7777);
+        }
         let file = options.open(&filename).await.map_err(|e| io_status(&e))?;
         let handle = self.insert(OpenHandle::File(file));
         Ok(SftpHandle { id, handle })
@@ -607,6 +610,21 @@ impl SftpHandler for FsHandler {
         tokio::fs::remove_dir(&path)
             .await
             .map_err(|e| io_status(&e))?;
+        Ok(ok_status(id))
+    }
+
+    async fn setstat(
+        &mut self,
+        id: u32,
+        path: String,
+        attrs: FileAttributes,
+    ) -> Result<Status, StatusReply> {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(mode) = attrs.permissions {
+            tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode & 0o7777))
+                .await
+                .map_err(|error| io_status(&error))?;
+        }
         Ok(ok_status(id))
     }
 

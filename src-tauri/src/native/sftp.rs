@@ -14,6 +14,12 @@ pub struct NativeFileEntry {
 }
 
 #[derive(uniffi::Record)]
+pub struct NativeEditorFile {
+    pub path: String,
+    pub data: Vec<u8>,
+}
+
+#[derive(uniffi::Record)]
 pub struct NativeRecursiveEntry {
     pub relative_path: String,
     pub size: u64,
@@ -105,6 +111,34 @@ impl NativeSftp {
     pub async fn read_file(&self, path: String) -> Result<Vec<u8>, NativeSshError> {
         self.inner
             .read_file_bytes(&path)
+            .await
+            .map_err(NativeSshError::failed)
+    }
+
+    pub async fn editor_file(
+        &self,
+        path: String,
+        max_bytes: u64,
+    ) -> Result<NativeEditorFile, NativeSshError> {
+        let (path, data) = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            self.inner.editor_file(&path, max_bytes),
+        )
+        .await
+        .map_err(|_| NativeSshError::failed("Reading the remote file timed out."))?
+        .map_err(NativeSshError::failed)?;
+        Ok(NativeEditorFile { path, data })
+    }
+
+    pub async fn save_editor_file(
+        &self,
+        path: String,
+        target: String,
+        expected: Vec<u8>,
+        contents: Vec<u8>,
+    ) -> Result<(), NativeSshError> {
+        self.inner
+            .save_editor_file(&path, &target, &expected, &contents)
             .await
             .map_err(NativeSshError::failed)
     }

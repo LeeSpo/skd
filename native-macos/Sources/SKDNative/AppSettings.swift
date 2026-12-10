@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SKDCodeEditor
 
 /// Defaults shared by `AppSettings` and `SettingsDialog`. Mirrors
 /// `DEFAULT_APP_SETTINGS`, `defaultAppearanceSettings` and
@@ -73,6 +74,7 @@ package final class AppSettings {
     /// An explicit width in points. Until the first resize, the panel follows the window width.
     package var rightPanelWidth: Double?
     package var monitorPanels: Set<MonitorPanel> = [.overview]
+    package var editorOptions = EditorOptions()
 
     @ObservationIgnored private let directory: URL
 
@@ -108,6 +110,7 @@ package final class AppSettings {
         closeTabShortcut = other.closeTabShortcut
         nextTabShortcut = other.nextTabShortcut
         previousTabShortcut = other.previousTabShortcut
+        editorOptions = other.editorOptions
         // Panel geometry is deliberately left out: it is not a dialog field, and
         // a draft that predates a resize would otherwise put the panel back.
     }
@@ -151,6 +154,7 @@ package final class AppSettings {
         if let rightPanelWidth { payload["rightPanelWidth"] = rightPanelWidth }
 
         do {
+            payload["editor"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(editorOptions))
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
             try data.write(to: fileURL, options: .atomic)
@@ -185,6 +189,7 @@ package final class AppSettings {
         rightPanelVisible = AppSettingsDefaults.rightPanelVisible
         rightPanelWidth = nil
         monitorPanels = [.overview]
+        editorOptions = EditorOptions()
     }
 
     private func load() {
@@ -241,6 +246,14 @@ package final class AppSettings {
         }
         if let ids = json["monitorPanels"] as? [String] {
             monitorPanels = Set(ids.compactMap(MonitorPanel.init(rawValue:)))
+        }
+        if let editor = json["editor"] as? [String: Any],
+           let data = try? JSONSerialization.data(withJSONObject: editor),
+           var options = try? JSONDecoder().decode(EditorOptions.self, from: data) {
+            options.fontFamily = options.fontFamily.flatMap(Self.validFontName)
+            options.fontSize = Self.clamp(options.fontSize, 10...28)
+            if ![2, 4, 8].contains(options.tabSize) { options.tabSize = 2 }
+            editorOptions = options
         }
     }
 

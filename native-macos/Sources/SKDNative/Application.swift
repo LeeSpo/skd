@@ -71,8 +71,22 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     package func windowDidExitFullScreen(_ notification: Notification) { window?.positionTrafficLights() }
 
     package func windowWillClose(_ notification: Notification) { workspace.closeAll() }
-    package func applicationWillTerminate(_ notification: Notification) { workspace.closeAll() }
+    package func applicationWillTerminate(_ notification: Notification) {
+        workspace.editorWindows.closeAll()
+        workspace.closeAll()
+    }
     package func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    package func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if workspace.editorWindows.isSaving { return .terminateCancel }
+        guard workspace.editorWindows.hasUnsavedChanges else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "Quit with unsaved remote files?"
+        alert.informativeText = "Quit will discard edits that have not been saved to the server."
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Discard Changes and Quit")
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
 
     // MARK: - Menu bar
 
@@ -176,14 +190,19 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         switch sender.identifier?.rawValue {
         case "new_connection", "new_tab": workspace.newConnection()
         case "new_local_terminal": workspace.openLocalTerminal()
-        case "save_connection": workspace.saveActiveConnection()
+        case "save_connection":
+            if let editor = NSApp.keyWindow as? RemoteEditorWindow { editor.save() }
+            else { workspace.saveActiveConnection() }
         case "close_connection":
-            if !workspace.closeActiveTab() { NSApp.terminate(nil) }
+            if let editor = NSApp.keyWindow as? RemoteEditorWindow { editor.performClose(nil) }
+            else if !workspace.closeActiveTab() { NSApp.terminate(nil) }
         case "clone_tab": workspace.duplicateActiveTab()
         case "next_tab": workspace.activateAdjacentTab(forward: true, wrapping: false)
         case "prev_tab": workspace.activateAdjacentTab(forward: false, wrapping: false)
         case "find":
-            if let files = workspace.activeFilePage {
+            if let editor = NSApp.keyWindow as? RemoteEditorWindow {
+                editor.model.findVisible = true
+            } else if let files = workspace.activeFilePage {
                 files.panel(files.activeSide).browser.searchVisible = true
             } else {
                 workspace.activePane?.searchVisible = true
@@ -206,12 +225,16 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         case "new_connection", "new_tab", "new_local_terminal", "close_connection", "settings":
             return true
         case "save_connection":
+            let editor = NSApp.keyWindow as? RemoteEditorWindow
+            item.title = editor == nil ? "Save Connection" : "Save File"
+            if let editor { return editor.model.canSave }
             return workspace.activeTab.map { !$0.isLocal && $0.request != nil } ?? false
         case "clone_tab":
             return workspace.activeTab.map { $0.isLocal || $0.request != nil } ?? false
         case "next_tab", "prev_tab":
             return workspace.activeGroup.tabs.count > 1
         case "find":
+            if let editor = NSApp.keyWindow as? RemoteEditorWindow { return editor.model.hasText }
             if let files = workspace.activeFilePage { return files.panel(files.activeSide).browser.isAttached }
             return pane?.connected == true
         case "clear_screen":

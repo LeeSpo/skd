@@ -145,6 +145,7 @@ struct TransferSession {
     write_len: u32,
     packet_len: u64,
     fsync: bool,
+    posix_rename: bool,
 }
 
 impl Drop for TransferSession {
@@ -175,10 +176,12 @@ impl TransferSession {
             write_len: CHUNK_BYTES,
             packet_len: 262_144,
             fsync: false,
+            posix_rename: false,
         };
         let version = interrupt(cancel, session.raw.init()).await??;
         let has_extension = |name: &str| version.extensions.get(name).is_some_and(|v| v == "1");
         session.fsync = has_extension("fsync@openssh.com");
+        session.posix_rename = has_extension("posix-rename@openssh.com");
         if has_extension("limits@openssh.com") {
             let limits = interrupt(cancel, session.raw.limits()).await??;
             let negotiated_len = |len: u64| {
@@ -553,6 +556,53 @@ pub async fn transfer(
         upload_cancellable(&sftp, local_path, remote_path, progress, cancel).await
     } else {
         download_cancellable(&sftp, remote_path, local_path, progress, cancel).await
+    }
+}
+
+#[cfg(feature = "native-prototype")]
+pub(crate) async fn replace_existing(
+    handle: &russh::client::Handle<crate::ssh::Client>,
+    staged: &str,
+    target: &str,
+) -> Result<()> {
+    let channel = handle.channel_open_session().await?;
+    channel.request_subsystem(true, "sftp").await?;
+    let session = TransferSession::new(channel.into_stream(), &CancellationToken::new()).await?;
+    if session.posix_rename {
+        #[derive(Serialize)]
+        struct Paths<'a> {
+            oldpath: &'a str,
+            newpath: &'a str,
+        }
+        let paths = russh_sftp::ser::to_bytes(&Paths {
+            oldpath: staged,
+            newpath: target,
+        })?;
+        match session
+            .raw
+            .extended("posix-rename@openssh.com", paths.to_vec())
+            .await?
+        {
+            russh_sftp::protocol::Packet::Status(status)
+                if status.status_code == StatusCode::Ok =>
+            {
+                Ok(())
+            }
+            russh_sftp::protocol::Packet::Status(status) => Err(anyhow!(
+                "Could not replace the remote file: {}",
+                status.error_message
+            )),
+            _ => Err(anyhow!("Unexpected SFTP response while replacing the file")),
+        }
+    } else {
+        // Some servers support replacing a file with ordinary rename. If the
+        // server refuses, retain the original and report the failure.
+        session
+            .raw
+            .rename(staged, target)
+            .await
+            .map_err(|error| anyhow!("The server would not replace the remote file: {error}"))?;
+        Ok(())
     }
 }
 
