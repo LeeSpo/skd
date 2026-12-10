@@ -40,6 +40,14 @@ struct Checks {
         print("Passed the local adapter round trip.")
         try await transferBindingCoalescesABurstOfDownloads()
         print("Passed the coalesced transfer binding.")
+        try await fileBrowserAgainstFixture()
+        print("Passed the file browser's browsing, sorting, selection and mutations.")
+        try await fileBrowserCopiesDroppedFolders()
+        print("Passed file browser folder drops into local and SFTP destinations.")
+        try await fileBrowserDiscardsASupersededListing()
+        print("Passed the file browser's stale listing guard.")
+        try workspacePanelsKeepIndependentPreferences()
+        print("Passed workspace panel visibility, Zen mode and size persistence.")
         try pagesGroupsAndTabsFollowTauri()
         print("Passed page/group/tab order, split geometry and close semantics.")
         try await markedTextOnlySendsCommittedBytesToItsOwnTerminal()
@@ -769,16 +777,57 @@ private func connectionsAndSettingsFollowTauri() throws {
     settings.fontSize = 18
     settings.terminalThemeId = "dracula"
     settings.theme = .light
+    settings.bottomPanelVisible = true
+    settings.bottomPanelSize = 42
     settings.save()
     let reloaded = AppSettings(directory: directory)
     try expect(reloaded.fontSize == 18 && reloaded.terminalThemeId == "dracula" && reloaded.theme == .light,
                "Settings did not round-trip through the prototype's own container")
+    try expect(reloaded.bottomPanelVisible && reloaded.bottomPanelSize == 42,
+               "The bottom panel's geometry did not round-trip")
+    try expect(Workspace(settings: reloaded).bottomPanelVisible,
+               "The workspace must adopt the saved panel visibility")
     try expect(Workspace(settings: reloaded).appearance.theme == .light,
                "The workspace must adopt the saved theme")
 
     for group in workspace.groups.values {
         for tab in group.tabs { tab.pane.disconnect() }
     }
+}
+
+@MainActor
+private func workspacePanelsKeepIndependentPreferences() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try Data(#"{"bottomPanelSize":42}"#.utf8).write(to: directory.appending(path: "settings.json"))
+    let workspace = Workspace(connections: ConnectionStore(directory: directory),
+                              settings: AppSettings(directory: directory))
+    try expect(!workspace.bottomPanelVisible && !workspace.rightPanelVisible &&
+               workspace.settings.rightPanelWidth == nil && workspace.settings.bottomPanelSize == 42,
+               "Existing settings must keep the bottom size while adopting monitor defaults")
+
+    workspace.bottomPanelVisible = true
+    workspace.rightPanelVisible = true
+    try expect(!workspace.showsBottomPanel && !workspace.showsRightPanel,
+               "Panels should be hidden without a terminal tab")
+
+    let tab = WorkspaceTab(id: "panel-check", name: "Local", isLocal: true, host: "localhost",
+                           username: "", status: .pending, pane: Pane())
+    workspace.addTab(tab)
+    workspace.zenMode = true
+    try expect(workspace.showsBottomPanel && workspace.showsRightPanel,
+               "Zen mode should preserve both panels")
+    workspace.settings.rightPanelWidth = 310
+    workspace.rightPanelVisible = false
+    try expect(workspace.showsBottomPanel && !workspace.showsRightPanel,
+               "Closing the monitor should leave the file browser visible")
+    var reloaded = AppSettings(directory: directory)
+    try expect(reloaded.bottomPanelVisible && !reloaded.rightPanelVisible && reloaded.rightPanelWidth == 310,
+               "Panel visibility and width must persist after changing the monitor toggle")
+    workspace.rightPanelVisible = true
+    reloaded = AppSettings(directory: directory)
+    try expect(reloaded.rightPanelVisible, "Reopening the monitor must persist")
 }
 
 @MainActor
@@ -955,4 +1004,257 @@ private func transferBindingCoalescesABurstOfDownloads() async throws {
 
     await adapter.close()
     await session.close()
+}
+
+@MainActor
+private func fileBrowserAgainstFixture() async throws {
+    guard let executable = ProcessInfo.processInfo.environment["SKD_FIXTURE"] else {
+        throw TestFailure(message: "SSH fixture executable is missing")
+    }
+    let fixture = try Fixture(executable: executable)
+    defer { fixture.stop() }
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let session = try await connectToFixture(fixture, knownHosts: directory)
+    let root = FileManager.default.temporaryDirectory
+        .appending(path: "skd-browser-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let local = LocalSession()
+    for name in ["beta", "alpha"] {
+        try await local.createDirectory(root.appending(path: name).path)
+    }
+    try await local.createFile(root.appending(path: "b.txt").path, data: Data("b".utf8))
+    try await local.createFile(root.appending(path: "A.txt").path, data: Data("aaa".utf8))
+
+    let adapter = try await SftpSession(connectionId: "fixture", ssh: session)
+    let model = FileBrowserModel()
+    await model.attach(adapter, path: root.path)
+    try expect(model.error == nil, "attach reported \(model.error ?? "")")
+    try expect(model.capabilities == adapter.capabilities, "The browser lost the adapter's capabilities")
+    try expect(await adapter.homePath()?.hasPrefix("/") == true,
+               "The SFTP adapter must resolve a home directory")
+
+    // Directories first, then a case-insensitive name order.
+    try expect(model.visibleEntries.map(\.name) == ["alpha", "beta", "A.txt", "b.txt"],
+               "name ascending returned \(model.visibleEntries.map(\.name))")
+    model.sort(by: .name)
+    try expect(model.visibleEntries.map(\.name) == ["beta", "alpha", "b.txt", "A.txt"],
+               "name descending returned \(model.visibleEntries.map(\.name))")
+    model.sort(by: .size)
+    try expect(model.visibleEntries.map(\.name) == ["alpha", "beta", "b.txt", "A.txt"],
+               "size ascending returned \(model.visibleEntries.map(\.name))")
+    model.sortField = .name
+    model.sortDirection = .ascending
+
+    model.searchTerm = "a"
+    try expect(model.visibleEntries.map(\.name) == ["alpha", "beta", "A.txt"],
+               "the filter returned \(model.visibleEntries.map(\.name))")
+    model.searchTerm = ""
+
+    let visible = model.visibleEntries
+    let alpha = visible[0], upper = visible[2], lower = visible[3]
+    model.select(alpha)
+    try expect(model.selection == [alpha.path] && model.selectionAnchor == alpha.path,
+               "a plain click did not select the entry alone")
+    model.toggle(lower)
+    try expect(model.selection == [alpha.path, lower.path], "⌘-click did not add the entry")
+    model.extend(to: upper)
+    try expect(model.selection == [upper.path, lower.path],
+               "shift-click returned \(model.selection.sorted())")
+    try expect(model.selectionAnchor == lower.path, "shift-click moved the anchor")
+    model.selectAll()
+    try expect(model.selection.count == 4 && model.selectionAnchor == nil, "select all returned \(model.selection.count)")
+    model.clearSelection()
+    try expect(model.selectedEntries.isEmpty, "clearSelection left entries behind")
+
+    // Navigation keeps a history and drops the selection, which means nothing
+    // in another directory.
+    model.select(alpha)
+    await model.navigate(to: root.appending(path: "alpha").path)
+    try expect(model.currentPath == root.appending(path: "alpha").path, "navigate went to \(model.currentPath)")
+    try expect(model.selection.isEmpty && model.canGoBack && !model.canGoForward,
+               "navigate left the wrong history or selection")
+    await model.goBack()
+    try expect(model.currentPath == root.path && model.canGoForward, "goBack went to \(model.currentPath)")
+    await model.goForward()
+    try expect(model.currentPath == root.appending(path: "alpha").path, "goForward went to \(model.currentPath)")
+    await model.goUp()
+    try expect(model.currentPath == root.path && !model.canGoForward, "goUp went to \(model.currentPath)")
+
+    // Rename, including the names a single path component cannot have.
+    let target = model.visibleEntries.first { $0.name == "b.txt" }!
+    model.beginRename(target)
+    try expect(model.renaming == target.path && model.renameDraft == "b.txt", "beginRename did not seed the draft")
+    await model.rename(target, to: "renamed.txt")
+    try expect(model.renaming == nil, "rename left the row in edit mode")
+    try expect(model.entries.contains { $0.name == "renamed.txt" }, "rename did not land")
+    await model.rename(target, to: "../escape")
+    try expect(model.error != nil && model.renaming == nil, "A name with a separator was accepted")
+    model.dismissError()
+
+    await model.createDirectory(named: "gamma")
+    await model.createFile(named: "new.txt")
+    try expect(model.entries.contains { $0.name == "gamma" } && model.entries.contains { $0.name == "new.txt" },
+               "createDirectory or createFile did not land")
+
+    let doomed = model.visibleEntries.filter { $0.name == "renamed.txt" || $0.name == "A.txt" }
+    await model.delete(doomed)
+    try expect(!model.entries.contains { $0.name == "renamed.txt" || $0.name == "A.txt" },
+               "delete left \(model.entries.map(\.name).sorted())")
+    try expect(model.selection.isEmpty && model.message == "Deleted 2 item(s)",
+               "delete reported \(model.message ?? "nothing")")
+
+    // Copy into a subdirectory, then cut it back out.
+    model.select(model.visibleEntries.first { $0.name == "new.txt" }!)
+    model.copySelection()
+    try expect(model.clipboard?.count == 1 && model.clipboard?.isCut == false, "copy left \(model.clipboard?.count ?? 0)")
+    await model.navigate(to: root.appending(path: "gamma").path)
+    await model.paste()
+    try expect(model.entries.map(\.name) == ["new.txt"] && model.clipboard == nil,
+               "paste produced \(model.entries.map(\.name))")
+    model.selectAll()
+    model.cutSelection()
+    try expect(model.clipboard?.isCut == true, "cut did not mark the clipboard")
+    await model.navigate(to: root.path)
+    await model.paste()
+    try expect(model.entries.contains { $0.name == "new.txt" }, "cut and paste did not move the file")
+    await model.navigate(to: root.appending(path: "gamma").path)
+    try expect(model.entries.isEmpty, "the cut file is still in \(model.currentPath)")
+
+    // Following the terminal resets the history, and only while it is on.
+    model.followTerminalCwd = false
+    await model.follow(root.path)
+    try expect(model.currentPath == root.appending(path: "gamma").path, "follow ran while it was off")
+    model.followTerminalCwd = true
+    await model.follow(root.appending(path: "alpha").path)
+    try expect(model.currentPath == root.appending(path: "alpha").path, "follow did not navigate")
+    try expect(model.history.count == 1 && model.historyIndex == 0, "follow left \(model.history.count) history entries")
+
+    await model.detach()
+    try expect(!model.isAttached && model.entries.isEmpty, "detach left the browser populated")
+    await adapter.close()
+    await session.close()
+}
+
+@MainActor
+private func fileBrowserCopiesDroppedFolders() async throws {
+    guard let executable = ProcessInfo.processInfo.environment["SKD_FIXTURE"] else {
+        throw TestFailure(message: "SSH fixture executable is missing")
+    }
+    let fixture = try Fixture(executable: executable)
+    defer { fixture.stop() }
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let local = LocalSession()
+    let source = root.appending(path: "source")
+    let folder = source.appending(path: "folder")
+    let empty = source.appending(path: "empty")
+    let nested = "folder/nested"
+    let payload = Data("folder drop ✓".utf8)
+    let connectionId = UUID().uuidString
+    let localDestination = root.appending(path: "local")
+    let remoteDestination = root.appending(path: "remote")
+    for path in [folder.appending(path: "nested"), empty, localDestination, remoteDestination] {
+        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+    }
+    try await local.createFile(folder.appending(path: "nested/file.txt").path, data: payload)
+
+    let model = FileBrowserModel()
+    await model.attach(local, path: localDestination.path)
+    await model.upload(urls: [folder, empty])
+    try expect(model.error == nil && model.entries.map(\.name).sorted() == ["empty", "folder"],
+               "A local drop must refresh the browser and include the empty folder")
+    let copied = try await local.readFile(localDestination.appending(path: "\(nested)/file.txt").path)
+    try expect(copied == payload, "A local drop did not copy the nested file")
+
+    let ssh = try await connectToFixture(fixture, knownHosts: root.appending(path: "trust"))
+    let sftp = try await SftpSession(connectionId: connectionId, ssh: ssh)
+    try await sftp.createDirectory(remoteDestination.appending(path: "folder").path)
+    await model.attach(sftp, path: remoteDestination.path)
+    await model.upload(urls: [folder, empty])
+    try expect(model.error == nil, model.error ?? "")
+    try expect(try await sftp.stat(remoteDestination.appending(path: "empty").path).isDirectory,
+               "An empty SFTP folder drop must create its destination")
+
+    let queue = nativeTransferQueue()
+    let deadline = Date().addingTimeInterval(5)
+    var item: NativeTransferItem?
+    repeat {
+        item = queue.snapshot().items.first { $0.connectionId == connectionId }
+        if item?.status == .completed || item?.status == .failed { break }
+        try await Task.sleep(for: .milliseconds(20))
+    } while Date() < deadline
+    try expect(item?.status == .completed, "The nested file transfer did not finish: \(item?.error ?? "no error")")
+    let uploaded = try await sftp.readFile(remoteDestination.appending(path: "\(nested)/file.txt").path)
+    try expect(uploaded == payload, "An SFTP drop did not upload the nested file")
+    await model.detach()
+    await ssh.close()
+}
+
+/// Lists `slowPath` only after the model already moved on to `fastPath`, which
+/// is what a slow remote listing looks like from the model's side.
+@MainActor
+private final class SupersededListingAdapter: FileSystemAdapter {
+    let inner: LocalSession
+    let slowPath: String
+    let fastPath: String
+    weak var model: FileBrowserModel?
+    var capabilities: AdapterCapabilities { inner.capabilities }
+
+    init(_ inner: LocalSession, slowPath: String, fastPath: String) {
+        self.inner = inner
+        self.slowPath = slowPath
+        self.fastPath = fastPath
+    }
+
+    func list(_ path: String) async throws -> [RemoteEntry] {
+        if path == slowPath { await model?.load(fastPath) }
+        return try await inner.list(path)
+    }
+
+    func stat(_ path: String) async throws -> RemoteEntry { try await inner.stat(path) }
+    func listRecursive(_ path: String, maxDepth: Int) async throws -> [RecursiveEntry] {
+        try await inner.listRecursive(path, maxDepth: maxDepth)
+    }
+    func createDirectory(_ path: String) async throws { try await inner.createDirectory(path) }
+    func createFile(_ path: String, data: Data) async throws { try await inner.createFile(path, data: data) }
+    func readFile(_ path: String) async throws -> Data { try await inner.readFile(path) }
+    func writeFile(_ path: String, data: Data) async throws { try await inner.writeFile(path, data: data) }
+    func copy(_ source: String, to destination: String) async throws { try await inner.copy(source, to: destination) }
+    func rename(_ source: String, to destination: String) async throws { try await inner.rename(source, to: destination) }
+    func delete(_ path: String, isDirectory: Bool) async throws { try await inner.delete(path, isDirectory: isDirectory) }
+    func close() async { await inner.close() }
+}
+
+@MainActor
+private func fileBrowserDiscardsASupersededListing() async throws {
+    let root = FileManager.default.temporaryDirectory
+        .appending(path: "skd-stale-\(UUID().uuidString)", directoryHint: .isDirectory)
+    let slow = root.appending(path: "slow", directoryHint: .isDirectory)
+    let fast = root.appending(path: "fast", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: slow, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: fast, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try Data("slow".utf8).write(to: slow.appending(path: "slow.txt"))
+    try Data("fast".utf8).write(to: fast.appending(path: "fast.txt"))
+
+    let adapter = SupersededListingAdapter(LocalSession(), slowPath: slow.path, fastPath: fast.path)
+    let model = FileBrowserModel()
+    adapter.model = model
+    await model.attach(adapter, path: fast.path)
+    try expect(model.entries.map(\.name) == ["fast.txt"], "attach listed \(model.entries.map(\.name))")
+
+    // The slow listing answers after the browser already left for `fast`.
+    await model.load(slow.path)
+    try expect(model.currentPath == fast.path, "The superseded listing moved the browser to \(model.currentPath)")
+    try expect(model.entries.map(\.name) == ["fast.txt"],
+               "The superseded listing overwrote the entries: \(model.entries.map(\.name))")
+    try expect(!model.isLoading, "The superseded listing left the browser loading")
+    try expect(model.error == nil, "The superseded listing reported \(model.error ?? "")")
+
+    await model.detach()
 }

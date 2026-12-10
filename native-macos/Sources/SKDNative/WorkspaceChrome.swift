@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 @MainActor
@@ -32,8 +33,15 @@ struct WorkspaceChrome: View {
                 }
                 VStack(spacing: 0) {
                     toolbar(colors)
+                    if workspace.showsBottomPanel {
+                        BottomPanelFrame(workspace: workspace, colors: colors,
+                                         available: geometry.size.height)
+                    }
                     ExistingView(view: workspace.container)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                if workspace.showsRightPanel {
+                    RightPanelFrame(workspace: workspace, colors: colors, available: geometry.size.width)
                 }
             }
             .overlay { overlays(colors) }
@@ -110,8 +118,14 @@ struct WorkspaceChrome: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 4) {
-                iconButton("Toggle Bottom Panel", .bottomPanelOpen, colors: colors, disabled: true) {}
-                iconButton("Toggle Monitor Panel", .rightPanelOpen, colors: colors, disabled: true) {}
+                iconButton("Toggle Bottom Panel",
+                           workspace.bottomPanelVisible ? .bottomPanelClose : .bottomPanelOpen,
+                           colors: colors, selected: workspace.bottomPanelVisible,
+                           disabled: workspace.activePane == nil) { workspace.bottomPanelVisible.toggle() }
+                iconButton("Toggle Monitor Panel",
+                           workspace.rightPanelVisible ? .rightPanelClose : .rightPanelOpen,
+                           colors: colors, selected: workspace.rightPanelVisible,
+                           disabled: workspace.activePane == nil) { workspace.rightPanelVisible.toggle() }
                 iconButton("Toggle Zen Mode", .maximize, colors: colors, selected: workspace.zenMode) {
                     workspace.zenMode.toggle()
                 }
@@ -137,6 +151,169 @@ struct WorkspaceChrome: View {
             .opacity(disabled ? 0.5 : 1)
             .accessibilityLabel(title)
             .help(title)
+    }
+}
+
+@MainActor
+private struct RightPanelFrame: View {
+    @Bindable var workspace: Workspace
+    let colors: ChromeColors
+    let available: CGFloat
+    @GestureState private var translation: CGFloat = 0
+
+    private var restingWidth: Double { width(workspace.settings.rightPanelWidth ?? available * 0.24) }
+
+    private func width(_ proposed: Double) -> Double {
+        let range = AppSettingsDefaults.rightPanelWidthRange
+        return min(range.upperBound, max(range.lowerBound, proposed))
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Rectangle()
+                .fill(colors.hairline)
+                .frame(width: 4)
+                .onHover { inside in
+                    if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                }
+                .gesture(
+                    DragGesture(coordinateSpace: .global)
+                        .updating($translation) { value, translation, _ in
+                            translation = value.translation.width
+                        }
+                        .onEnded { value in
+                            workspace.settings.rightPanelWidth = width(restingWidth - value.translation.width)
+                            workspace.settings.save()
+                        }
+                )
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Monitor").font(.system(size: 13, weight: .medium))
+                    Spacer()
+                    Button {
+                        workspace.rightPanelVisible = false
+                    } label: {
+                        ChromeIcon.rightPanelClose.view(size: 14)
+                    }
+                    .buttonStyle(ChromeButtonStyle(colors: colors, box: 28, selected: false))
+                    .accessibilityLabel("Close Monitor Panel")
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 44)
+                .background(colors.toolbarTint)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(colors.hairline).frame(height: 1)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity)
+            .background(SwiftUI.Color(nsColor: colors.background))
+        }
+        .frame(width: width(restingWidth - translation))
+        .frame(maxHeight: .infinity)
+    }
+}
+
+/// The bottom panel and its drag handle. It is a sibling of the terminal
+/// container rather than an ancestor, so `Workspace.show(_:)` and
+/// `replace(_:with:in:)` never see it.
+@MainActor
+private struct BottomPanelFrame: View {
+    @Bindable var workspace: Workspace
+    let colors: ChromeColors
+    let available: CGFloat
+    @State private var dragStart: CGFloat?
+    @State private var dragHeight: CGFloat?
+
+    private var pane: Pane? { workspace.activePane }
+    private var height: CGFloat {
+        dragHeight ?? Self.height(percent: workspace.settings.bottomPanelSize, available: available)
+    }
+
+    /// `use-bottom-panel-sizing.ts`: at most half the window, and never under
+    /// 240pt unless half the window is already smaller than that.
+    private static func height(percent: Double, available: CGFloat) -> CGFloat {
+        guard available > 0 else { return 240 }
+        let ceiling = available * 0.5
+        return min(ceiling, max(min(ceiling, 240), available * percent / 100))
+    }
+
+    /// Changes whenever the browser has to look at another filesystem.
+    private var sessionKey: String {
+        guard let pane else { return "" }
+        return "\(pane.id)|\(pane.connected)|\(pane.kind == .local)"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            FileBrowserPanel(model: workspace.fileBrowser, colors: colors,
+                             title: pane?.kind == .local ? "Local Files" : "File Browser",
+                             onClose: { workspace.bottomPanelVisible = false })
+                .frame(height: max(0, height - 4))
+            handle
+        }
+        .task(id: sessionKey) { await attach() }
+        .onChange(of: pane?.currentDirectory) { _, directory in
+            guard let directory else { return }
+            Task { await workspace.fileBrowser.follow(directory) }
+        }
+    }
+
+    private var handle: some View {
+        Rectangle()
+            .fill(colors.hairline)
+            .frame(height: 4)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
+            }
+            .gesture(
+                DragGesture(coordinateSpace: .global)
+                    .onChanged { value in
+                        guard available > 0 else { return }
+                        let start = dragStart ?? height
+                        dragStart = start
+                        let proposed = start + value.translation.height
+                        dragHeight = Self.height(percent: Double(proposed / available * 100),
+                                                 available: available)
+                    }
+                    .onEnded { _ in
+                        if let dragHeight, available > 0 {
+                            workspace.settings.bottomPanelSize = Double(dragHeight / available * 100)
+                            workspace.settings.save()
+                        }
+                        dragStart = nil
+                        dragHeight = nil
+                    }
+            )
+    }
+
+    private func attach() async {
+        let key = sessionKey
+        let browser = workspace.fileBrowser
+        guard let pane, pane.connected else {
+            await browser.detach()
+            return
+        }
+        if pane.kind == .local {
+            await browser.attach(LocalSession(), path: pane.currentDirectory)
+            return
+        }
+        guard let ssh = pane.sshSession else {
+            await browser.detach()
+            return
+        }
+        do {
+            let session = try await SftpSession(
+                connectionId: workspace.activeTab?.id ?? pane.id.uuidString, ssh: ssh)
+            guard key == sessionKey else {
+                await session.close()
+                return
+            }
+            await browser.attach(session, path: pane.currentDirectory)
+        } catch {
+            await browser.report(sshMessage(error))
+        }
     }
 }
 

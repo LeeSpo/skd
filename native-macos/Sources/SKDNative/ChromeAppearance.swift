@@ -173,6 +173,7 @@ package struct ChromeColors: Equatable {
     package var muted: Color { Color(nsColor: color("muted-foreground")) }
     package var materialTint: Color { Color(nsColor: sidebar).opacity(sidebarOpacity) }
     package var toolbarTint: Color { usesMaterial ? materialTint : Color(nsColor: color("panel-header-bg")) }
+    package var panelToolbar: Color { Color(nsColor: color("panel-toolbar-bg")) }
     package var hairline: Color { increaseContrast ? muted : foreground.opacity(0.10) }
     package var selectedRow: Color { foreground.opacity(dark ? 0.13 : 0.11) }
     package var tabFill: Color { .white.opacity(dark ? 0.1 : 0.85) }
@@ -253,6 +254,7 @@ package enum ChromeIcon: String, CaseIterable {
     case check = "Check", info = "Info", loader = "Loader2", pencil = "Pencil", upload = "Upload"
     case alert = "TriangleAlert", retry = "RotateCcw"
     case folderClosed = "Folder", folderEdit = "FolderEdit", folderPlus = "FolderPlus"
+    case more = "MoreHorizontal", locateFixed = "LocateFixed"
 
     @MainActor
     private static let images: [ChromeIcon: NSImage] = {

@@ -106,9 +106,13 @@ package protocol FileSystemAdapter: AnyObject, Sendable {
     func copy(_ source: String, to destination: String) async throws
     func rename(_ source: String, to destination: String) async throws
     func delete(_ path: String, isDirectory: Bool) async throws
+    /// Where the browser starts; `nil` leaves the caller on `/`.
+    func homePath() async -> String?
 }
 
 extension FileSystemAdapter {
+    package func homePath() async -> String? { nil }
+
     package func createFile(_ path: String, data: Data) async throws {
         try await writeFile(path, data: data)
     }
@@ -189,6 +193,15 @@ package final class SftpSession: RemoteSession, FileSystemAdapter {
     package func close() async {
         generation += 1
         sftp = nil
+    }
+
+    /// The remote login directory, read once per session from the shell the
+    /// terminal already authenticated.
+    package func homePath() async -> String? {
+        guard let output = try? await ssh.exec(command: "printf %s \"$HOME\"", timeoutSeconds: 10),
+              output.exitCode == 0 else { return nil }
+        let path = output.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return path.hasPrefix("/") ? path : nil
     }
 
     package func list(_ path: String) async throws -> [RemoteEntry] {
@@ -344,6 +357,10 @@ package final class LocalSession: RemoteSession, FileSystemAdapter {
     package init() {}
 
     package func close() async { generation += 1 }
+
+    package func homePath() async -> String? {
+        FileManager.default.homeDirectoryForCurrentUser.path
+    }
 
     package func list(_ path: String) async throws -> [RemoteEntry] {
         try await detached { try Self.entries(of: path) }

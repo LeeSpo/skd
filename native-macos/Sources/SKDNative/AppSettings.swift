@@ -23,6 +23,10 @@ enum AppSettingsDefaults {
     static let closeTabShortcut = "⌘+W"
     static let nextTabShortcut = "⌃+Tab"
     static let previousTabShortcut = "⌃+⇧+Tab"
+    static let bottomPanelVisible = false
+    static let bottomPanelSize: Double = 30
+    static let rightPanelVisible = false
+    static let rightPanelWidthRange: ClosedRange<Double> = 240...360
 
     // Bounds of the controls in `src/components/settings-modal.tsx`.
     static let fontSizeRange: ClosedRange<Double> = 8...32
@@ -31,6 +35,7 @@ enum AppSettingsDefaults {
     static let scrollbackRange: ClosedRange<Double> = 1_000...50_000
     static let connectionTimeoutRange: ClosedRange<Double> = 5...120
     static let keepAliveIntervalRange: ClosedRange<Double> = 30...300
+    static let bottomPanelSizeRange: ClosedRange<Double> = 5...50
     static let cursorStyles = ["block", "underline", "bar"]
 
     static let systemFontName = "System (Multilingual)"
@@ -60,6 +65,13 @@ package final class AppSettings {
     package var closeTabShortcut: String = AppSettingsDefaults.closeTabShortcut
     package var nextTabShortcut: String = AppSettingsDefaults.nextTabShortcut
     package var previousTabShortcut: String = AppSettingsDefaults.previousTabShortcut
+    package var bottomPanelVisible = AppSettingsDefaults.bottomPanelVisible
+    /// The bottom panel's height as a percentage of the window, the way
+    /// `skd-layout-config` stores it.
+    package var bottomPanelSize: Double = AppSettingsDefaults.bottomPanelSize
+    package var rightPanelVisible = AppSettingsDefaults.rightPanelVisible
+    /// An explicit width in points. Until the first resize, the panel follows the window width.
+    package var rightPanelWidth: Double?
 
     @ObservationIgnored private let directory: URL
 
@@ -95,6 +107,8 @@ package final class AppSettings {
         closeTabShortcut = other.closeTabShortcut
         nextTabShortcut = other.nextTabShortcut
         previousTabShortcut = other.previousTabShortcut
+        // Panel geometry is deliberately left out: it is not a dialog field, and
+        // a draft that predates a resize would otherwise put the panel back.
     }
 
     // MARK: - Persistence
@@ -127,8 +141,12 @@ package final class AppSettings {
             "closeTabShortcut": closeTabShortcut,
             "nextTabShortcut": nextTabShortcut,
             "previousTabShortcut": previousTabShortcut,
+            "bottomPanelVisible": bottomPanelVisible,
+            "bottomPanelSize": bottomPanelSize,
+            "rightPanelVisible": rightPanelVisible,
         ]
         if let fontFamily { payload["fontFamily"] = fontFamily }
+        if let rightPanelWidth { payload["rightPanelWidth"] = rightPanelWidth }
 
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -160,6 +178,10 @@ package final class AppSettings {
         closeTabShortcut = AppSettingsDefaults.closeTabShortcut
         nextTabShortcut = AppSettingsDefaults.nextTabShortcut
         previousTabShortcut = AppSettingsDefaults.previousTabShortcut
+        bottomPanelVisible = AppSettingsDefaults.bottomPanelVisible
+        bottomPanelSize = AppSettingsDefaults.bottomPanelSize
+        rightPanelVisible = AppSettingsDefaults.rightPanelVisible
+        rightPanelWidth = nil
     }
 
     private func load() {
@@ -205,6 +227,14 @@ package final class AppSettings {
         if let raw = Self.text(json["nextTabShortcut"]), Self.isValidShortcut(raw) { nextTabShortcut = raw }
         if let raw = Self.text(json["previousTabShortcut"]), Self.isValidShortcut(raw) {
             previousTabShortcut = raw
+        }
+        if let value = Self.boolean(json["bottomPanelVisible"]) { bottomPanelVisible = value }
+        if let value = Self.number(json["bottomPanelSize"]) {
+            bottomPanelSize = Self.clamp(value, AppSettingsDefaults.bottomPanelSizeRange)
+        }
+        if let value = Self.boolean(json["rightPanelVisible"]) { rightPanelVisible = value }
+        if let value = Self.number(json["rightPanelWidth"]) {
+            rightPanelWidth = Self.clamp(value, AppSettingsDefaults.rightPanelWidthRange)
         }
     }
 

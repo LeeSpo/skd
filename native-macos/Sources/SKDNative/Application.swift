@@ -309,6 +309,9 @@ package final class WorkspaceWindow: NSWindow {
             case "z":
                 workspace?.zenMode.toggle()
                 return true
+            case "j":
+                workspace?.bottomPanelVisible.toggle()
+                return true
             case ",":
                 // The welcome screen advertises ⌘, but the Tauri menu leaves the
                 // item without an accelerator.

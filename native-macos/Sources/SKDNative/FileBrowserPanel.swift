@@ -1,0 +1,529 @@
+import AppKit
+import CoreTransferable
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The bottom panel's file browser. `IntegratedFileBrowser` in
+/// `src/components/integrated-file-browser.tsx` is the behaviour this mirrors.
+@MainActor
+struct FileBrowserPanel: View {
+    @Bindable var model: FileBrowserModel
+    let colors: ChromeColors
+    let title: String
+    let onClose: () -> Void
+
+    @State private var sortOrder: [KeyPathComparator<RemoteEntry>] = []
+    @State private var pathDraft = ""
+    @State private var deleteTargets: [RemoteEntry] = []
+    @State private var prompt: Prompt?
+    @FocusState private var editing: Bool
+
+    private enum Prompt: String, Identifiable {
+        case folder, file
+        var id: String { rawValue }
+        var title: String { self == .folder ? "New Folder" : "New File" }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            if let error = model.error, !error.isEmpty { errorRow(error) }
+            if model.isAttached {
+                toolbar
+                if model.searchVisible { searchRow }
+                content
+                statusBar
+            } else {
+                unavailable
+            }
+        }
+        .background(SwiftUI.Color(nsColor: colors.background))
+        .onAppear { pathDraft = model.currentPath }
+        .onChange(of: model.currentPath) { _, path in pathDraft = path }
+        .onKeyPress { handle($0) }
+        .alert(deleteTitle, isPresented: deleteBinding, presenting: deleteTargets) { targets in
+            Button("Cancel", role: .cancel) { deleteTargets = [] }
+            Button("Delete", role: .destructive) {
+                deleteTargets = []
+                Task { await model.delete(targets) }
+            }
+        } message: { targets in
+            Text(deleteMessage(targets))
+        }
+        .sheet(item: $prompt) { prompt in
+            NamePromptSheet(title: prompt.title, colors: colors) { name in
+                self.prompt = nil
+                guard let name else { return }
+                Task {
+                    if prompt == .folder {
+                        await model.createDirectory(named: name)
+                    } else {
+                        await model.createFile(named: name)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Chrome
+
+    private var header: some View {
+        HStack(spacing: 6) {
+            ChromeIcon.folder.view(size: 14).foregroundStyle(colors.muted)
+            Text(title).font(.system(size: 13, weight: .medium))
+            Spacer()
+            if model.isLoading { ProgressView().controlSize(.small) }
+            Button(action: onClose) { ChromeIcon.down.view(size: 14) }
+                .buttonStyle(.plain)
+                .foregroundStyle(colors.muted)
+                .accessibilityLabel("Close")
+                .help("Close")
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 40)
+        .background(colors.toolbarTint)
+        .overlay(alignment: .bottom) { hairline }
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 4) {
+            iconButton("Back", .arrowLeft, disabled: !model.canGoBack) {
+                Task { await model.goBack() }
+            }
+            iconButton("Forward", .arrowRight, disabled: !model.canGoForward) {
+                Task { await model.goForward() }
+            }
+            TextField("", text: $pathDraft)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12, design: .monospaced))
+                .padding(.horizontal, 6)
+                .frame(height: 22)
+                .background(colors.foreground.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+                .focused($editing)
+                .onSubmit { Task { await model.navigate(to: pathDraft) } }
+                .accessibilityLabel("Path")
+            iconButton(model.followTerminalCwd ? "Stop following terminal directory"
+                        : "Follow terminal directory", .locateFixed,
+                       selected: model.followTerminalCwd) { model.followTerminalCwd.toggle() }
+            iconButton("Refresh", .refresh, disabled: model.isLoading) {
+                Task { await model.refresh() }
+            }
+            if model.capabilities.transfer {
+                Menu {
+                    Button("Upload files") { chooseUpload(folders: false) }
+                    Button("Upload folder") { chooseUpload(folders: true) }
+                } label: { ChromeIcon.upload.view(size: 15) }
+                .menuStyle(.borderlessButton)
+                .frame(width: 26, height: 22)
+                .accessibilityLabel("Upload")
+                .help("Upload")
+            }
+            iconButton("Show or hide filter", .search, selected: model.searchVisible) {
+                model.searchVisible.toggle()
+                if !model.searchVisible { model.searchTerm = "" }
+            }
+            Menu {
+                Button("Parent directory") { Task { await model.goUp() } }
+                    .disabled(model.isRootPath)
+                Button("Home") { Task { await model.goHome() } }
+                Button("New Folder") { prompt = .folder }
+                if model.capabilities.createFile { Button("New File") { prompt = .file } }
+                Divider()
+                Toggle("Toggle directory tree", isOn: $model.treeVisible)
+                Toggle("Follow terminal directory", isOn: $model.followTerminalCwd)
+                Divider()
+                Button("Clear Selection") { model.clearSelection() }
+                    .disabled(model.selection.isEmpty)
+            } label: { ChromeIcon.more.view(size: 15) }
+            .menuStyle(.borderlessButton)
+            .frame(width: 26, height: 22)
+            .accessibilityLabel("More file actions")
+            .help("More file actions")
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 32)
+        .background(colors.panelToolbar)
+        .overlay(alignment: .bottom) { hairline }
+    }
+
+    private var searchRow: some View {
+        HStack(spacing: 6) {
+            ChromeIcon.search.view(size: 13).foregroundStyle(colors.muted)
+            TextField("Filter this folder…", text: $model.searchTerm)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .focused($editing)
+                .accessibilityLabel("Filter files in this folder")
+                .help("Matches names in this folder only, not subfolders or file contents.")
+                .onExitCommand {
+                    if model.searchTerm.isEmpty { model.searchVisible = false } else { model.searchTerm = "" }
+                }
+            if !model.searchTerm.isEmpty {
+                Button { model.searchTerm = "" } label: { ChromeIcon.close.view(size: 11) }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(colors.muted)
+                    .accessibilityLabel("Clear filter")
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 28)
+        .overlay(alignment: .bottom) { hairline }
+    }
+
+    private func errorRow(_ text: String) -> some View {
+        HStack(spacing: 6) {
+            ChromeIcon.alert.view(size: 13).foregroundStyle(SwiftUI.Color(nsColor: colors.destructive))
+            Text(text).font(.system(size: 11)).lineLimit(3)
+            Spacer()
+            Button { model.dismissError() } label: { ChromeIcon.close.view(size: 11) }
+                .buttonStyle(.plain)
+                .foregroundStyle(colors.muted)
+                .accessibilityLabel("Dismiss")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(SwiftUI.Color(nsColor: colors.destructive).opacity(0.10))
+    }
+
+    private var unavailable: some View {
+        VStack(spacing: 8) {
+            ChromeIcon.folderClosed.view(size: 28).foregroundStyle(colors.muted)
+            Text("Connect to SSH to browse remote files")
+                .font(.system(size: 13))
+                .foregroundStyle(colors.muted)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var statusBar: some View {
+        HStack(spacing: 8) {
+            Text(model.visibleEntries.count == 1 ? "1 item" : "\(model.visibleEntries.count) items")
+            if let message = model.message, !message.isEmpty {
+                Text(message).lineLimit(1)
+            }
+            Spacer()
+            if !model.selection.isEmpty {
+                Text("\(model.selection.count) selected")
+            }
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(colors.muted)
+        .padding(.horizontal, 8)
+        .frame(height: 28)
+        .overlay(alignment: .top) { hairline }
+    }
+
+    private var hairline: some View { Rectangle().fill(colors.hairline).frame(height: 1) }
+
+    // MARK: - Content
+
+    private var content: some View {
+        HSplitView {
+            if model.treeVisible {
+                tree.frame(minWidth: 140, idealWidth: 220, maxWidth: 420)
+            }
+            list.frame(minWidth: 240)
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    private var tree: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(model.tree.rows) { row in
+                    HStack(spacing: 4) {
+                        Button {
+                            Task { await model.tree.toggle(row.path) }
+                        } label: {
+                            ChromeIcon.chevronRight.view(size: 11)
+                                .rotationEffect(.degrees(model.tree.expanded.contains(row.path) ? 90 : 0))
+                                .foregroundStyle(colors.muted)
+                        }
+                        .buttonStyle(.plain)
+                        .frame(width: 14, height: 14)
+                        ChromeIcon.folderClosed.view(size: 13).foregroundStyle(colors.muted)
+                        Text(row.name).font(.system(size: 12)).lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.leading, 6 + CGFloat(row.depth) * 14)
+                    .padding(.trailing, 6)
+                    .frame(height: 24)
+                    .background(row.path == model.currentPath ? colors.selectedRow : SwiftUI.Color.clear)
+                    .contentShape(Rectangle())
+                    .onTapGesture { Task { await model.navigate(to: row.path) } }
+                }
+            }
+            .padding(.vertical, 4)
+        }
+        .background(SwiftUI.Color(nsColor: colors.card))
+    }
+
+    private var list: some View {
+        Table(model.visibleEntries, selection: $model.selection, sortOrder: $sortOrder) {
+            TableColumn("Name", value: \.name) { entry in nameCell(entry) }
+                .width(min: 140, ideal: 180)
+            TableColumn("Size", value: \.size) { entry in
+                Text(entry.isDirectory ? "-" : FileBrowserFormat.size(entry.size))
+                    .monospacedDigit()
+            }
+            .width(min: 60, ideal: 80)
+            TableColumn("Modified", value: \.sortableModified) { entry in
+                Text(FileBrowserFormat.modified(entry.modifiedUnix))
+            }
+            .width(min: 100, ideal: 140)
+            if model.capabilities.permissions {
+                TableColumn("Permissions", value: \.sortablePermissions) { entry in
+                    Text(entry.permissions ?? "-").monospaced()
+                }
+                .width(min: 80, ideal: 100)
+            }
+            if model.capabilities.owner {
+                TableColumn("Owner", value: \.sortableOwner) { entry in
+                    Text(entry.owner ?? "-")
+                }
+                .width(min: 80, ideal: 110)
+            }
+        }
+        .contextMenu(forSelectionType: String.self) { ids in rowMenu(ids) } primaryAction: { ids in
+            open(ids)
+        }
+        .onChange(of: sortOrder) { _, order in apply(order) }
+        .overlay { emptyState }
+        .dropDestination(for: DroppedFile.self) { files, _ in
+            guard !files.isEmpty else { return false }
+            Task { await model.upload(urls: files.map(\.url)) }
+            return true
+        }
+    }
+
+    @ViewBuilder
+    private var emptyState: some View {
+        if !model.searchTerm.isEmpty, model.visibleEntries.isEmpty, !model.isLoading {
+            VStack(spacing: 6) {
+                ChromeIcon.search.view(size: 22).foregroundStyle(colors.muted)
+                Text("No matching files").font(.system(size: 13))
+                Text("Matches names in this folder only, not subfolders or file contents.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(colors.muted)
+                Button("Clear filter") { model.searchTerm = "" }
+            }
+            .padding(16)
+        }
+    }
+
+    @ViewBuilder
+    private func nameCell(_ entry: RemoteEntry) -> some View {
+        if model.renaming == entry.path {
+            TextField("", text: $model.renameDraft)
+                .textFieldStyle(.plain)
+                .focused($editing)
+                .onSubmit { commitRename(entry) }
+                .onExitCommand { model.renaming = nil }
+                .onAppear { editing = true }
+                .onChange(of: editing) { _, focused in
+                    if !focused, model.renaming == entry.path { commitRename(entry) }
+                }
+        } else {
+            HStack(spacing: 6) {
+                (entry.isDirectory ? ChromeIcon.folder : ChromeIcon.fileText).view(size: 14)
+                    .foregroundStyle(colors.muted)
+                Text(entry.name).lineLimit(1)
+            }
+        }
+    }
+
+    // MARK: - Actions
+
+    @ViewBuilder
+    private func rowMenu(_ ids: Set<String>) -> some View {
+        let entries = model.visibleEntries.filter { ids.contains($0.path) }
+        if entries.count == 1, let entry = entries.first {
+            if entry.isDirectory {
+                Button("Open Folder") { Task { await model.navigate(to: entry.path) } }
+            }
+            Divider()
+        }
+        if model.capabilities.copy {
+            Button("Copy") { model.copySelection() }
+            Button("Cut") { model.cutSelection() }
+            if let clipboard = model.clipboard {
+                Button("Paste \(clipboard.count) item(s)") { Task { await model.paste() } }
+            }
+            Divider()
+        }
+        if entries.count == 1, let entry = entries.first {
+            Button("Rename") { model.beginRename(entry) }
+            if model.capabilities.copy {
+                Button("Duplicate") { Task { await model.duplicate(entry) } }
+            }
+            Divider()
+        }
+        if model.capabilities.transfer, entries.contains(where: { !$0.isDirectory }) {
+            Button(entries.count > 1 ? "Download \(entries.count) Selected" : "Download") {
+                chooseDownloadDestination(entries)
+            }
+            Divider()
+        }
+        if entries.count == 1, let entry = entries.first {
+            Button("Copy Path") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(entry.path, forType: .string)
+            }
+            Button("File Info") { model.describe(entry) }
+            Divider()
+        }
+        Button("Delete", role: .destructive) { deleteTargets = entries }
+    }
+
+    private func open(_ ids: Set<String>) {
+        guard let path = ids.first,
+              let entry = model.visibleEntries.first(where: { $0.path == path }),
+              entry.isDirectory else { return }
+        Task { await model.navigate(to: entry.path) }
+    }
+
+    private func commitRename(_ entry: RemoteEntry) {
+        let name = model.renameDraft
+        Task { await model.rename(entry, to: name) }
+    }
+
+    private func apply(_ order: [KeyPathComparator<RemoteEntry>]) {
+        guard let first = order.first, let field = field(for: first.keyPath) else { return }
+        model.sortField = field
+        model.sortDirection = first.order == .forward ? .ascending : .descending
+    }
+
+    private func field(for keyPath: AnyKeyPath) -> FileBrowserModel.SortField? {
+        if keyPath == \RemoteEntry.name { return .name }
+        if keyPath == \RemoteEntry.size { return .size }
+        if keyPath == \RemoteEntry.sortableModified { return .modified }
+        if keyPath == \RemoteEntry.sortablePermissions { return .permissions }
+        if keyPath == \RemoteEntry.sortableOwner { return .owner }
+        return nil
+    }
+
+    private func handle(_ press: KeyPress) -> KeyPress.Result {
+        // The rename and path fields own every key while one of them has focus.
+        guard model.renaming == nil, !editing else { return .ignored }
+        if press.modifiers.contains(.command) {
+            switch press.characters.lowercased() {
+            case "a": model.selectAll(); return .handled
+            case "c": model.copySelection(); return .handled
+            case "x": model.cutSelection(); return .handled
+            case "v": Task { await model.paste() }; return .handled
+            case "r": Task { await model.refresh() }; return .handled
+            default: return .ignored
+            }
+        }
+        switch press.key {
+        case .delete:
+            let targets = model.selectedEntries
+            guard !targets.isEmpty else { return .ignored }
+            deleteTargets = targets
+            return .handled
+        case .escape:
+            model.clearSelection()
+            return .handled
+        default:
+            return .ignored
+        }
+    }
+
+    private func chooseUpload(folders: Bool) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = !folders
+        panel.canChooseDirectories = folders
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        let urls = panel.urls
+        Task { await model.upload(urls: urls) }
+    }
+
+    private func chooseDownloadDestination(_ entries: [RemoteEntry]) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "Download"
+        guard panel.runModal() == .OK, let directory = panel.url else { return }
+        Task { await model.download(entries, into: directory) }
+    }
+
+    // MARK: - Delete dialog
+
+    private var deleteBinding: Binding<Bool> {
+        Binding(get: { !deleteTargets.isEmpty }, set: { if !$0 { deleteTargets = [] } })
+    }
+
+    private var deleteTitle: String {
+        if deleteTargets.count > 1 { return "Delete \(deleteTargets.count) Items?" }
+        return deleteTargets.first?.isDirectory == true ? "Delete Folder?" : "Delete File?"
+    }
+
+    private func deleteMessage(_ targets: [RemoteEntry]) -> String {
+        var text = targets.count > 1
+            ? "Are you sure you want to delete \(targets.count) selected items?"
+            : "Are you sure you want to delete \"\(targets.first?.name ?? "")\"?"
+        if targets.contains(where: \.isDirectory) {
+            text += "\n\nWarning: This will delete the folder and all its contents."
+        }
+        return text + "\nThis action cannot be undone."
+    }
+
+    private func iconButton(_ title: String, _ icon: ChromeIcon, selected: Bool = false,
+                            disabled: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) { icon.view(size: 15) }
+            .buttonStyle(.plain)
+            .foregroundStyle(selected ? colors.foreground : colors.muted)
+            .frame(width: 26, height: 22)
+            .background(selected ? colors.foreground.opacity(0.10) : SwiftUI.Color.clear,
+                        in: RoundedRectangle(cornerRadius: 5))
+            .disabled(disabled)
+            .opacity(disabled ? 0.4 : 1)
+            .accessibilityLabel(title)
+            .help(title)
+    }
+}
+
+private struct DroppedFile: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(importedContentType: .fileURL) { data in
+            guard let url = URL(dataRepresentation: data, relativeTo: nil), url.isFileURL else {
+                throw CocoaError(.fileReadUnsupportedScheme)
+            }
+            return DroppedFile(url: url)
+        }
+    }
+}
+
+/// `window.prompt` in the web version, as a sheet.
+@MainActor
+private struct NamePromptSheet: View {
+    let title: String
+    let colors: ChromeColors
+    let onSubmit: (String?) -> Void
+    @State private var name = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.system(size: 13, weight: .medium))
+            TextField("Name", text: $name)
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+                .onSubmit { onSubmit(name) }
+            HStack {
+                Spacer()
+                Button("Cancel") { onSubmit(nil) }.keyboardShortcut(.cancelAction)
+                Button("Create") { onSubmit(name) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(16)
+        .frame(width: 320)
+        .onAppear { focused = true }
+    }
+}

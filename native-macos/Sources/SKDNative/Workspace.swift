@@ -127,11 +127,27 @@ package final class Workspace {
     package let appearance = ChromeAppearance()
     package let connections: ConnectionStore
     package let settings: AppSettings
+    package let fileBrowser = FileBrowserModel()
     package var sidebarVisible = true
     package var zenMode = false
     package var settingsOpen = false
     package var connectionDialog: PendingConnection?
     package let version = "1.3.0"
+    /// Persisted with the rest of the layout, so the panel reopens where it was.
+    package var bottomPanelVisible: Bool {
+        get { settings.bottomPanelVisible }
+        set {
+            settings.bottomPanelVisible = newValue
+            settings.save()
+        }
+    }
+    package var rightPanelVisible: Bool {
+        get { settings.rightPanelVisible }
+        set {
+            settings.rightPanelVisible = newValue
+            settings.save()
+        }
+    }
     package private(set) var pages: [WorkspacePage] = []
     package private(set) var groups: [String: WorkspaceGroup] = [:]
     package private(set) var activePageId = ""
@@ -166,6 +182,8 @@ package final class Workspace {
     package var activeGroup: WorkspaceGroup { groups[activePage.activeGroupId] ?? groups.values.first! }
     package var activeTab: WorkspaceTab? { activeGroup.activeTab }
     package var activePane: Pane? { activeTab?.pane }
+    package var showsBottomPanel: Bool { activePane != nil && bottomPanelVisible }
+    package var showsRightPanel: Bool { activePane != nil && rightPanelVisible }
     package var hasAnyTabs: Bool { groups.values.contains { !$0.tabs.isEmpty } }
     package var activeConnectionId: String? { activeTab?.originalConnectionId ?? activeTab?.request?.record?.id }
 

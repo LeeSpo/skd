@@ -61,6 +61,29 @@ package final class Pane {
     package private(set) var kind: Kind = .ssh
     /// `ConnectStage::as_str()` of the stage the bridge last reported.
     package private(set) var connectStage: String?
+    /// The SSH session the terminal authenticated, so the file browser opens an
+    /// SFTP channel on it instead of connecting a second time.
+    package var sshSession: NativeSshSession? {
+        if case .ssh(let session)? = bridge { return session }
+        return nil
+    }
+    /// The working directory the shell reported through OSC 7, if it does.
+    package private(set) var currentDirectory: String?
+
+    /// OSC 7 carries a `file://host/path` URL, though some shells send a bare
+    /// path; anything else is not a directory the browser can open.
+    func reportCurrentDirectory(_ directory: String?) {
+        guard let directory, !directory.isEmpty else {
+            currentDirectory = nil
+            return
+        }
+        if directory.hasPrefix("file://") {
+            let path = URL(string: directory)?.path
+            currentDirectory = path?.hasPrefix("/") == true ? path : nil
+        } else {
+            currentDirectory = directory.hasPrefix("/") ? directory : nil
+        }
+    }
     /// The authentication the session was started with, so trusting a host key
     /// and reconnecting reuse it instead of falling back to a password.
     package var auth: NativeAuthMethod?
@@ -317,6 +340,7 @@ package final class Pane {
         expectedFingerprint = nil
         keyboardInteractive = nil
         password = ""
+        currentDirectory = nil
         status = message
         onDisconnect?()
         if let session { Task { await session.close() } }
@@ -487,7 +511,9 @@ private final class PaneTerminalDelegate: TerminalViewDelegate {
     }
     func setTerminalTitle(source: TerminalView, title: String) {}
     func scrolled(source: TerminalView, position: Double) {}
-    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
+        pane?.reportCurrentDirectory(directory)
+    }
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
     /// OSC 52 queries must never disclose the local clipboard to a remote
     /// program, the way `readText: () => ''` answers in
