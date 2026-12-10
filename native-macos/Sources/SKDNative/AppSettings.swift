@@ -36,7 +36,7 @@ enum AppSettingsDefaults {
     static let scrollbackRange: ClosedRange<Double> = 1_000...50_000
     static let connectionTimeoutRange: ClosedRange<Double> = 5...120
     static let keepAliveIntervalRange: ClosedRange<Double> = 30...300
-    static let bottomPanelSizeRange: ClosedRange<Double> = 5...50
+    static let bottomPanelSizeRange: ClosedRange<Double> = 0...100
     static let cursorStyles = ["block", "underline", "bar"]
 
     static let systemFontName = "System (Multilingual)"
@@ -67,8 +67,7 @@ package final class AppSettings {
     package var nextTabShortcut: String = AppSettingsDefaults.nextTabShortcut
     package var previousTabShortcut: String = AppSettingsDefaults.previousTabShortcut
     package var bottomPanelVisible = AppSettingsDefaults.bottomPanelVisible
-    /// The bottom panel's height as a percentage of the workspace below the toolbar, the way
-    /// `skd-layout-config` stores it.
+    /// Last open height, as a percentage of the vertical workspace excluding the divider.
     package var bottomPanelSize: Double = AppSettingsDefaults.bottomPanelSize
     package var rightPanelVisible = AppSettingsDefaults.rightPanelVisible
     /// An explicit width in points. Until the first resize, the panel follows the window width.
@@ -242,7 +241,13 @@ package final class AppSettings {
         }
         if let value = Self.boolean(json["bottomPanelVisible"]) { bottomPanelVisible = value }
         if let value = Self.number(json["bottomPanelSize"]) {
-            bottomPanelSize = Self.clamp(value, AppSettingsDefaults.bottomPanelSizeRange)
+            if value <= 0 {
+                // Older settings could leave the panel marked open at zero height.
+                bottomPanelVisible = false
+                bottomPanelSize = AppSettingsDefaults.bottomPanelSize
+            } else {
+                bottomPanelSize = Self.clamp(value, AppSettingsDefaults.bottomPanelSizeRange)
+            }
         }
         if let value = Self.boolean(json["rightPanelVisible"]) { rightPanelVisible = value }
         if let value = Self.boolean(json["composeClearAfterSend"]) { composeClearAfterSend = value }

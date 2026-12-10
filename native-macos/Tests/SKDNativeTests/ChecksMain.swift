@@ -7,7 +7,7 @@ struct Checks {
     @MainActor static func main() async throws {
         _ = NSApplication.shared
         try await workspaceBottomPanelResizesBelowTerminal()
-        print("Passed bottom panel position, resize limits and saved height.")
+        print("Passed bottom panel full-range resizing, drag-to-close and restored height.")
         try await sshBridgeAgainstLocalPTY()
         print("Passed SSH authentication, host trust, PTY resize, Unicode, EOF and reconnect.")
         try await connectStagesArriveInOrder()

@@ -702,17 +702,23 @@ func workspacePanelsKeepIndependentPreferences() throws {
     workspace.rightPanelVisible = true
     reloaded = AppSettings(directory: directory)
     try expect(reloaded.rightPanelVisible, "Reopening the monitor must persist")
+
+    try Data(#"{"bottomPanelVisible":true,"bottomPanelSize":0}"#.utf8)
+        .write(to: directory.appending(path: "settings.json"))
+    let collapsed = AppSettings(directory: directory)
+    try expect(!collapsed.bottomPanelVisible && collapsed.bottomPanelSize == 30,
+               "A previously collapsed panel must start closed with a usable opening height")
 }
 
 @MainActor
 func workspaceBottomPanelResizesBelowTerminal() async throws {
-    let sizing = BottomPanelSizing(available: 756, savedSize: 30)
-    try expect(sizing.height() == 240, "Opening the panel must respect the minimum height")
-    try expect(sizing.height(translation: -60) == 300, "Dragging up must enlarge the bottom panel")
-    try expect(sizing.height(translation: -500) == 378, "The panel must stop at half of the workspace")
-    try expect(sizing.resizedPercent(translation: 60) == nil, "Dragging past the minimum should leave the saved percentage alone")
-    let small = BottomPanelSizing(available: 400, savedSize: 30)
-    try expect(small.height(translation: 100) == 200, "A short workspace must cap the minimum at half its height")
+    let dividerHeight: CGFloat = 16
+    let available: CGFloat = 756 - dividerHeight
+    let sizing = BottomPanelSizing(available: available, savedSize: 30)
+    try expect(sizing.height() == 222, "Opening the panel must use its saved percentage")
+    try expect(sizing.height(translation: -60) == 282, "Dragging up must enlarge the bottom panel")
+    try expect(sizing.height(translation: -1000) == available, "The panel must stop at the top of the workspace")
+    try expect(sizing.height(translation: 1000) == 0, "The panel must collapse at the bottom of the workspace")
 
     let workspace = temporaryWorkspace()
     let directory = workspace.connections.directory
@@ -722,6 +728,7 @@ func workspaceBottomPanelResizesBelowTerminal() async throws {
     workspace.addTab(tab)
     let window = WorkspaceWindow(contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800),
                                  styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isMovableByWindowBackground = true
     window.installContent(WorkspaceChrome(workspace: workspace))
     let content = try unwrap(window.contentView, "The workspace did not install its content")
 
@@ -737,20 +744,57 @@ func workspaceBottomPanelResizesBelowTerminal() async throws {
         throw TestFailure(message: "Expected terminal to span \(bottom)...756 above the bottom edge, got \(frame)")
     }
 
+    func dragDivider(from height: CGFloat, by distance: CGFloat, closes: Bool = false) async throws {
+        let terminal = workspace.container.convert(workspace.container.bounds, to: nil)
+        let start = NSPoint(x: terminal.midX, y: terminal.minY - 0.5)
+        let end = NSPoint(x: start.x, y: start.y + distance)
+        let handle = try unwrap(content.hitTest(content.convert(start, from: nil)), "The divider did not hit a view")
+        try expect(handle.identifier?.rawValue == "skd-bottom-panel-divider", "The divider must hit the native resize handle")
+        try expect(!handle.mouseDownCanMoveWindow, "The divider's mouse press must never start a window drag")
+        let initialWindowFrame = window.frame
+        let initialPercent = workspace.settings.bottomPanelSize
+        func event(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+            try unwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                         timestamp: ProcessInfo.processInfo.systemUptime,
+                                         windowNumber: window.windowNumber, context: nil,
+                                         eventNumber: 0, clickCount: 1, pressure: 1),
+                       "Could not create divider mouse event")
+        }
+
+        handle.mouseDown(with: try event(.leftMouseDown, at: start))
+        handle.mouseDragged(with: try event(.leftMouseDragged, at: end))
+        let draggedBottom = max(dividerHeight, height + distance)
+        try await expectTerminalFrame(bottom: draggedBottom)
+        try expect(workspace.bottomPanelVisible, "The divider must stay visible until the mouse is released")
+        try expect(workspace.settings.bottomPanelSize == initialPercent, "The height must be saved on release")
+        handle.mouseUp(with: try event(.leftMouseUp, at: end))
+        try await expectTerminalFrame(bottom: closes ? 0 : draggedBottom)
+        try expect(window.frame == initialWindowFrame, "Dragging the divider should leave the window frame in place")
+    }
+
     try await expectTerminalFrame(bottom: 0)
     workspace.bottomPanelVisible = true
-    try await expectTerminalFrame(bottom: 240)
-    workspace.settings.bottomPanelSize = try unwrap(sizing.resizedPercent(translation: -60), "Resize should produce a percentage")
-    workspace.settings.save()
-    try await expectTerminalFrame(bottom: 300)
-    let reloaded = BottomPanelSizing(available: 756, savedSize: AppSettings(directory: directory).bottomPanelSize)
-    try expect(abs(reloaded.height() - 300) < 0.01, "The dragged height must round-trip through settings")
-    try expect(abs(reloaded.height(translation: 30) - 270) < 0.01, "Dragging down must shrink the bottom panel")
-    workspace.bottomPanelVisible = false
-    try await expectTerminalFrame(bottom: 0)
-    workspace.bottomPanelVisible = true
+    let initialHeight = dividerHeight + sizing.height()
+    try await expectTerminalFrame(bottom: initialHeight)
+    try await dragDivider(from: initialHeight, by: 60)
+    let expandedHeight = initialHeight + 60
+    let reloaded = BottomPanelSizing(available: available, savedSize: AppSettings(directory: directory).bottomPanelSize)
+    try expect(abs(reloaded.height() + dividerHeight - expandedHeight) < 0.01, "The dragged height must round-trip through settings")
+    let lastOpenPercent = workspace.settings.bottomPanelSize
+    try await dragDivider(from: expandedHeight, by: dividerHeight - expandedHeight - 8, closes: true)
+    try expect(!workspace.bottomPanelVisible && !workspace.showsBottomPanel,
+               "Dragging to the bottom must turn off the toolbar toggle and remove the panel")
+    let closed = AppSettings(directory: directory)
+    try expect(!closed.bottomPanelVisible && closed.bottomPanelSize == lastOpenPercent,
+               "Closing by dragging must save visibility and keep the previous open height")
+
+    workspace.bottomPanelVisible.toggle()
+    try await expectTerminalFrame(bottom: expandedHeight)
     workspace.bottomPanelTab = .compose
-    try await expectTerminalFrame(bottom: 300)
+    try await dragDivider(from: expandedHeight, by: dividerHeight + 12 - expandedHeight)
+    try await dragDivider(from: dividerHeight + 12, by: available - 12)
+    try expect(AppSettings(directory: directory).bottomPanelSize == 100, "The fully expanded height must persist")
+    try await dragDivider(from: dividerHeight + available, by: -30)
     try expect(workspace.activePane === tab.pane, "Resizing and toggling the panel must preserve the terminal")
 }
 

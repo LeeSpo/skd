@@ -277,7 +277,6 @@ private struct RightPanelFrame: View {
     }
 }
 
-/// Mirrors the bounds in the Tauri workspace's `use-bottom-panel-sizing.ts`.
 package struct BottomPanelSizing {
     private let available: CGFloat
     private let savedSize: Double
@@ -288,10 +287,8 @@ package struct BottomPanelSizing {
     }
 
     package func height(translation: CGFloat = 0) -> CGFloat {
-        let maximum = available / 2
-        let minimum = min(240, maximum)
-        let resting = min(maximum, max(minimum, available * savedSize / 100))
-        return min(maximum, max(minimum, resting - translation))
+        let resting = min(available, max(0, available * savedSize / 100))
+        return min(available, max(0, resting - translation))
     }
 
     package func resizedPercent(translation: CGFloat) -> Double? {
@@ -306,12 +303,12 @@ private struct BottomPanelFrame: View {
     @Bindable var workspace: Workspace
     let colors: ChromeColors
     let available: CGFloat
-    @GestureState private var translation: CGFloat = 0
+    @State private var translation: CGFloat = 0
     @State private var isHoveringHandle = false
 
     private var pane: Pane? { workspace.activePane }
     private var sizing: BottomPanelSizing {
-        BottomPanelSizing(available: available, savedSize: workspace.settings.bottomPanelSize)
+        BottomPanelSizing(available: available - Self.handleHeight, savedSize: workspace.settings.bottomPanelSize)
     }
 
     /// Changes whenever the browser has to look at another filesystem.
@@ -324,31 +321,36 @@ private struct BottomPanelFrame: View {
     private static let handleHeight: CGFloat = 16
 
     var body: some View {
-        let contentHeight = max(0, sizing.height(translation: translation) - Self.handleHeight - Self.headerHeight)
+        let panelHeight = sizing.height(translation: translation)
+        let contentHeight = max(0, panelHeight - Self.headerHeight)
         VStack(spacing: 0) {
             handle
-            header
-            Group {
-                if workspace.bottomPanelTab == .fileBrowser {
-                    FileBrowserPanel(model: workspace.fileBrowser, transferQueue: workspace.transferQueue,
-                                     colors: colors, availableHeight: contentHeight,
-                                     title: title(of: .fileBrowser), showsHeader: false,
-                                     transferSession: { workspace.transferSession(for: $0) },
-                                     onOpenLog: { workspace.openInLogMonitor($0, from: $1) },
-                                     onOpenRemoteFile: { workspace.openRemoteFile($0, from: $1, mode: $2) })
-                } else if let tab = workspace.activeTab, let pane {
-                    ComposePane(connectionId: tab.id, isConnected: pane.connected,
-                                drafts: workspace.composeDrafts, settings: workspace.settings,
-                                colors: colors, sendToTerminal: { workspace.sendToActiveTerminal($0) })
-                        .id(tab.id)
-                } else {
-                    Text("Select a terminal tab to compose commands")
-                        .font(.callout)
-                        .foregroundStyle(colors.muted)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 0) {
+                header
+                Group {
+                    if workspace.bottomPanelTab == .fileBrowser {
+                        FileBrowserPanel(model: workspace.fileBrowser, transferQueue: workspace.transferQueue,
+                                         colors: colors, availableHeight: contentHeight,
+                                         title: title(of: .fileBrowser), showsHeader: false,
+                                         transferSession: { workspace.transferSession(for: $0) },
+                                         onOpenLog: { workspace.openInLogMonitor($0, from: $1) },
+                                         onOpenRemoteFile: { workspace.openRemoteFile($0, from: $1, mode: $2) })
+                    } else if let tab = workspace.activeTab, let pane {
+                        ComposePane(connectionId: tab.id, isConnected: pane.connected,
+                                    drafts: workspace.composeDrafts, settings: workspace.settings,
+                                    colors: colors, sendToTerminal: { workspace.sendToActiveTerminal($0) })
+                            .id(tab.id)
+                    } else {
+                        Text("Select a terminal tab to compose commands")
+                            .font(.callout)
+                            .foregroundStyle(colors.muted)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
+                .frame(height: contentHeight)
             }
-            .frame(height: contentHeight)
+            .frame(height: panelHeight, alignment: .top)
+            .clipped()
         }
         .task(id: sessionKey) { await attach() }
         .onChange(of: pane?.currentDirectory) { _, directory in
@@ -390,32 +392,28 @@ private struct BottomPanelFrame: View {
     }
 
     private var handle: some View {
-        Rectangle()
-            .fill(isHoveringHandle || translation != 0 ? Color(nsColor: colors.primary) : colors.hairline)
-            .frame(height: 1)
+        BottomPanelResizeHandle(onDrag: { translation = $0 }, onEnd: finishResize)
             .frame(maxWidth: .infinity)
-            .frame(height: Self.handleHeight, alignment: .top)
+            .frame(height: Self.handleHeight)
             .background(Color(nsColor: colors.background))
-            .contentShape(Rectangle())
-            .onHover(perform: updateHandleHover)
-            .onDisappear { updateHandleHover(false) }
-            .gesture(
-                DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                    .updating($translation) { value, translation, _ in
-                        translation = value.translation.height
-                    }
-                    .onEnded { value in
-                        guard let percent = sizing.resizedPercent(translation: value.translation.height) else { return }
-                        workspace.settings.bottomPanelSize = percent
-                        workspace.settings.save()
-                    }
-            )
+            .overlay(alignment: .top) {
+                Rectangle()
+                    .fill(isHoveringHandle || translation != 0 ? Color(nsColor: colors.primary) : colors.hairline)
+                    .frame(height: 1)
+                    .allowsHitTesting(false)
+            }
+            .onHover { isHoveringHandle = $0 }
     }
 
-    private func updateHandleHover(_ hovering: Bool) {
-        guard isHoveringHandle != hovering else { return }
-        isHoveringHandle = hovering
-        if hovering { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
+    private func finishResize(_ translation: CGFloat) {
+        defer { self.translation = 0 }
+        guard let percent = sizing.resizedPercent(translation: translation) else { return }
+        if percent == 0 {
+            workspace.bottomPanelVisible = false
+            return
+        }
+        workspace.settings.bottomPanelSize = percent
+        workspace.settings.save()
     }
 
     private func attach() async {
@@ -449,6 +447,55 @@ private struct BottomPanelFrame: View {
         } catch {
             return
         }
+    }
+}
+
+@MainActor
+private struct BottomPanelResizeHandle: NSViewRepresentable {
+    let onDrag: (CGFloat) -> Void
+    let onEnd: (CGFloat) -> Void
+
+    func makeNSView(context: Context) -> BottomPanelResizeHandleView {
+        let view = BottomPanelResizeHandleView()
+        view.identifier = NSUserInterfaceItemIdentifier("skd-bottom-panel-divider")
+        return view
+    }
+
+    func updateNSView(_ view: BottomPanelResizeHandleView, context: Context) {
+        view.onDrag = onDrag
+        view.onEnd = onEnd
+    }
+}
+
+@MainActor
+private final class BottomPanelResizeHandleView: NSView {
+    var onDrag: ((CGFloat) -> Void)?
+    var onEnd: ((CGFloat) -> Void)?
+    private var startY: CGFloat?
+
+    // The workspace window allows background dragging, so claim the press at the AppKit hit target.
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(visibleRect, cursor: .resizeUpDown)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        startY = event.locationInWindow.y
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let startY else { return }
+        onDrag?(startY - event.locationInWindow.y)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let startY else { return }
+        self.startY = nil
+        onEnd?(startY - event.locationInWindow.y)
     }
 }
 
