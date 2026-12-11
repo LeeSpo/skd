@@ -8,6 +8,8 @@ struct Checks {
         _ = NSApplication.shared
         try await terminalOutputCopiesToThePasteboard()
         print("Passed OSC 52 clipboard writes, target filtering and read protection.")
+        try terminalContextMenuCopiesWebLinks()
+        print("Passed terminal context menu copying plain and OSC 8 web links, including scrollback.")
         try terminalDragSelectsText()
         print("Passed terminal text selection in a window with background dragging.")
         try await workspaceBottomPanelResizesBelowTerminal()

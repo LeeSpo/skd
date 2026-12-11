@@ -148,6 +148,7 @@ package final class Pane {
         terminal.pane = self
         delegate.pane = self
         terminal.terminalDelegate = delegate
+        terminal.linkHighlightMode = .hover
         // SwiftTerm's clipboard delegate receives only decoded bytes. Observe
         // the original OSC 52 parameters so we can honor the target selection.
         clipboardObservation = terminal.observeOscEvents(codes: [52]) { [weak delegate] event in
@@ -445,6 +446,12 @@ package final class Pane {
         terminal.feed(byteArray: Array("\u{1b}[2J\u{1b}[H".utf8)[...])
     }
 
+    func copyTerminalLink(_ link: String) {
+        if delegate.copyTerminalText(link) {
+            ToastCenter.shared.success("Link copied to clipboard", id: "terminal-link-copied")
+        }
+    }
+
     // MARK: - OS file drops
 
     /// Whether an OS file drag hovers the terminal, so the chrome draws the ring.
@@ -633,11 +640,23 @@ private final class PaneTerminalDelegate: TerminalViewDelegate {
     /// Keep local clipboard contents private when handling OSC 52 queries.
     func clipboardRead(source: TerminalView) -> Data? { nil }
 
-    func copyTerminalText(_ text: String) {
+    @discardableResult
+    func copyTerminalText(_ text: String) -> Bool {
         pasteboard.clearContents()
-        if !pasteboard.setString(text, forType: .string) {
+        guard pasteboard.setString(text, forType: .string) else {
             ToastCenter.shared.error("Failed to copy to clipboard", id: "terminal-clipboard-write")
+            return false
         }
+        return true
     }
-    func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {}
+
+    func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
+        guard isTerminalWebLink(request.link) else { return }
+        request.openDefault()
+    }
+}
+
+func isTerminalWebLink(_ link: String) -> Bool {
+    guard let scheme = URL(string: link)?.scheme?.lowercased() else { return false }
+    return scheme == "http" || scheme == "https"
 }

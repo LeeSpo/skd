@@ -2,6 +2,63 @@ import AppKit
 import SKDNative
 
 @MainActor
+func terminalContextMenuCopiesWebLinks() throws {
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer {
+        pasteboard.releaseGlobally()
+        ToastCenter.shared.dismiss(id: "terminal-link-copied")
+    }
+    let pane = Pane(terminalPasteboard: pasteboard)
+    let terminal = pane.terminal
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 240),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    let content = try unwrap(window.contentView, "Terminal test window has no content view")
+    terminal.frame = content.bounds
+    content.addSubview(terminal)
+
+    let plain = "https://example.test/docs?token=a%2Bb#start"
+    let target = "http://127.0.0.1:8080/auth?state=abc#done"
+    let explicit = "\u{1b}]8;id=test;\(target)\u{7}Open documentation\u{1b}]8;;\u{7}"
+    let file = "\u{1b}]8;;file:///etc/hosts\u{7}Local file\u{1b}]8;;\u{7}"
+    terminal.feed(text: [plain, explicit, "Ordinary text", file].joined(separator: "\r\n"))
+
+    func menu(at row: Int) throws -> NSMenu {
+        let cellHeight = terminal.getOptimalFrameSize().height / CGFloat(terminal.terminalDimensions.rows)
+        let y = terminal.bounds.maxY - (CGFloat(row) + 0.5) * cellHeight
+        let point = terminal.convert(NSPoint(x: 2, y: y), to: nil)
+        let event = try unwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
+                                                  timestamp: 0, windowNumber: window.windowNumber,
+                                                  context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
+                               "Could not create terminal context menu event")
+        return try unwrap(terminal.menu(for: event), "The terminal did not build a context menu")
+    }
+
+    let plainMenu = try menu(at: 0)
+    let explicitMenu = try menu(at: 1)
+    try expect(plainMenu.items.first?.title == "Copy Link" && explicitMenu.items.first?.title == "Copy Link",
+               "Right-clicking either type of web link must show Copy Link without prior hover")
+    try expect(!terminal.selectionActive && plainMenu.items.first?.isEnabled == true,
+               "Copy Link must work without a selection")
+    for row in [2, 3] {
+        let otherMenu = try menu(at: row)
+        try expect(otherMenu.item(withTitle: "Copy Link") == nil, "Non-web targets must show the standard menu")
+    }
+
+    plainMenu.performActionForItem(at: 0)
+    try expect(pasteboard.string(forType: .string) == plain, "Copy Link must preserve the clicked URL verbatim")
+    explicitMenu.performActionForItem(at: 0)
+    try expect(pasteboard.string(forType: .string) == target, "Copy Link must copy the OSC 8 target URL")
+
+    terminal.feed(text: String(repeating: "\r\n", count: terminal.terminalDimensions.rows + 1))
+    try expect(terminal.canScroll, "The sample link must reach scrollback")
+    terminal.scrollTo(row: 0)
+    let scrollbackMenu = try menu(at: 0)
+    try expect(scrollbackMenu.items.first?.title == "Copy Link", "Copy Link must also appear in scrollback")
+    scrollbackMenu.performActionForItem(at: 0)
+    try expect(pasteboard.string(forType: .string) == plain, "Copy Link must resolve the scrolled row")
+}
+
+@MainActor
 func terminalOutputCopiesToThePasteboard() async throws {
     let pasteboard = NSPasteboard.withUniqueName()
     defer { pasteboard.releaseGlobally() }

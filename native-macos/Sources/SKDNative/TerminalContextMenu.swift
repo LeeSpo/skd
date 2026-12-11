@@ -21,6 +21,7 @@ package final class TerminalContextMenuView: TerminalView {
     weak var pane: Pane?
 
     private var menuTarget: TerminalMenuTarget?
+    private var captureContextLink: ((String) -> Void)?
     private var keyMonitor: Any?
 
     // The workspace allows background dragging. Let SwiftTerm handle presses on terminal text.
@@ -37,6 +38,14 @@ package final class TerminalContextMenuView: TerminalView {
         // Otherwise AppKit computes enablement through `validateUserInterfaceItem`,
         // which rejects every selector the view does not know itself.
         menu.autoenablesItems = false
+
+        if let link = webLink(for: event) {
+            let copyLink = item("Copy Link", .copy,
+                                action: #selector(TerminalMenuTarget.copyLink(_:)), target: target)
+            copyLink.representedObject = link
+            menu.addItem(copyLink)
+            menu.addItem(.separator())
+        }
 
         menu.addItem(item("Copy", .copy,
                           hint: hasSelection ? "⌘+C" : "⌥ & drag",
@@ -76,6 +85,23 @@ package final class TerminalContextMenuView: TerminalView {
         menu.addItem(item("Reconnect", .refresh,
                           action: #selector(TerminalMenuTarget.reconnectSession(_:)), target: target))
         return menu
+    }
+
+    private func webLink(for event: NSEvent) -> String? {
+        var link: String?
+        captureContextLink = { link = $0 }
+        defer { captureContextLink = nil }
+        // SwiftTerm's macOS cursor lookup resolves the link at the event location.
+        super.cursorUpdate(with: event)
+        return link
+    }
+
+    package override func pointerShowsHand(overLink link: String, isExplicit: Bool) -> Bool {
+        let allowed = super.pointerShowsHand(overLink: link, isExplicit: isExplicit)
+        if let captureContextLink, allowed, isTerminalWebLink(link) {
+            captureContextLink(link)
+        }
+        return allowed
     }
 
     private func makeMenuTarget() -> TerminalMenuTarget {
@@ -196,6 +222,11 @@ private final class TerminalMenuTarget: NSObject {
     }
 
     private var pane: Pane? { view?.pane }
+
+    @objc func copyLink(_ sender: NSMenuItem) {
+        guard let link = sender.representedObject as? String else { return }
+        pane?.copyTerminalLink(link)
+    }
 
     /// The terminal's own copy, so the selection copy stays SwiftTerm's.
     @objc func copySelection(_ sender: Any?) { view?.copy(NSNull()) }
