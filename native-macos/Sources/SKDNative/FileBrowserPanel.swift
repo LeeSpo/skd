@@ -156,8 +156,10 @@ struct FileBrowserPanel: View {
                 Menu {
                     Button("Upload files") { chooseUpload(folders: false) }
                     Button("Upload folder") { chooseUpload(folders: true) }
-                } label: { ChromeIcon.upload.view(size: 15) }
+                } label: { ChromeIcon.upload.menuView(size: 15) }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .foregroundStyle(colors.muted)
                 .frame(width: 26, height: 22)
                 .accessibilityLabel("Upload")
                 .help("Upload")
@@ -184,8 +186,10 @@ struct FileBrowserPanel: View {
                 }
                 Button("Clear Selection") { model.clearSelection() }
                     .disabled(model.selection.isEmpty)
-            } label: { ChromeIcon.more.view(size: 15) }
+            } label: { ChromeIcon.more.menuView(size: 15) }
             .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .foregroundStyle(colors.muted)
             .frame(width: 26, height: 22)
             .accessibilityLabel("More file actions")
             .help("More file actions")

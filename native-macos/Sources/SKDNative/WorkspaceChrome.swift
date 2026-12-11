@@ -8,6 +8,7 @@ package struct WorkspaceChrome: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var newTabMenuOpen = false
+    @State private var sidebarTranslation: CGFloat = 0
 
     package init(workspace: Workspace) {
         self.workspace = workspace
@@ -22,7 +23,8 @@ package struct WorkspaceChrome: View {
         let colors = ChromeColors(palette: workspace.appearance.palette, dark: scheme == .dark,
                                   reduceTransparency: reduceTransparency, increaseContrast: contrast == .increased)
         GeometryReader { geometry in
-            let sidebarWidth = min(360, max(200, geometry.size.width * 0.18))
+            let sidebarWidth = resolvedSidebarWidth(available: geometry.size.width,
+                                                   translation: sidebarTranslation)
             HStack(spacing: 0) {
                 if showsSidebar {
                     ConnectionSidebar(store: workspace.connections, colors: colors,
@@ -34,9 +36,6 @@ package struct WorkspaceChrome: View {
                                       onNewLocalTerminal: { workspace.openLocalTerminal() },
                                       onToggleSidebar: { workspace.sidebarVisible = false })
                         .frame(width: sidebarWidth)
-                        .overlay(alignment: .trailing) {
-                            Rectangle().fill(colors.hairline).frame(width: 1)
-                        }
                 }
                 VStack(spacing: 0) {
                     toolbar(colors)
@@ -55,6 +54,13 @@ package struct WorkspaceChrome: View {
                     RightPanelFrame(workspace: workspace, colors: colors, available: geometry.size.width)
                 }
             }
+            .overlay(alignment: .topLeading) {
+                if showsSidebar {
+                    SidebarDivider(colors: colors, edge: sidebarWidth, isDragging: sidebarTranslation != 0,
+                                   onDrag: { sidebarTranslation = $0 },
+                                   onEnd: { finishSidebarResize($0, available: geometry.size.width) })
+                }
+            }
             .overlay { overlays(colors) }
             .overlay(alignment: .topTrailing) {
                 if workspace.settings.enableNotifications {
@@ -70,6 +76,23 @@ package struct WorkspaceChrome: View {
         .onChange(of: workspace.activePortForwards?.id) { _, id in
             if workspace.portForwardDialog?.id != id { workspace.closePortForwarding() }
         }
+    }
+
+    /// `leftSidebarSize` in `src/lib/layout-config.ts`: 18% of the window until
+    /// the first resize, then the dragged width in points.
+    private func resolvedSidebarWidth(available: CGFloat, translation: CGFloat = 0) -> Double {
+        let range = AppSettingsDefaults.sidebarWidthRange
+        let resting = workspace.settings.sidebarWidth ?? available * 0.18
+        let clamped = min(range.upperBound, max(range.lowerBound, resting))
+        return min(range.upperBound, max(range.lowerBound, clamped + translation))
+    }
+
+    private func finishSidebarResize(_ translation: CGFloat, available: CGFloat) {
+        defer { sidebarTranslation = 0 }
+        let resized = resolvedSidebarWidth(available: available, translation: translation)
+        guard resized != resolvedSidebarWidth(available: available) else { return }
+        workspace.settings.sidebarWidth = resized
+        workspace.settings.save()
     }
 
     /// One modal at a time, in the order the original can reach them.
@@ -197,6 +220,87 @@ package struct WorkspaceChrome: View {
             .opacity(disabled ? 0.5 : 1)
             .accessibilityLabel(title)
             .help(title)
+    }
+}
+
+/// `ResizableHandle` in `src/components/ui/resizable.tsx`: invisible at rest,
+/// with a 1pt `primary` line that appears while hovered or dragged.
+@MainActor
+private struct SidebarDivider: View {
+    let colors: ChromeColors
+    /// The sidebar's trailing edge, where the line sits.
+    let edge: CGFloat
+    let isDragging: Bool
+    let onDrag: (CGFloat) -> Void
+    let onEnd: (CGFloat) -> Void
+    @State private var isHovering = false
+
+    /// The sidebar half of Tauri's `after:w-4` hit area. The other half would
+    /// take presses from the terminal's left edge, which has to keep selecting text.
+    private static let hitWidth: CGFloat = 8
+
+    var body: some View {
+        SidebarResizeHandle(onDrag: onDrag, onEnd: onEnd)
+            .frame(width: Self.hitWidth)
+            .frame(maxHeight: .infinity)
+            .overlay(alignment: .trailing) {
+                Rectangle()
+                    .fill(isHovering || isDragging ? Color(nsColor: colors.primary) : Color.clear)
+                    .frame(width: 1)
+                    .allowsHitTesting(false)
+            }
+            .animation(.easeOut(duration: 0.15), value: isHovering)
+            .onHover { isHovering = $0 }
+            .padding(.leading, max(0, edge - Self.hitWidth))
+    }
+}
+
+@MainActor
+private struct SidebarResizeHandle: NSViewRepresentable {
+    let onDrag: (CGFloat) -> Void
+    let onEnd: (CGFloat) -> Void
+
+    func makeNSView(context: Context) -> SidebarResizeHandleView {
+        let view = SidebarResizeHandleView()
+        view.identifier = NSUserInterfaceItemIdentifier("skd-sidebar-divider")
+        return view
+    }
+
+    func updateNSView(_ view: SidebarResizeHandleView, context: Context) {
+        view.onDrag = onDrag
+        view.onEnd = onEnd
+    }
+}
+
+@MainActor
+private final class SidebarResizeHandleView: NSView {
+    var onDrag: ((CGFloat) -> Void)?
+    var onEnd: ((CGFloat) -> Void)?
+    private var startX: CGFloat?
+
+    // The workspace window allows background dragging, so claim the press at the AppKit hit target.
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(visibleRect, cursor: .resizeLeftRight)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        startX = event.locationInWindow.x
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let startX else { return }
+        onDrag?(event.locationInWindow.x - startX)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let startX else { return }
+        self.startX = nil
+        onEnd?(event.locationInWindow.x - startX)
     }
 }
 

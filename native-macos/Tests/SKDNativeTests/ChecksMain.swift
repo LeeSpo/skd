@@ -10,6 +10,8 @@ struct Checks {
         print("Passed terminal text selection in a window with background dragging.")
         try await workspaceBottomPanelResizesBelowTerminal()
         print("Passed bottom panel full-range resizing, drag-to-close and restored height.")
+        try await workspaceSidebarResizesLikeTauri()
+        print("Passed sidebar resizing within the Tauri range, its persistence and window-drag safety.")
         try await sshBridgeAgainstLocalPTY()
         print("Passed SSH authentication, host trust, PTY resize, Unicode, EOF and reconnect.")
         try await connectStagesArriveInOrder()

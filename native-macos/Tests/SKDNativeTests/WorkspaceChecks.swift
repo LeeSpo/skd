@@ -962,6 +962,100 @@ func workspaceBottomPanelResizesBelowTerminal() async throws {
 }
 
 @MainActor
+func workspaceSidebarResizesLikeTauri() async throws {
+    let workspace = temporaryWorkspace()
+    let directory = workspace.connections.directory
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let window = WorkspaceWindow(contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800),
+                                 styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isMovableByWindowBackground = true
+    window.installContent(WorkspaceChrome(workspace: workspace))
+    let content = try unwrap(window.contentView, "The workspace did not install its content")
+
+    func dividerPoint(offset: CGFloat = -2) -> NSPoint {
+        content.layoutSubtreeIfNeeded()
+        let container = workspace.container.convert(workspace.container.bounds, to: nil)
+        return NSPoint(x: container.minX + offset, y: container.midY)
+    }
+
+    func divider(at offset: CGFloat) -> NSView? {
+        content.hitTest(content.convert(dividerPoint(offset: offset), from: nil))
+    }
+
+    func sidebarWidth() -> CGFloat? {
+        guard let hit = divider(at: -2), hit.identifier?.rawValue == "skd-sidebar-divider" else { return nil }
+        return hit.convert(hit.bounds, to: content).maxX
+    }
+
+    func expectWidth(_ expected: CGFloat) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        var last: CGFloat?
+        repeat {
+            last = sidebarWidth()
+            if let last, abs(last - expected) < 1 { return }
+            try await Task.sleep(for: .milliseconds(10))
+        } while ContinuousClock.now < deadline
+        throw TestFailure(message: "Expected the sidebar to be \(expected) wide, got \(String(describing: last))")
+    }
+
+    func dragDivider(by distance: CGFloat, to width: CGFloat) async throws {
+        let handle = try unwrap(divider(at: -2), "The sidebar divider did not hit a view")
+        try expect(handle.identifier?.rawValue == "skd-sidebar-divider",
+                   "The divider must hit the native resize handle")
+        try expect(!handle.mouseDownCanMoveWindow, "The divider's mouse press must never start a window drag")
+        let frame = handle.convert(handle.bounds, to: nil)
+        let start = NSPoint(x: frame.midX, y: frame.midY)
+        let end = NSPoint(x: start.x + distance, y: start.y)
+        let initialWindowFrame = window.frame
+        let savedBefore = workspace.settings.sidebarWidth
+        func event(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+            try unwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                         timestamp: ProcessInfo.processInfo.systemUptime,
+                                         windowNumber: window.windowNumber, context: nil,
+                                         eventNumber: 0, clickCount: 1, pressure: 1),
+                       "Could not create sidebar mouse event")
+        }
+
+        handle.mouseDown(with: try event(.leftMouseDown, at: start))
+        handle.mouseDragged(with: try event(.leftMouseDragged, at: end))
+        try await expectWidth(width)
+        try expect(workspace.settings.sidebarWidth == savedBefore, "The width must be saved on release")
+        handle.mouseUp(with: try event(.leftMouseUp, at: end))
+        try await expectWidth(width)
+        try expect(window.frame == initialWindowFrame, "Dragging the divider should leave the window frame in place")
+    }
+
+    let initialWidth = content.bounds.width * 0.18
+    try await expectWidth(initialWidth)
+    content.layoutSubtreeIfNeeded()
+    let contentEdge = workspace.container.convert(workspace.container.bounds, to: content).minX
+    try expect(abs(contentEdge - initialWidth) < 1,
+               "The divider must not take layout width away from the workspace")
+    try expect(divider(at: -6)?.identifier?.rawValue == "skd-sidebar-divider",
+               "The hit area must cover the sidebar's last 8pt, like Tauri's ::after")
+    try expect(divider(at: 2)?.identifier?.rawValue != "skd-sidebar-divider",
+               "The hit area must not take presses from the terminal's left edge")
+    try await dragDivider(by: 60, to: initialWidth + 60)
+    try expect(AppSettings(directory: directory).sidebarWidth == Double(initialWidth + 60),
+               "The dragged width must round-trip through settings")
+
+    try await dragDivider(by: 1000, to: 360)
+    try expect(AppSettings(directory: directory).sidebarWidth == 360, "The sidebar must stop at the Tauri maximum")
+    try await dragDivider(by: -1000, to: 200)
+    try expect(AppSettings(directory: directory).sidebarWidth == 200, "The sidebar must stop at the Tauri minimum")
+
+    workspace.sidebarVisible = false
+    workspace.sidebarVisible = true
+    try await expectWidth(200)
+
+    try Data(#"{"sidebarWidth":9999}"#.utf8).write(to: directory.appending(path: "settings.json"))
+    try expect(AppSettings(directory: directory).sidebarWidth == 360,
+               "A stored width outside the range must clamp on load")
+    try expect(AppSettings(directory: directory).rightPanelWidth == nil,
+               "The sidebar width must not disturb the right panel's own geometry")
+}
+
+@MainActor
 func tabMovesAndBulkCloseKeepSessions() throws {
     let pane = CGRect(x: 0, y: 0, width: 200, height: 100)
     try expect(TabDropZone(point: CGPoint(x: 100, y: 50), in: pane) == .center,

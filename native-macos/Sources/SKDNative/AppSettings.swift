@@ -33,6 +33,7 @@ enum AppSettingsDefaults {
     static let bottomPanelSize: Double = 30
     static let rightPanelVisible = false
     static let rightPanelWidthRange: ClosedRange<Double> = 240...360
+    static let sidebarWidthRange: ClosedRange<Double> = 200...360
     static let enableNotifications = true
 
     // Bounds of the controls in `src/components/settings-modal.tsx`.
@@ -94,6 +95,8 @@ package final class AppSettings {
     package var rightPanelVisible = AppSettingsDefaults.rightPanelVisible
     /// An explicit width in points. Until the first resize, the panel follows the window width.
     package var rightPanelWidth: Double?
+    /// An explicit width in points. Until the first resize, the sidebar follows the window width.
+    package var sidebarWidth: Double?
     package var monitorPanels: Set<MonitorPanel> = [.overview]
     package var editorOptions = EditorOptions()
     /// `skd-compose-clear-after-send` in `localStorage`. It is not a dialog
@@ -194,6 +197,7 @@ package final class AppSettings {
         ]
         if let fontFamily { payload["fontFamily"] = fontFamily }
         if let rightPanelWidth { payload["rightPanelWidth"] = rightPanelWidth }
+        if let sidebarWidth { payload["sidebarWidth"] = sidebarWidth }
 
         do {
             payload["editor"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(editorOptions))
@@ -252,6 +256,7 @@ package final class AppSettings {
         bottomPanelSize = AppSettingsDefaults.bottomPanelSize
         rightPanelVisible = AppSettingsDefaults.rightPanelVisible
         rightPanelWidth = nil
+        sidebarWidth = nil
         monitorPanels = [.overview]
         editorOptions = EditorOptions()
         enableNotifications = AppSettingsDefaults.enableNotifications
@@ -327,6 +332,9 @@ package final class AppSettings {
         if let value = Self.boolean(json["enableNotifications"]) { enableNotifications = value }
         if let value = Self.number(json["rightPanelWidth"]) {
             rightPanelWidth = Self.clamp(value, AppSettingsDefaults.rightPanelWidthRange)
+        }
+        if let value = Self.number(json["sidebarWidth"]) {
+            sidebarWidth = Self.clamp(value, AppSettingsDefaults.sidebarWidthRange)
         }
         if let ids = json["monitorPanels"] as? [String] {
             monitorPanels = Set(ids.compactMap(MonitorPanel.init(rawValue:)))

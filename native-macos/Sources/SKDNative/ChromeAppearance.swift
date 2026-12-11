@@ -287,4 +287,17 @@ package enum ChromeIcon: String, CaseIterable {
         .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
+
+    /// Menu labels render `resizable()` images at their natural size, so a menu
+    /// has to size the `NSImage` itself instead of framing it.
+    @MainActor
+    func menuView(size: CGFloat) -> some View {
+        Group {
+            if let image = menuImage(size: size) {
+                Image(nsImage: image).renderingMode(.template)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
 }
