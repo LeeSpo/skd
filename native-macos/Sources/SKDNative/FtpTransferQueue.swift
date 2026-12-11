@@ -149,5 +149,14 @@ final class FtpTransferQueue: TransferQueueDisplaying {
         waiters.removeValue(forKey: item.id)?.resume(returning: NativeTransferOutcome(
             status: item.status, bytesTransferred: item.status == .completed ? item.bytesTransferred : nil,
             error: item.error))
+        guard item.source == .browser else { return }
+        switch item.status {
+        case .failed:
+            ToastCenter.shared.error("Transfer failed: \(item.fileName)", description: item.error)
+        case .completed:
+            ToastCenter.shared.success(item.direction == .upload ? "Uploaded \(item.fileName)"
+                                                                : "Downloaded \(item.fileName)")
+        default: break
+        }
     }
 }

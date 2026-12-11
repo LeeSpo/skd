@@ -35,6 +35,7 @@ package final class Workspace {
     package let settings: AppSettings
     package let fileBrowser = FileBrowserModel()
     let transferQueue = TransferQueueModel()
+    package let toasts = ToastCenter.shared
     let editorWindows = RemoteEditorWindows()
     package var sidebarVisible = true
     package var zenMode = false
@@ -87,6 +88,7 @@ package final class Workspace {
         self.confirmBusyClose = confirmBusyClose ?? { $0.confirm(count: $1) }
         appearance.theme = settings.theme
         appearance.palette = settings.palette
+        toasts.attach(settings: settings)
         let group = makeGroup()
         let page = makePage(grid: .leaf(group.id), activeGroupId: group.id, root: group.surface)
         pages = [page]

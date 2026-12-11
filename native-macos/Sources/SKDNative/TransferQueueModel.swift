@@ -9,6 +9,7 @@ package final class TransferQueueModel {
 
     private let queue: NativeTransferQueue
     @ObservationIgnored private var revision: UInt64?
+    @ObservationIgnored private var settled: [String: NativeTransferStatus] = [:]
     @ObservationIgnored private var samples: [String: SpeedSample] = [:]
     private(set) var retrying: Set<String> = []
 
@@ -59,6 +60,21 @@ package final class TransferQueueModel {
             return measured
         }
         samples = currentSamples
+        // `onItemSettled` in `src/App.tsx:120-130`: only the browser's own
+        // transfers toast, and only once they reach a final status.
+        let current = Dictionary(snapshot.items.map { ($0.id, $0.status) }, uniquingKeysWith: { _, last in last })
+        for item in snapshot.items where item.source == .browser {
+            guard let previous = settled[item.id], previous != item.status else { continue }
+            switch item.status {
+            case .failed:
+                ToastCenter.shared.error("Transfer failed: \(item.fileName)", description: item.error)
+            case .completed:
+                ToastCenter.shared.success(item.direction == .upload ? "Uploaded \(item.fileName)"
+                                                                    : "Downloaded \(item.fileName)")
+            default: break
+            }
+        }
+        settled = current
     }
 
     package func cancel(_ id: String) {

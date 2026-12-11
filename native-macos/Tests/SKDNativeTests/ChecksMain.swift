@@ -82,6 +82,8 @@ struct Checks {
         print("Passed folder queueing and local terminals that start in the opened folder.")
         try connectionsAndSettingsFollowTauri()
         print("Passed saved connections, tab naming, menu wiring and settings persistence.")
+        try await toastCenterFollowsSonner()
+        print("Passed toast dedupe, expiry, eviction, hover pause and the notifications gate.")
         try terminalBackgroundImageFollowsTauri()
         print("Passed terminal background image persistence, layout and painting.")
     }

@@ -171,7 +171,10 @@ extension Workspace {
 
     /// ⌘S: persists the active remote tab.
     package func saveActiveConnection() {
-        guard let tab = activeTab, !tab.isLocal, let request = tab.request else { return }
+        guard let tab = activeTab, !tab.isLocal, let request = tab.request else {
+            toasts.error("Cannot Save Connection")
+            return
+        }
         let profileId = tab.originalConnectionId ?? request.record?.id ?? tab.id
         var record = connections.connection(id: profileId) ?? request.record ?? ConnectionRecord(
             id: profileId,
@@ -201,6 +204,7 @@ extension Workspace {
         record.hasStoredPrivateKey = secrets[.privateKey] != nil
         record.hasStoredPublicKeyCredentials = secrets[.publicKeyCredentials] != nil
         connections.upsert(record)
+        toasts.success("Connection Saved")
     }
 
     private func hasStoredCredentials(_ record: ConnectionRecord) -> Bool {
@@ -274,7 +278,10 @@ extension Workspace {
     }
 
     package func reconnectTab(id: String) {
-        guard let tab = groups.values.flatMap(\.tabs).first(where: { $0.id == id }) else { return }
+        guard let tab = groups.values.flatMap(\.tabs).first(where: { $0.id == id }) else {
+            toasts.error("Cannot Reconnect")
+            return
+        }
         if tab.filePage != nil {
             startSession(for: tab)
             return

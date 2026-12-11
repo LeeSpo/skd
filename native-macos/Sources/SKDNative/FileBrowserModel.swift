@@ -44,8 +44,8 @@ package final class FileBrowserModel {
     package var sortDirection: SortDirection = .ascending
     package private(set) var isLoading = false
     package private(set) var error: String?
-    /// What the last action did. Toasts are a later phase, so the status bar
-    /// carries the outcome.
+    /// What the last action did, for the status bar. The toasts carry the same
+    /// outcome and disappear on their own.
     package private(set) var message: String?
     package private(set) var tree = FileTreeModel()
     package var directoryOperation: DirectoryOperation?
@@ -382,8 +382,11 @@ package final class FileBrowserModel {
         if failures.isEmpty {
             message = "Deleted \(deleted) item(s)"
         } else {
-            message = "Failed to delete \(failures.count) item(s)"
-            error = failures.prefix(3).joined(separator: "\n")
+            let text = "Failed to delete \(failures.count) item(s)"
+            let detail = failures.prefix(3).joined(separator: "\n")
+            message = text
+            error = detail
+            ToastCenter.shared.error(text, description: detail)
         }
     }
 
@@ -392,7 +395,9 @@ package final class FileBrowserModel {
         let paths = selectedEntries.map(\.path)
         guard !paths.isEmpty else { return }
         clipboard = Clipboard(paths: paths, isCut: false)
-        message = "\(paths.count) item(s) copied to clipboard"
+        let text = "\(paths.count) item(s) copied to clipboard"
+        message = text
+        ToastCenter.shared.success(text)
     }
 
     package func cutSelection() {
@@ -400,7 +405,9 @@ package final class FileBrowserModel {
         let paths = selectedEntries.map(\.path)
         guard !paths.isEmpty else { return }
         clipboard = Clipboard(paths: paths, isCut: true)
-        message = "\(paths.count) item(s) cut to clipboard"
+        let text = "\(paths.count) item(s) cut to clipboard"
+        message = text
+        ToastCenter.shared.success(text)
     }
 
     /// Pastes into the current directory. The clipboard survives a failure so
@@ -428,8 +435,11 @@ package final class FileBrowserModel {
             message = "\(done) item(s) \(verb) successfully"
             self.clipboard = nil
         } else {
-            message = "Failed to paste \(failures.count) item(s)"
-            error = failures.prefix(3).joined(separator: "\n")
+            let text = "Failed to paste \(failures.count) item(s)"
+            let detail = failures.prefix(3).joined(separator: "\n")
+            message = text
+            error = detail
+            ToastCenter.shared.error(text, description: detail)
         }
         await refresh()
     }
@@ -500,7 +510,11 @@ package final class FileBrowserModel {
         } else {
             await upload(urls: entries.map { URL(fileURLWithPath: $0.path) }, source: source, destination: destination)
         }
-        if adapter === sftp, !failed.isEmpty { showError("Could not read \(failed.joined(separator: ", "))") }
+        if adapter === sftp, !failed.isEmpty {
+            let text = "Could not read \(failed.joined(separator: ", "))"
+            showError(text)
+            ToastCenter.shared.error(text)
+        }
     }
 
     package func requestDownload(_ targets: [RemoteEntry], into directory: URL) async {
@@ -535,8 +549,11 @@ package final class FileBrowserModel {
         if failures.isEmpty {
             message = adapter.capabilities.transfer ? "Submitted \(files.count) item(s)" : "Copied \(files.count) item(s)"
         } else {
-            message = "Failed to upload \(failures.count) item(s)"
-            error = failures.prefix(3).joined(separator: "\n")
+            let text = "Failed to upload \(failures.count) item(s)"
+            let detail = failures.prefix(3).joined(separator: "\n")
+            message = text
+            error = detail
+            ToastCenter.shared.error(text, description: detail)
         }
     }
 
@@ -627,7 +644,7 @@ package final class FileBrowserModel {
         await refresh()
     }
 
-    /// The status bar's stand-in for the web version's File Info toast.
+    /// The status bar's File Info line; the web version shows it as a toast.
     package func describe(_ entry: RemoteEntry) {
         message = "File: \(entry.name) · Size: \(entry.isDirectory ? "-" : FileBrowserFormat.size(entry.size))"
             + " · Modified: \(FileBrowserFormat.modified(entry.modifiedUnix))"

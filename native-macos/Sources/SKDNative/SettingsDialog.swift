@@ -661,7 +661,7 @@ package struct SettingsDialog: View {
             section("Notifications", colors, tokens) {
                 toggleRow("Enable Notifications",
                           description: "Show in-app toasts for successes, failures, and other events. Turning this off hides those toasts.",
-                          isOn: .constant(true), disabled: true, colors)
+                          isOn: binding(\.enableNotifications), colors)
             }
             section("Advanced Settings", footer: "Check for new releases.", colors, tokens) {
                 HStack(spacing: 12) {

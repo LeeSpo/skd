@@ -219,7 +219,7 @@ package final class DualPaneModel {
         }
         guard self.generation == generation, status == .connected else { return }
         if files.isEmpty {
-            remote.browser.showError("Select files or folders to transfer.")
+            ToastCenter.shared.warning("Select files or folders to transfer.")
         } else if files.contains(where: \.isDirectory) {
             presentDirectoryOperation(direction: .upload, targets: files, remotePath: destination)
         } else if isFTP {

@@ -36,6 +36,8 @@ const TOKENS = [
   "surface-selected",
   "terminal-bg",
   "destructive",
+  "success",
+  "warning",
 ];
 
 // Every icon the native chrome draws. Add a name here before using it in Swift.

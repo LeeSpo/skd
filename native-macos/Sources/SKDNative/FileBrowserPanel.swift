@@ -443,7 +443,11 @@ struct FileBrowserPanel: View {
         if entries.count == 1, let entry = entries.first {
             Button("Copy Path") {
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(entry.path, forType: .string)
+                if NSPasteboard.general.setString(entry.path, forType: .string) {
+                    ToastCenter.shared.success("Path copied to clipboard")
+                } else {
+                    ToastCenter.shared.error("Failed to copy path to clipboard")
+                }
             }
             Button("File Info") { model.describe(entry) }
             Divider()

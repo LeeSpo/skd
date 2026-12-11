@@ -97,7 +97,10 @@ extension Workspace {
     /// source last reported, else the one it started in; a remote pane reuses
     /// the source's request, so it connects without asking again.
     package func split(right: Bool) {
-        guard let tab = activeTab, tab.filePage == nil, let copy = makeDuplicate(of: tab) else { return }
+        guard let tab = activeTab, tab.filePage == nil, let copy = makeDuplicate(of: tab) else {
+            toasts.error("Cannot Split Pane")
+            return
+        }
         let page = activePage
         let group = activeGroup
         let fresh = makeGroup()

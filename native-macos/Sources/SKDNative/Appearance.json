@@ -21,7 +21,9 @@
         "surface-hover": "#e8e8e8",
         "surface-selected": "var(--system-accent, #007aff)",
         "terminal-bg": "#ffffff",
-        "destructive": "#b3261e"
+        "destructive": "#b3261e",
+        "success": "#146c2e",
+        "warning": "#8a5300"
       },
       "dark": {
         "background": "#1e1e1e",
@@ -43,7 +45,9 @@
         "surface-hover": "#303030",
         "surface-selected": "var(--system-accent, #0a84ff)",
         "terminal-bg": "#1e1e1e",
-        "destructive": "#ff7b72"
+        "destructive": "#ff7b72",
+        "success": "#32d74b",
+        "warning": "#ffb340"
       },
       "terminal": "vs-code-dark"
     },
@@ -68,7 +72,9 @@
         "surface-hover": "#ededf0",
         "surface-selected": "#dce8f8",
         "terminal-bg": "#ffffff",
-        "destructive": "#b92723"
+        "destructive": "#b92723",
+        "success": "#197447",
+        "warning": "#855600"
       },
       "dark": {
         "background": "#181818",
@@ -90,7 +96,9 @@
         "surface-hover": "#2a2a2a",
         "surface-selected": "#343434",
         "terminal-bg": "#181818",
-        "destructive": "#ff7b91"
+        "destructive": "#ff7b91",
+        "success": "#89c49a",
+        "warning": "#f1b467"
       },
       "terminal": "one-dark"
     },
@@ -115,7 +123,9 @@
         "surface-hover": "#ededf0",
         "surface-selected": "#dce8f8",
         "terminal-bg": "#ffffff",
-        "destructive": "#b92723"
+        "destructive": "#b92723",
+        "success": "#197447",
+        "warning": "#855600"
       },
       "dark": {
         "background": "#10151e",
@@ -137,7 +147,9 @@
         "surface-hover": "#283445",
         "surface-selected": "#2a3e59",
         "terminal-bg": "#050b16",
-        "destructive": "#f5989f"
+        "destructive": "#f5989f",
+        "success": "#57c99a",
+        "warning": "#e5b567"
       },
       "terminal": "tokyo-night"
     },
@@ -162,7 +174,9 @@
         "surface-hover": "#ededf0",
         "surface-selected": "#dce8f8",
         "terminal-bg": "#ffffff",
-        "destructive": "#b92723"
+        "destructive": "#b92723",
+        "success": "#197447",
+        "warning": "#855600"
       },
       "dark": {
         "background": "#20262f",
@@ -184,7 +198,9 @@
         "surface-hover": "#374251",
         "surface-selected": "#354c5b",
         "terminal-bg": "#1c222a",
-        "destructive": "#f6a5ab"
+        "destructive": "#f6a5ab",
+        "success": "#61cfa2",
+        "warning": "#e5b567"
       },
       "terminal": "nord"
     },
@@ -209,7 +225,9 @@
         "surface-hover": "#e8e8ed",
         "surface-selected": "#c8e0ff",
         "terminal-bg": "#ffffff",
-        "destructive": "#b92723"
+        "destructive": "#b92723",
+        "success": "#12663d",
+        "warning": "#805200"
       },
       "dark": {
         "background": "#1c1c1e",
@@ -231,7 +249,9 @@
         "surface-hover": "#343437",
         "surface-selected": "#163d66",
         "terminal-bg": "#161618",
-        "destructive": "#ff8a84"
+        "destructive": "#ff8a84",
+        "success": "#44d17a",
+        "warning": "#ffb340"
       },
       "terminal": "vs-code-dark"
     }

@@ -141,12 +141,16 @@ struct ComposePane: View {
 
     private func handleSend() {
         guard isConnected else {
-            sendError = "Terminal is not connected"
+            let text = "Terminal is not connected"
+            sendError = text
+            ToastCenter.shared.error(text)
             return
         }
         guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard sendToTerminal(draft) else {
-            sendError = "Failed to send commands to terminal"
+            let text = "Failed to send commands to terminal"
+            sendError = text
+            ToastCenter.shared.error(text)
             return
         }
         sendError = nil

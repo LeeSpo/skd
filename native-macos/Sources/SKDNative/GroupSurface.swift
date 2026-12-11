@@ -132,7 +132,12 @@ package final class GroupSurface: NSView {
             },
             onOpenSettings: { [weak workspace] in workspace?.settingsOpen = true },
             onQuickConnect: { [weak workspace] id in
-                guard let workspace, let record = workspace.connections.connection(id: id) else { return }
+                guard let workspace else { return }
+                guard let record = workspace.connections.connection(id: id) else {
+                    workspace.toasts.error("Connection Not Found",
+                                           description: "The connection could not be found. It may have been deleted.")
+                    return
+                }
                 workspace.activateGroup(groupId)
                 workspace.connect(record)
             }))

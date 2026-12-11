@@ -110,12 +110,12 @@ private struct ConnectionProgressSegment: View {
 
 /// `Loader2 animate-spin` — one turn per second.
 @MainActor
-private struct ConnectionProgressSpinner: View {
+package struct ConnectionProgressSpinner: View {
     let tint: Color
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
+    package var body: some View {
         let icon = ChromeIcon.loader.view(size: 14)
         TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { context in
             let turns = context.date.timeIntervalSinceReferenceDate

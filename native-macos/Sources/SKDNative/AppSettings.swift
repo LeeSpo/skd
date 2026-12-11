@@ -33,6 +33,7 @@ enum AppSettingsDefaults {
     static let bottomPanelSize: Double = 30
     static let rightPanelVisible = false
     static let rightPanelWidthRange: ClosedRange<Double> = 240...360
+    static let enableNotifications = true
 
     // Bounds of the controls in `src/components/settings-modal.tsx`.
     static let fontSizeRange: ClosedRange<Double> = 8...32
@@ -98,6 +99,8 @@ package final class AppSettings {
     /// `skd-compose-clear-after-send` in `localStorage`. It is not a dialog
     /// field, so the settings draft and Reset to Defaults leave it alone.
     package var composeClearAfterSend = false
+    /// `enableNotifications` in `src/components/ui/sonner.tsx`.
+    package var enableNotifications = AppSettingsDefaults.enableNotifications
 
     @ObservationIgnored private let directory: URL
     /// What `terminal-background-image` held the last time it was read or
@@ -142,6 +145,7 @@ package final class AppSettings {
         nextTabShortcut = other.nextTabShortcut
         previousTabShortcut = other.previousTabShortcut
         editorOptions = other.editorOptions
+        enableNotifications = other.enableNotifications
         // Panel geometry is deliberately left out: it is not a dialog field, and
         // a draft that predates a resize would otherwise put the panel back.
     }
@@ -185,6 +189,7 @@ package final class AppSettings {
             "bottomPanelSize": bottomPanelSize,
             "rightPanelVisible": rightPanelVisible,
             "composeClearAfterSend": composeClearAfterSend,
+            "enableNotifications": enableNotifications,
             "monitorPanels": monitorPanels.map(\.rawValue).sorted(),
         ]
         if let fontFamily { payload["fontFamily"] = fontFamily }
@@ -249,6 +254,7 @@ package final class AppSettings {
         rightPanelWidth = nil
         monitorPanels = [.overview]
         editorOptions = EditorOptions()
+        enableNotifications = AppSettingsDefaults.enableNotifications
     }
 
     private func load() {
@@ -318,6 +324,7 @@ package final class AppSettings {
         }
         if let value = Self.boolean(json["rightPanelVisible"]) { rightPanelVisible = value }
         if let value = Self.boolean(json["composeClearAfterSend"]) { composeClearAfterSend = value }
+        if let value = Self.boolean(json["enableNotifications"]) { enableNotifications = value }
         if let value = Self.number(json["rightPanelWidth"]) {
             rightPanelWidth = Self.clamp(value, AppSettingsDefaults.rightPanelWidthRange)
         }

@@ -13,6 +13,9 @@ package struct WorkspaceChrome: View {
         self.workspace = workspace
     }
 
+    /// The toolbar is 44pt tall, so the stack starts just below it.
+    private static let toastTopInset: CGFloat = 52
+
     private var showsSidebar: Bool { workspace.sidebarVisible && !workspace.zenMode }
 
     package var body: some View {
@@ -53,6 +56,13 @@ package struct WorkspaceChrome: View {
                 }
             }
             .overlay { overlays(colors) }
+            .overlay(alignment: .topTrailing) {
+                if workspace.settings.enableNotifications {
+                    ToastStackView(center: workspace.toasts, colors: colors)
+                        .padding(.top, Self.toastTopInset)
+                        .padding(.trailing, 12)
+                }
+            }
         }
         .font(Typography.Token.body.font)
         .foregroundStyle(colors.foreground)

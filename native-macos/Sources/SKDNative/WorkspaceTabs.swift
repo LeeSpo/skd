@@ -19,14 +19,20 @@ extension Workspace {
     }
 
     package func duplicateActiveTab() {
-        guard let tab = activeTab else { return }
+        guard let tab = activeTab else {
+            toasts.error("Cannot Duplicate Tab")
+            return
+        }
         duplicateTab(id: tab.id)
     }
 
     package func duplicateTab(id: String) {
         guard let tab = groups.values.flatMap(\.tabs).first(where: { $0.id == id }),
               let group = groups.values.first(where: { $0.tabs.contains { $0.id == id } }),
-              let copy = makeDuplicate(of: tab) else { return }
+              let copy = makeDuplicate(of: tab) else {
+            toasts.error("Cannot Duplicate Tab")
+            return
+        }
         group.tabs.append(copy)
         group.activeTabId = copy.id
         observe(copy)

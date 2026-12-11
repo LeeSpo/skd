@@ -338,10 +338,15 @@ package final class DirectoryOperation: Identifiable {
     private func finish(with error: Error) {
         if cancellationRequested || error is CancellationError {
             phase = .cancelled
-        } else {
-            failures.append(sshMessage(error))
-            phase = .failed
+            return
         }
+        let text = sshMessage(error)
+        let wasRunning = phase == .running
+        failures.append(text)
+        phase = .failed
+        ToastCenter.shared.error(wasRunning ? "Transfer Failed"
+                                            : (isSync ? "Could Not Compare Folders" : "Could Not Scan Folders"),
+                                description: text)
     }
 
     private static func directoryPath(_ path: String) -> String {
