@@ -6,6 +6,8 @@ import SKDNative
 struct Checks {
     @MainActor static func main() async throws {
         _ = NSApplication.shared
+        try await terminalOutputCopiesToThePasteboard()
+        print("Passed OSC 52 clipboard writes, target filtering and read protection.")
         try terminalDragSelectsText()
         print("Passed terminal text selection in a window with background dragging.")
         try await workspaceBottomPanelResizesBelowTerminal()

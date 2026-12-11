@@ -142,12 +142,24 @@ package final class Pane {
     private static let maxAutoReconnectAttempts = 5
     private var input = Data()
     private var resize: GridSize?
-    private let delegate = PaneTerminalDelegate()
+    private let delegate: PaneTerminalDelegate
+    @ObservationIgnored private var clipboardObservation: TerminalOscObservation?
 
-    package init() {
+    package init(terminalPasteboard: NSPasteboard = .general) {
+        delegate = PaneTerminalDelegate(pasteboard: terminalPasteboard)
         terminal.pane = self
         delegate.pane = self
         terminal.terminalDelegate = delegate
+        // SwiftTerm's clipboard delegate receives only decoded bytes. Observe
+        // the original OSC 52 parameters so we can honor the target selection.
+        clipboardObservation = terminal.observeOscEvents(codes: [52]) { [weak delegate] event in
+            let payload = event.payload
+            guard let separator = payload.firstIndex(of: UInt8(ascii: ";")),
+                  payload[..<separator].allSatisfy({ "cps".utf8.contains($0) }),
+                  let bytes = Data(base64Encoded: Data(payload[(separator + 1)...])),
+                  let text = String(data: bytes, encoding: .utf8) else { return }
+            DispatchQueue.main.async { delegate?.copyTerminalText(text) }
+        }
         terminal.changeScrollback(10_000)
     }
 
@@ -610,6 +622,11 @@ final class PaneKeyboardInteractiveObserver: NativeKeyboardInteractiveObserver,
 @MainActor
 private final class PaneTerminalDelegate: TerminalViewDelegate {
     weak var pane: Pane?
+    private let pasteboard: NSPasteboard
+
+    init(pasteboard: NSPasteboard) {
+        self.pasteboard = pasteboard
+    }
 
     func send(source: TerminalView, data: ArraySlice<UInt8>) { pane?.enqueue(data) }
     func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
@@ -626,15 +643,11 @@ private final class PaneTerminalDelegate: TerminalViewDelegate {
     /// `src/lib/terminal-clipboard.ts`.
     func clipboardRead(source: TerminalView) -> Data? { nil }
 
-    /// Accepts only the default and the common X11 targets, `^[cps]*$` there.
-    /// SwiftTerm hands the decoded payload over without the OSC 52 selection
-    /// characters, so the test runs on the payload itself. Anything else is
-    /// ignored, and ordinary ⌘C / ⌘V keep using SwiftTerm's own pasteboard.
-    func clipboardCopy(source: TerminalView, content: Data) {
-        guard let text = String(data: content, encoding: .utf8),
-              text.allSatisfy({ $0 == "c" || $0 == "p" || $0 == "s" }) else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+    func copyTerminalText(_ text: String) {
+        pasteboard.clearContents()
+        if !pasteboard.setString(text, forType: .string) {
+            ToastCenter.shared.error("Failed to copy to clipboard", id: "terminal-clipboard-write")
+        }
     }
     func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {}
 }
