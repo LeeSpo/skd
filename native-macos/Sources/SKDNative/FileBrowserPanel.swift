@@ -3,6 +3,33 @@ import CoreTransferable
 import SwiftUI
 import UniformTypeIdentifiers
 
+private struct Crumb: Identifiable, Hashable {
+    let path: String
+    let name: String
+    var id: String { path }
+}
+
+private enum CrumbItem: Identifiable, Hashable {
+    case segment(Crumb)
+    case ellipsis(target: String)
+
+    var id: String { target }
+
+    var target: String {
+        switch self {
+        case .segment(let crumb): crumb.path
+        case .ellipsis(let target): target
+        }
+    }
+
+    var name: String {
+        switch self {
+        case .segment(let crumb): crumb.name
+        case .ellipsis: "…"
+        }
+    }
+}
+
 /// The bottom panel's file browser. `IntegratedFileBrowser` in
 /// `src/components/integrated-file-browser.tsx` is the behaviour this mirrors.
 @MainActor
@@ -27,9 +54,11 @@ struct FileBrowserPanel: View {
 
     @State private var sortOrder: [KeyPathComparator<RemoteEntry>] = []
     @State private var pathDraft = ""
+    @State private var pathEditing = false
     @State private var deleteTargets: [RemoteEntry] = []
     @State private var prompt: Prompt?
     @FocusState private var editing: Bool
+    @FocusState private var pathFieldFocused: Bool
     @FocusState private var listFocused: Bool
 
     private enum Prompt: String, Identifiable {
@@ -59,8 +88,13 @@ struct FileBrowserPanel: View {
         .task(id: model.capabilities.transfer) {
             if model.capabilities.transfer { await transferQueue?.poll() }
         }
-        .onAppear { pathDraft = model.currentPath }
+        .onAppear {
+            pathDraft = model.currentPath
+            pathEditing = false
+            if sortOrder.isEmpty { sortOrder = comparator(for: model.sortField) }
+        }
         .onChange(of: model.currentPath) { _, path in pathDraft = path }
+        .onChange(of: model.isAttached) { _, _ in closePathEditor() }
         .onChange(of: model.transferSubmissionError) { _, error in
             if let error { transferQueue?.report(error) }
         }
@@ -75,6 +109,13 @@ struct FileBrowserPanel: View {
         }
         .onChange(of: editing) { _, focused in
             if focused { filePanel?.onFocus() }
+        }
+        .onChange(of: pathFieldFocused) { _, focused in
+            if focused {
+                filePanel?.onFocus()
+            } else if pathEditing {
+                closePathEditor()
+            }
         }
         .onKeyPress { handle($0) }
         .alert(deleteTitle, isPresented: deleteBinding, presenting: deleteTargets) { targets in
@@ -135,15 +176,7 @@ struct FileBrowserPanel: View {
             iconButton("Forward", .arrowRight, disabled: !model.canGoForward) {
                 Task { await model.goForward() }
             }
-            TextField("", text: $pathDraft)
-                .textFieldStyle(.plain)
-                .font(Typography.Token.denseMono.font)
-                .padding(.horizontal, 6)
-                .frame(height: 22)
-                .background(colors.foreground.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
-                .focused($editing)
-                .onSubmit { Task { await model.navigate(to: pathDraft) } }
-                .accessibilityLabel("Path")
+            pathBar
             if filePanel == nil {
                 iconButton(model.followTerminalCwd ? "Stop following terminal directory"
                             : "Follow terminal directory", .locateFixed,
@@ -156,11 +189,10 @@ struct FileBrowserPanel: View {
                 Menu {
                     Button("Upload files") { chooseUpload(folders: false) }
                     Button("Upload folder") { chooseUpload(folders: true) }
-                } label: { ChromeIcon.upload.menuView(size: 15) }
-                .menuStyle(.borderlessButton)
+                } label: { ChromeIcon.upload.menuView(size: 14) }
+                .menuStyle(.button)
+                .buttonStyle(ChromeButtonStyle(colors: colors, box: 28, selected: false))
                 .menuIndicator(.hidden)
-                .foregroundStyle(colors.muted)
-                .frame(width: 26, height: 22)
                 .accessibilityLabel("Upload")
                 .help("Upload")
             }
@@ -186,11 +218,10 @@ struct FileBrowserPanel: View {
                 }
                 Button("Clear Selection") { model.clearSelection() }
                     .disabled(model.selection.isEmpty)
-            } label: { ChromeIcon.more.menuView(size: 15) }
-            .menuStyle(.borderlessButton)
+            } label: { ChromeIcon.more.menuView(size: 14) }
+            .menuStyle(.button)
+            .buttonStyle(ChromeButtonStyle(colors: colors, box: 28, selected: false))
             .menuIndicator(.hidden)
-            .foregroundStyle(colors.muted)
-            .frame(width: 26, height: 22)
             .accessibilityLabel("More file actions")
             .help("More file actions")
         }
@@ -198,6 +229,119 @@ struct FileBrowserPanel: View {
         .frame(height: 32)
         .background(colors.panelToolbar)
         .overlay(alignment: .bottom) { hairline }
+    }
+
+    private var pathBar: some View {
+        HStack(spacing: 4) {
+            if pathEditing {
+                pathField
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    crumbRow(crumbs.map(CrumbItem.segment))
+                    crumbRow(tailItems(keeping: 3))
+                    crumbRow(tailItems(keeping: 1))
+                }
+                pathFiller
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: 22)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Path")
+    }
+
+    private var pathField: some View {
+        TextField("", text: $pathDraft)
+            .textFieldStyle(.plain)
+            .font(Typography.Token.denseMono.font)
+            .padding(.horizontal, 6)
+            .frame(height: 22)
+            .background(colors.foreground.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+            .focused($pathFieldFocused)
+            .onAppear { pathFieldFocused = true }
+            .onSubmit { commitPathEdit() }
+            .onExitCommand { closePathEditor(restoreListFocus: true) }
+            .accessibilityLabel("Path")
+    }
+
+    private var pathFiller: some View {
+        Button { beginPathEdit() } label: {
+            SwiftUI.Color.clear
+                .frame(maxWidth: .infinity, minHeight: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Type a path")
+        .help("Type a path")
+    }
+
+    private func crumbRow(_ items: [CrumbItem]) -> some View {
+        HStack(spacing: 2) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                if index > 0 {
+                    ChromeIcon.chevronRight.view(size: 9)
+                        .foregroundStyle(colors.muted.opacity(0.6))
+                }
+                crumbButton(item, isLast: index == items.count - 1)
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func crumbButton(_ item: CrumbItem, isLast: Bool) -> some View {
+        Button { Task { await model.navigate(to: item.target) } } label: {
+            Text(item.name)
+                .font(isLast ? Typography.Token.denseSemibold.font : Typography.Token.dense.font)
+                .foregroundStyle(isLast ? colors.foreground : colors.muted)
+                .lineLimit(1)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(item.name)
+        .accessibilityHint("Go to \(item.target)")
+        .help(item.target)
+    }
+
+    private var crumbs: [Crumb] {
+        let path = model.currentPath
+        guard path.hasPrefix("/") else { return [Crumb(path: path, name: path)] }
+        var result = [Crumb(path: "/", name: "/")]
+        var current = ""
+        for component in path.split(separator: "/") {
+            current += "/\(component)"
+            result.append(Crumb(path: current, name: String(component)))
+        }
+        return result
+    }
+
+    /// Every collapsed ancestor stays one click away: `…` goes to the parent of
+    /// the first kept crumb, and from there the user can walk up again.
+    private func tailItems(keeping count: Int) -> [CrumbItem] {
+        let all = crumbs
+        guard all.count > count + 1 else { return all.map(CrumbItem.segment) }
+        let tail = Array(all.suffix(count))
+        return [.ellipsis(target: RemotePath.parent(of: tail[0].path))] + tail.map(CrumbItem.segment)
+    }
+
+    private func beginPathEdit() {
+        guard model.renaming == nil else { return }
+        pathDraft = model.currentPath
+        pathEditing = true
+    }
+
+    private func commitPathEdit() {
+        let target = pathDraft
+        closePathEditor(restoreListFocus: true)
+        Task { await model.navigate(to: target) }
+    }
+
+    private func closePathEditor(restoreListFocus: Bool = false) {
+        pathDraft = model.currentPath
+        pathEditing = false
+        pathFieldFocused = false
+        if restoreListFocus { Task { @MainActor in listFocused = true } }
     }
 
     private var searchRow: some View {
@@ -269,6 +413,10 @@ struct FileBrowserPanel: View {
 
     private var hairline: some View { Rectangle().fill(colors.hairline).frame(height: 1) }
 
+    /// Finder dims everything but the name so the name column carries the row.
+    private var secondaryCell: SwiftUI.Color { colors.muted }
+    private var placeholderCell: SwiftUI.Color { colors.muted.opacity(0.55) }
+
     // MARK: - Content
 
     private var content: some View {
@@ -320,28 +468,36 @@ struct FileBrowserPanel: View {
                 TableColumn("Size", value: \.size) { entry in
                     Text(entry.isDirectory ? "-" : FileBrowserFormat.size(entry.size))
                         .monospacedDigit()
+                        .foregroundStyle(entry.isDirectory ? placeholderCell : secondaryCell)
                 }
                 .width(min: 60, ideal: 80)
             }
             if showsModified {
                 TableColumn("Modified", value: \.sortableModified) { entry in
                     Text(FileBrowserFormat.modified(entry.modifiedUnix))
+                        .foregroundStyle(entry.modifiedUnix == nil ? placeholderCell : secondaryCell)
                 }
                 .width(min: 100, ideal: 140)
             }
             if model.capabilities.permissions && showsPermissions {
                 TableColumn("Permissions", value: \.sortablePermissions) { entry in
-                    Text(entry.permissions ?? "-").monospaced()
+                    Text(entry.permissions ?? "-")
+                        .monospaced()
+                        .foregroundStyle(entry.permissions == nil ? placeholderCell : secondaryCell)
                 }
                 .width(min: 80, ideal: 100)
             }
             if model.capabilities.owner && showsOwner {
                 TableColumn("Owner", value: \.sortableOwner) { entry in
                     Text(entry.owner ?? "-")
+                        .foregroundStyle(entry.owner == nil ? placeholderCell : secondaryCell)
                 }
                 .width(min: 80, ideal: 110)
             }
         }
+        .alternatingRowBackgrounds(.disabled)
+        .scrollContentBackground(.hidden)
+        .background(SwiftUI.Color(nsColor: colors.background))
         .contextMenu(forSelectionType: String.self) { ids in rowMenu(ids) } primaryAction: { ids in
             open(ids)
         }
@@ -397,9 +553,50 @@ struct FileBrowserPanel: View {
 
     private func fileName(_ entry: RemoteEntry) -> some View {
         HStack(spacing: 6) {
-            (entry.isDirectory ? ChromeIcon.folder : ChromeIcon.fileText).view(size: 14)
-                .foregroundStyle(colors.muted)
-            Text(entry.name).lineLimit(1)
+            entryIcon(entry)
+            Text(entry.name).lineLimit(1).foregroundStyle(colors.foreground)
+        }
+    }
+
+    private func entryIcon(_ entry: RemoteEntry) -> some View {
+        Image(systemName: symbol(for: entry))
+            .foregroundStyle(entry.isDirectory ? SwiftUI.Color(nsColor: .systemBlue) : colors.muted)
+            .frame(width: 16, height: 16)
+            .overlay(alignment: .bottomTrailing) {
+                if entry.isSymlink {
+                    Image(systemName: "arrow.up.right")
+                        .font(Typography.Token.glyphSmall.font)
+                        .foregroundStyle(colors.foreground)
+                        .offset(x: 2, y: 1)
+                }
+            }
+            .accessibilityHidden(true)
+    }
+
+    private func symbol(for entry: RemoteEntry) -> String {
+        if entry.isDirectory { return "folder.fill" }
+        switch entry.name.lowercased().split(separator: ".").last.map(String.init) ?? "" {
+        case "png", "jpg", "jpeg", "gif", "heic", "tiff", "bmp", "webp", "svg", "ico":
+            return "photo"
+        case "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "dmg", "pkg":
+            return "archivebox"
+        case "mov", "mp4", "mkv", "avi", "wmv", "m4v":
+            return "film"
+        case "mp3", "wav", "aiff", "m4a", "flac", "ogg":
+            return "music.note"
+        case "swift", "m", "mm", "c", "h", "cpp", "ts", "js", "jsx", "tsx", "py", "rb", "go", "rs",
+             "java", "kt", "sh", "zsh", "pl", "lua", "php", "sql":
+            return "curlybraces"
+        case "json", "yaml", "yml", "toml", "xml", "csv", "tsv", "plist":
+            return "tablecells"
+        case "pdf":
+            return "doc.richtext"
+        case "app":
+            return "app.badge"
+        case "txt", "md", "markdown", "rst", "log", "conf", "ini", "cfg":
+            return "doc.text"
+        default:
+            return "doc"
         }
     }
 
@@ -491,9 +688,23 @@ struct FileBrowserPanel: View {
         return nil
     }
 
+    /// `sortOrder` only drives the header indicator and click channel — `visibleEntries`
+    /// sorts by the model. Seeding it from the model puts the indicator on the header
+    /// that is already sorting the list.
+    private func comparator(for field: FileBrowserModel.SortField) -> [KeyPathComparator<RemoteEntry>] {
+        let order: SortOrder = model.sortDirection == .ascending ? .forward : .reverse
+        switch field {
+        case .name: return [KeyPathComparator(\RemoteEntry.name, order: order)]
+        case .size: return [KeyPathComparator(\RemoteEntry.size, order: order)]
+        case .modified: return [KeyPathComparator(\RemoteEntry.sortableModified, order: order)]
+        case .permissions: return [KeyPathComparator(\RemoteEntry.sortablePermissions, order: order)]
+        case .owner: return [KeyPathComparator(\RemoteEntry.sortableOwner, order: order)]
+        }
+    }
+
     private func handle(_ press: KeyPress) -> KeyPress.Result {
         // The rename and path fields own every key while one of them has focus.
-        guard model.renaming == nil, !editing else { return .ignored }
+        guard model.renaming == nil, !editing, !pathFieldFocused else { return .ignored }
         if press.modifiers.contains(.command) {
             switch press.characters.lowercased() {
             case "a": model.selectAll(); return .handled
@@ -569,12 +780,8 @@ struct FileBrowserPanel: View {
 
     private func iconButton(_ title: String, _ icon: ChromeIcon, selected: Bool = false,
                             disabled: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) { icon.view(size: 15) }
-            .buttonStyle(.plain)
-            .foregroundStyle(selected ? colors.foreground : colors.muted)
-            .frame(width: 26, height: 22)
-            .background(selected ? colors.foreground.opacity(0.10) : SwiftUI.Color.clear,
-                        in: RoundedRectangle(cornerRadius: 5))
+        Button(action: action) { icon.view(size: 14) }
+            .buttonStyle(ChromeButtonStyle(colors: colors, box: 28, selected: selected))
             .disabled(disabled)
             .opacity(disabled ? 0.4 : 1)
             .accessibilityLabel(title)
