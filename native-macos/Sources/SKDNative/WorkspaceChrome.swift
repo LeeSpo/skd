@@ -422,7 +422,7 @@ private struct BottomPanelFrame: View {
 
     private var pane: Pane? { workspace.activePane }
     private var sizing: BottomPanelSizing {
-        BottomPanelSizing(available: available - Self.handleHeight, savedSize: workspace.settings.bottomPanelSize)
+        BottomPanelSizing(available: available, savedSize: workspace.settings.bottomPanelSize)
     }
 
     /// Changes whenever the browser has to look at another filesystem.
@@ -432,40 +432,40 @@ private struct BottomPanelFrame: View {
     }
 
     private static let headerHeight: CGFloat = 40
-    private static let handleHeight: CGFloat = 16
+    /// Tauri's `after:h-4` hit area, centred on the panel's top edge. The
+    /// divider itself takes no layout space, so the panels sit flush.
+    private static let hitHeight: CGFloat = 16
 
     var body: some View {
         let panelHeight = sizing.height(translation: translation)
         let contentHeight = max(0, panelHeight - Self.headerHeight)
         VStack(spacing: 0) {
-            handle
-            VStack(spacing: 0) {
-                header
-                Group {
-                    if workspace.bottomPanelTab == .fileBrowser {
-                        FileBrowserPanel(model: workspace.fileBrowser, transferQueue: workspace.transferQueue,
-                                         colors: colors, availableHeight: contentHeight,
-                                         title: title(of: .fileBrowser), showsHeader: false,
-                                         transferSession: { workspace.transferSession(for: $0) },
-                                         onOpenLog: { workspace.openInLogMonitor($0, from: $1) },
-                                         onOpenRemoteFile: { workspace.openRemoteFile($0, from: $1, mode: $2) })
-                    } else if let tab = workspace.activeTab, let pane {
-                        ComposePane(connectionId: tab.id, isConnected: pane.connected,
-                                    drafts: workspace.composeDrafts, settings: workspace.settings,
-                                    colors: colors, sendToTerminal: { workspace.sendToActiveTerminal($0) })
-                            .id(tab.id)
-                    } else {
-                        Text("Select a terminal tab to compose commands")
-                            .font(.callout)
-                            .foregroundStyle(colors.muted)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
+            header
+            Group {
+                if workspace.bottomPanelTab == .fileBrowser {
+                    FileBrowserPanel(model: workspace.fileBrowser, transferQueue: workspace.transferQueue,
+                                     colors: colors, availableHeight: contentHeight,
+                                     title: title(of: .fileBrowser), showsHeader: false,
+                                     transferSession: { workspace.transferSession(for: $0) },
+                                     onOpenLog: { workspace.openInLogMonitor($0, from: $1) },
+                                     onOpenRemoteFile: { workspace.openRemoteFile($0, from: $1, mode: $2) })
+                } else if let tab = workspace.activeTab, let pane {
+                    ComposePane(connectionId: tab.id, isConnected: pane.connected,
+                                drafts: workspace.composeDrafts, settings: workspace.settings,
+                                colors: colors, sendToTerminal: { workspace.sendToActiveTerminal($0) })
+                        .id(tab.id)
+                } else {
+                    Text("Select a terminal tab to compose commands")
+                        .font(.callout)
+                        .foregroundStyle(colors.muted)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(height: contentHeight)
             }
-            .frame(height: panelHeight, alignment: .top)
-            .clipped()
+            .frame(height: contentHeight)
         }
+        .frame(height: panelHeight, alignment: .top)
+        .clipped()
+        .overlay(alignment: .top) { handle }
         .task(id: sessionKey) { await attach() }
         .onChange(of: pane?.currentDirectory) { _, directory in
             guard let directory else { return }
@@ -508,15 +508,16 @@ private struct BottomPanelFrame: View {
     private var handle: some View {
         BottomPanelResizeHandle(onDrag: { translation = $0 }, onEnd: finishResize)
             .frame(maxWidth: .infinity)
-            .frame(height: Self.handleHeight)
-            .background(Color(nsColor: colors.background))
-            .overlay(alignment: .top) {
+            .frame(height: Self.hitHeight)
+            .overlay {
                 Rectangle()
-                    .fill(isHoveringHandle || translation != 0 ? Color(nsColor: colors.primary) : colors.hairline)
+                    .fill(isHoveringHandle || translation != 0 ? Color(nsColor: colors.primary)
+                          : Color(nsColor: colors.panelBorder))
                     .frame(height: 1)
                     .allowsHitTesting(false)
             }
             .onHover { isHoveringHandle = $0 }
+            .padding(.top, -Self.hitHeight / 2)
     }
 
     private func finishResize(_ translation: CGFloat) {
