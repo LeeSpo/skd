@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 import SwiftTerm
 import SwiftUI
 import SKDNative
@@ -121,6 +122,7 @@ func localSplitStartsInTheCurrentDirectoryAndTakesFocus() async throws {
         String(decoding: newPane.terminal.getBufferAsData(), as: UTF8.self)
             .replacingOccurrences(of: "\n", with: "").contains(targetPath)
     }
+    try await waitFor("The split shell was still running pwd") { !newPane.isCommandRunning }
 
     try expect(workspace.closeActiveTab() && workspace.activePane === original
                && window.firstResponder === original.terminal,
@@ -164,17 +166,29 @@ func busyTerminalSessionsRequireConfirmation() async throws {
 
     let ssh = try unwrap(workspace.activeTab, "SSH did not create a tab")
     let pane = try unwrap(ssh.pane, "SSH did not create a terminal")
+    let shellPromptCount = OSAllocatedUnfairLock(initialState: 0)
+    let promptObservation = pane.terminal.observeOscEvents(codes: [633]) { event in
+        if event.payload.elementsEqual("A".utf8) {
+            shellPromptCount.withLock { $0 += 1 }
+        }
+    }
+    defer { promptObservation.cancel() }
     let delegate = AppDelegate(workspace: workspace)
     let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     try await waitFor("The SSH terminal did not connect") { workspace.activeTab?.status == .connected }
+    try await waitFor("The real SSH shell emitted no initial prompt event") { shellPromptCount.withLock { $0 > 0 } }
+    let initialPromptCount = shellPromptCount.withLock { $0 }
     try expect(workspace.sendToActiveTerminal("sleep 2"), "The SSH terminal did not accept input")
     try await waitFor("The real SSH shell emitted no command-start event") { pane.isCommandRunning }
     try expect(!delegate.windowShouldClose(window) && workspace.activeTab?.id == ssh.id,
                "Cancelling a red-button close must retain the active tab and window")
     try expect(prompts.count == 1 && prompts.last?.0 == .closeTabs && prompts.last?.1 == 1,
                "Closing a busy tab must ask once")
-    try await waitFor("The real SSH shell emitted no command-finish event") { !pane.isCommandRunning }
+    // The shell can emit a prompt event after reporting command completion.
+    try await waitFor("The real SSH shell did not return to its prompt") {
+        !pane.isCommandRunning && shellPromptCount.withLock { $0 > initialPromptCount }
+    }
 
     pane.terminal.feed(text: "\u{1b}]63")
     pane.terminal.feed(text: "3;C\u{1b}\\")

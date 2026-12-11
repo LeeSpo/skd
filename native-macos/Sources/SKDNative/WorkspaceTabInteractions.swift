@@ -1,6 +1,109 @@
 import AppKit
 import SwiftUI
 
+@MainActor
+final class WorkspaceTabDragState {
+    fileprivate var payload: TabDragPayload?
+    fileprivate let titlebarTabs = NSHashTable<TabDragSourceView>.weakObjects()
+    fileprivate weak var dropLabel: TabDragSourceView?
+    fileprivate weak var dropSurface: GroupSurface?
+}
+
+extension Workspace {
+    private enum TabDropTarget {
+        case titlebar(TabDragSourceView, index: Int, before: Bool)
+        case pane(GroupSurface, TabDropZone)
+    }
+
+    func registerTitlebarTab(_ label: TabDragSourceView) {
+        tabDragState.titlebarTabs.add(label)
+    }
+
+    package func beginTabDrag(_ payload: TabDragPayload) {
+        cancelTabDrag()
+        tabDragState.payload = payload
+    }
+
+    func previewTabDrop(at point: CGPoint) {
+        switch tabDropTarget(at: point) {
+        case let .titlebar(label, _, before):
+            if tabDragState.dropLabel !== label { tabDragState.dropLabel?.insertBefore = nil }
+            label.insertBefore = before
+            tabDragState.dropLabel = label
+            tabDragState.dropSurface?.showTabDrop(nil)
+            tabDragState.dropSurface = nil
+        case let .pane(surface, zone):
+            if tabDragState.dropSurface !== surface { tabDragState.dropSurface?.showTabDrop(nil) }
+            surface.showTabDrop(zone)
+            tabDragState.dropSurface = surface
+            tabDragState.dropLabel?.insertBefore = nil
+            tabDragState.dropLabel = nil
+        case nil:
+            clearTabDropPreview()
+        }
+    }
+
+    @discardableResult
+    package func cancelTabDrag() -> Bool {
+        guard tabDragState.payload != nil else { return false }
+        clearTabDropPreview()
+        tabDragState.payload = nil
+        return true
+    }
+
+    private func clearTabDropPreview() {
+        tabDragState.dropLabel?.insertBefore = nil
+        tabDragState.dropLabel = nil
+        tabDragState.dropSurface?.showTabDrop(nil)
+        tabDragState.dropSurface = nil
+    }
+
+    package func dropDraggedTab(at point: CGPoint) {
+        let payload = tabDragState.payload
+        let target = tabDropTarget(at: point)
+        cancelTabDrag()
+        guard let payload, let target else { return }
+        switch target {
+        case .titlebar(let label, let index, _):
+            guard let groupId = label.payload?.groupId else { return }
+            if groupId == payload.groupId {
+                guard let from = groups[groupId]?.tabs.firstIndex(where: { $0.id == payload.tabId }) else { return }
+                reorderTab(groupId: groupId, from: from, to: index > from ? index - 1 : index)
+            } else {
+                moveTab(groupId: payload.groupId, tabId: payload.tabId, toGroup: groupId, index: index)
+            }
+        case .pane(let surface, let zone):
+            if let direction = zone.direction {
+                moveTabToNewGroup(groupId: payload.groupId, tabId: payload.tabId,
+                                 direction: direction, targetGroupId: surface.groupId)
+            } else {
+                moveTab(groupId: payload.groupId, tabId: payload.tabId, toGroup: surface.groupId, index: nil)
+            }
+        }
+    }
+
+    private func tabDropTarget(at point: CGPoint) -> TabDropTarget? {
+        guard let payload = tabDragState.payload,
+              let tab = groups[payload.groupId]?.tabs.first(where: { $0.id == payload.tabId }) else { return nil }
+        if let window = container.window {
+            for label in tabDragState.titlebarTabs.allObjects where label.window === window {
+                guard let before = label.insertionSide(at: point), let destination = label.payload,
+                      let index = groups[destination.groupId]?.tabs.firstIndex(where: { $0.id == destination.tabId })
+                else { continue }
+                return .titlebar(label, index: before ? index : index + 1, before: before)
+            }
+        }
+        for groupId in activePage.grid.leafIds {
+            guard let surface = groups[groupId]?.surface, let zone = surface.tabDropZone(at: point) else { continue }
+            // A pane's only tab can neither merge into nor split away from it.
+            if groupId == payload.groupId, zone == .center || groups[groupId]?.tabs.count == 1 { return nil }
+            if zone != .center, tab.filePage != nil { return nil }
+            return .pane(surface, zone)
+        }
+        return nil
+    }
+}
+
 /// `ActiveDrag` in `src/lib/tab-drag-state.ts`.
 package struct TabDragPayload {
     package let groupId: String

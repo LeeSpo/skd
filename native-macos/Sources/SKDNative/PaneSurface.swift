@@ -1,0 +1,224 @@
+import AppKit
+import SwiftTerm
+import SwiftUI
+
+@MainActor
+final class PaneSurface: NSView {
+    let pane: Pane
+    override var acceptsFirstResponder: Bool { true }
+
+    init(pane: Pane, appearance: ChromeAppearance, settings: AppSettings, isLocal: Bool,
+         name: String, onRetry: @escaping () -> Void, onEdit: @escaping () -> Void) {
+        self.pane = pane
+        super.init(frame: .zero)
+        let hosting = NSHostingView(rootView: PaneContent(pane: pane, appearance: appearance,
+                                                          settings: settings, isLocal: isLocal,
+                                                          name: name, onRetry: onRetry, onEdit: onEdit))
+        hosting.frame = bounds
+        hosting.autoresizingMask = [.width, .height]
+        addSubview(hosting)
+    }
+
+    required init?(coder: NSCoder) { nil }
+}
+
+@MainActor
+private extension Pane {
+    /// `backgroundAlpha` is 0 when a background image sits under the
+    /// terminal (its fill must be fully clear for the image to show), the
+    /// opacity slider's fraction over the native material, or 1 normally.
+    func applyAppearance(_ colors: ChromeColors, settings: AppSettings, backgroundAlpha: CGFloat) {
+        let theme = colors.terminalTheme(override: settings.terminalThemeId)
+        terminal.nativeBackgroundColor = theme.background.withAlphaComponent(backgroundAlpha)
+        terminal.nativeForegroundColor = theme.foreground
+        terminal.caretColor = theme.cursor
+        terminal.installColors(theme.ansi.map { color in
+            let rgb = color.usingColorSpace(.sRGB) ?? color
+            return SwiftTerm.Color(red: UInt16(rgb.redComponent * 255) * 257,
+                                   green: UInt16(rgb.greenComponent * 255) * 257,
+                                   blue: UInt16(rgb.blueComponent * 255) * 257)
+        })
+        terminal.collapseBrightColorsToBase = false
+        terminal.selectedTextBackgroundColor = theme.selection
+        terminal.font = NSFont(name: settings.fontFamily ?? "Menlo", size: settings.fontSize)
+            ?? NSFont.monospacedSystemFont(ofSize: settings.fontSize, weight: .regular)
+        terminal.lineSpacing = CGFloat(settings.lineHeight)
+        terminal.changeScrollback(settings.scrollback)
+        terminal.setCursorStyle(CursorStyle(settings.cursorStyle, blink: settings.cursorBlink))
+    }
+}
+
+private extension CursorStyle {
+    init(_ style: String, blink: Bool) {
+        switch style {
+        case "underline": self = blink ? .blinkUnderline : .steadyUnderline
+        case "bar": self = blink ? .blinkBar : .steadyBar
+        default: self = blink ? .blinkBlock : .steadyBlock
+        }
+    }
+}
+
+@MainActor
+struct ExistingView: NSViewRepresentable {
+    let view: NSView
+    func makeNSView(context: Context) -> NSView { view }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+@MainActor
+private struct PaneContent: View {
+    @Bindable var pane: Pane
+    let appearance: ChromeAppearance
+    let settings: AppSettings
+    let isLocal: Bool
+    let name: String
+    let onRetry: () -> Void
+    let onEdit: () -> Void
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    /// Everything that changes how the terminal is drawn, so a single
+    /// `onChange` covers the palette, the settings dialog and the system appearance.
+    private struct Snapshot: Equatable {
+        let palette: ChromePalette
+        let dark: Bool
+        let reduceTransparency: Bool
+        let increaseContrast: Bool
+        let terminalThemeId: String
+        let fontFamily: String?
+        let fontSize: Double
+        let lineHeight: Double
+        let cursorStyle: String
+        let cursorBlink: Bool
+        let scrollback: Int
+        let backgroundAlpha: CGFloat
+    }
+
+    private var transparent: Bool {
+        settings.allowTransparency && !reduceTransparency && contrast != .increased
+    }
+
+    /// A background image clears the terminal fill completely, like the
+    /// `#00000000` theme background `getTerminalOptions` uses for it.
+    private var backgroundAlpha: CGFloat {
+        settings.visibleBackgroundImage == nil ? containerBackgroundAlpha : 0
+    }
+
+    /// Behind the image, the container keeps the theme color (thinned by the
+    /// opacity slider when transparency is on), matching
+    /// `terminalContainerBackground` under the image div in the web app.
+    private var containerBackgroundAlpha: CGFloat {
+        transparent ? CGFloat(settings.opacity) / 100 : 1
+    }
+
+    private var snapshot: Snapshot {
+        Snapshot(palette: appearance.palette, dark: scheme == .dark,
+                 reduceTransparency: reduceTransparency, increaseContrast: contrast == .increased,
+                 terminalThemeId: settings.terminalThemeId, fontFamily: settings.fontFamily,
+                 fontSize: settings.fontSize, lineHeight: settings.lineHeight,
+                 cursorStyle: settings.cursorStyle, cursorBlink: settings.cursorBlink,
+                 scrollback: settings.scrollback, backgroundAlpha: backgroundAlpha)
+    }
+
+    private var showsProgress: Bool { !pane.connected && (pane.busy || pane.fingerprint != nil) }
+
+    /// A session that ended on its own keeps its terminal; only a connection
+    /// that never came up shows the failure view.
+    private var showsFailure: Bool {
+        !pane.connected && !pane.busy && pane.fingerprint == nil
+            && pane.connectStage != "connected" && pane.status != "New SSH connection"
+    }
+
+    private var attempt: ConnectionAttempt {
+        if pane.fingerprint != nil {
+            return ConnectionAttempt(currentStage: pane.connectStage, status: .awaitingHostKey)
+        }
+        if pane.busy {
+            return ConnectionAttempt(currentStage: pane.connectStage, status: .connecting)
+        }
+        return ConnectionAttempt(currentStage: nil, failedStage: pane.connectStage,
+                                 status: .failed, message: pane.status)
+    }
+
+    var body: some View {
+        let colors = ChromeColors(palette: appearance.palette, dark: scheme == .dark,
+                                  reduceTransparency: reduceTransparency,
+                                  increaseContrast: contrast == .increased)
+        let showsTerminal = pane.connected || isLocal
+        let backgroundImage = settings.visibleBackgroundImage
+        ZStack {
+            // Keep the same terminal instance through layout, theme and status updates.
+            ExistingView(view: pane.terminal)
+                .opacity(showsTerminal ? 1 : 0)
+                .allowsHitTesting(showsTerminal)
+                .accessibilityHidden(!showsTerminal)
+            if pane.isFileDragOver {
+                // `ring-1 ring-inset ring-primary/40` while an OS file drag hovers.
+                Rectangle()
+                    .strokeBorder(SwiftUI.Color(nsColor: colors.primary).opacity(0.4), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+            if !isLocal {
+                if showsFailure {
+                    ConnectionFailureView(attempt: attempt, colors: colors,
+                                          onRetry: onRetry, onEdit: onEdit)
+                } else if showsProgress {
+                    progress(colors)
+                }
+            }
+            if pane.searchVisible {
+                TerminalSearchBar(isVisible: $pane.searchVisible, colors: colors,
+                                  onFind: { query, caseSensitive, regex, forward in
+                                      if forward {
+                                          pane.findNext(query: query, caseSensitive: caseSensitive, regex: regex)
+                                      } else {
+                                          pane.findPrevious(query: query, caseSensitive: caseSensitive, regex: regex)
+                                      }
+                                  },
+                                  onClose: { pane.clearSearch() })
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            if let backgroundImage {
+                TerminalBackgroundImage(data: backgroundImage,
+                                        opacityPercent: settings.backgroundImageOpacity,
+                                        blur: settings.backgroundImageBlur,
+                                        position: settings.backgroundImagePosition)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        // Without an image, transparency leaves the container clear so the
+        // window material shows through the terminal's own thinned fill.
+        .background(backgroundImage != nil || !transparent
+                    ? SwiftUI.Color(nsColor: colors.terminalTheme(override: settings.terminalThemeId).background
+                        .withAlphaComponent(containerBackgroundAlpha))
+                    : SwiftUI.Color.clear)
+        .onChange(of: snapshot, initial: true) { _, snapshot in
+            pane.applyAppearance(colors, settings: settings, backgroundAlpha: snapshot.backgroundAlpha)
+        }
+    }
+
+    private func progress(_ colors: ChromeColors) -> some View {
+        ZStack {
+            SwiftUI.Color(nsColor: colors.background)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Connecting to \(name)")
+                    .font(.system(size: 13, weight: .medium))
+                ConnectionProgressSegments(attempt: attempt, colors: colors)
+            }
+            .frame(maxWidth: 576, alignment: .leading)
+            .padding(20)
+            .background(SwiftUI.Color(nsColor: colors.background))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(SwiftUI.Color(nsColor: colors.border), lineWidth: 1)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
+            .padding(24)
+        }
+    }
+}
