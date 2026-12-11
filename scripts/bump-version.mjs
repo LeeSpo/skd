@@ -1,8 +1,7 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 
 /**
- * skd Version Bump Script (Node.js version)
- * Cross-platform version bumping for Windows, macOS, and Linux
+ * skd release version bump
  */
 
 import fs from 'fs';
@@ -28,14 +27,14 @@ const log = {
 // Parse arguments
 const args = process.argv.slice(2);
 if (args.includes('--help') || args.includes('-h')) {
-  console.log('Usage: node scripts/bump-version.mjs [patch|minor|major] [--no-commit] [--skip-changelog]');
-  console.log('Synchronizes package.json, Cargo.toml, Cargo.lock and tauri.conf.json.');
+  console.log('Usage: bun scripts/bump-version.mjs [patch|minor|major] [--no-commit] [--skip-changelog]');
+  console.log('Synchronizes the Rust package version and lockfile.');
   console.log('Prompts before applying the bump. Defaults to patch.');
   console.log('--no-commit       Update files without creating a commit.');
   console.log('--skip-changelog  Leave CHANGELOG.md unchanged.');
   process.exit(0);
 }
-const bumpType = args[0] || 'patch';
+const bumpType = args.find((argument) => !argument.startsWith('--')) ?? 'patch';
 const noCommit = args.includes('--no-commit');
 const skipChangelog = args.includes('--skip-changelog');
 
@@ -47,19 +46,29 @@ if (!['major', 'minor', 'patch'].includes(bumpType)) {
 
 // File paths
 const rootDir = process.cwd();
-const packageJsonPath = path.join(rootDir, 'package.json');
-const cargoTomlPath = path.join(rootDir, 'src-tauri', 'Cargo.toml');
-const tauriConfPath = path.join(rootDir, 'src-tauri', 'tauri.conf.json');
+const cargoTomlPath = path.join(rootDir, 'rust-core', 'Cargo.toml');
+const cargoLockPath = path.join(rootDir, 'rust-core', 'Cargo.lock');
 const changelogPath = path.join(rootDir, 'CHANGELOG.md');
 
 // Read current version
-const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));
-const currentVersion = packageJson.version;
+const cargoToml = fs.readFileSync(cargoTomlPath, 'utf8');
+const cargoLock = fs.readFileSync(cargoLockPath, 'utf8');
+const { name, version: currentVersion } = Bun.TOML.parse(cargoToml).package;
+const lockEntries = cargoLock.split(/(?=^\[\[package\]\]$)/m);
+const rootEntry = lockEntries.findIndex((entry) => {
+  if (!entry.startsWith('[[package]]')) return false;
+  const [pkg] = Bun.TOML.parse(entry).package;
+  return pkg.name === name && pkg.source === undefined;
+});
+if (rootEntry === -1 || Bun.TOML.parse(lockEntries[rootEntry]).package[0].version !== currentVersion) {
+  log.error('Cargo.toml and Cargo.lock versions differ.');
+  process.exit(1);
+}
 
 log.info(`Current version: ${currentVersion}`);
 
 // Calculate new version
-const [major, minor, patch] = currentVersion.split('.').map(Number);
+const [major, minor, patch] = currentVersion.split(/[-+]/, 1)[0].split('.').map(Number);
 let newVersion;
 
 switch (bumpType) {
@@ -95,36 +104,11 @@ rl.question(`Bump version from ${currentVersion} to ${newVersion}? (y/n) `, (ans
 
 function performBump() {
   try {
-    // Update package.json
-    log.info('Updating package.json...');
-    packageJson.version = newVersion;
-    fs.writeFileSync(packageJsonPath, JSON.stringify(packageJson, null, 2) + '\n');
-
-    // Update Cargo.toml
-    log.info('Updating src-tauri/Cargo.toml...');
-    let cargoToml = fs.readFileSync(cargoTomlPath, 'utf8');
-    cargoToml = cargoToml.replace(
-      /^version = ".*"$/m,
-      `version = "${newVersion}"`
-    );
-    fs.writeFileSync(cargoTomlPath, cargoToml);
-
-    // Update tauri.conf.json
-    log.info('Updating src-tauri/tauri.conf.json...');
-    const tauriConf = JSON.parse(fs.readFileSync(tauriConfPath, 'utf8'));
-    tauriConf.version = newVersion;
-    fs.writeFileSync(tauriConfPath, JSON.stringify(tauriConf, null, 2) + '\n');
-
-    // Update Cargo.lock
-    log.info('Updating src-tauri/Cargo.lock...');
-    try {
-      execSync('cargo build --quiet', { 
-        cwd: path.join(rootDir, 'src-tauri'),
-        stdio: 'ignore'
-      });
-    } catch (e) {
-      // Ignore build errors, we just need Cargo.lock updated
-    }
+    const versionLine = /^version = ".*"$/m;
+    const replacement = `version = "${newVersion}"`;
+    lockEntries[rootEntry] = lockEntries[rootEntry].replace(versionLine, replacement);
+    fs.writeFileSync(cargoTomlPath, cargoToml.replace(versionLine, replacement));
+    fs.writeFileSync(cargoLockPath, lockEntries.join(''));
 
     // Update CHANGELOG.md
     if (!skipChangelog) {
@@ -162,7 +146,7 @@ function performBump() {
     if (!noCommit) {
       log.info('Creating git commit...');
       
-      execSync('git add package.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json');
+      execSync('git add rust-core/Cargo.toml rust-core/Cargo.lock');
       
       if (!skipChangelog) {
         execSync('git add CHANGELOG.md');
@@ -179,10 +163,8 @@ function performBump() {
     } else {
       log.success(`✓ Version bumped to ${newVersion}`);
       log.warn('Files modified (not committed):');
-      console.log('  - package.json');
-      console.log('  - src-tauri/Cargo.toml');
-      console.log('  - src-tauri/Cargo.lock');
-      console.log('  - src-tauri/tauri.conf.json');
+      console.log('  - rust-core/Cargo.toml');
+      console.log('  - rust-core/Cargo.lock');
       if (!skipChangelog) {
         console.log('  - CHANGELOG.md');
       }

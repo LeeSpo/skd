@@ -42,14 +42,12 @@ package enum ChromeResources {
         return Bundle.main.url(forResource: name, withExtension: "bundle").flatMap(Bundle.init(url:)) ?? .module
     }()
 
-    /// Generated from `src/styles/palettes.css` and `src/styles/tokens.css` by
-    /// `native-macos/scripts/generate-resources.mjs`.
     package static let appearance: ChromeAppearanceData = {
         guard let url = bundle.url(forResource: "Appearance", withExtension: "json"),
               let data = try? Data(contentsOf: url),
               let decoded = try? JSONDecoder().decode(ChromeAppearanceData.self, from: data)
         else {
-            fatalError("Appearance.json is missing; run native-macos/scripts/generate-resources.mjs")
+            fatalError("The bundled Appearance.json is missing or invalid.")
         }
         return decoded
     }()
@@ -83,7 +81,6 @@ package enum ChromeColorValue {
         fatalError("Unsupported palette colour: \(raw)")
     }
 
-    /// `isLightBackground` in `src/lib/terminal-config.ts`.
     package static func isLight(_ raw: String) -> Bool {
         let digits = raw.dropFirst()
         guard raw.hasPrefix("#"), digits.count >= 6,
@@ -200,8 +197,7 @@ package struct ChromeColors: Equatable {
         return variant.terminal
     }
 
-    /// Mirrors `getThemeAwareTerminalTheme` in `src/lib/terminal-config.ts`. The
-    /// theme comes from the settings (default `vs-code-dark`); the palette only
+    /// The theme comes from the settings (default `vs-code-dark`). The palette only
     /// harmonises the background in dark mode.
     package func terminalTheme(override: String? = nil) -> ChromeTerminalTheme {
         let themes = ChromeResources.appearance.terminalThemes

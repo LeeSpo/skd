@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Native twin of `src/components/welcome-screen.tsx`.
 @MainActor
 package struct WelcomeScreen: View {
     package struct RecentConnection: Identifiable {

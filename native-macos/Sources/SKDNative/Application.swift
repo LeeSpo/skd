@@ -5,6 +5,7 @@ import SwiftUI
 /// `NSF5FunctionKey` (0xF708) from `NSEvent.h`; AppKit menu key equivalents use
 /// these private-use scalars for function keys.
 package let f5KeyEquivalent = String(UnicodeScalar(UInt16(0xF708))!)
+let releasesURL = URL(string: "https://github.com/LeeSpo/skd/releases")!
 
 @MainActor
 package enum SKDNativeApplication {
@@ -24,6 +25,7 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var window: WorkspaceWindow?
     private let openFolders = OpenFolders()
     private var isConfirmingTermination = false
+    private let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "skd"
     /// Whether `applicationDidFinishLaunching` ran; folders macOS asks the app
     /// to open before that wait in the queue for it.
     private var launched = false
@@ -43,7 +45,7 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         window.delegate = self
         window.isReleasedWhenClosed = false
         window.contentMinSize = NSSize(width: 960, height: 600)
-        window.title = "skd Native"
+        window.title = appName
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isOpaque = false
@@ -56,15 +58,8 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         window.center()
         window.makeKeyAndOrderFront(nil)
         window.positionTrafficLights()
-        // The prototype keeps its own connection file, so the first launch copies
-        // the installed app's saved connections (read-only) to reuse their ids and
-        // the Keychain entries that belong to them.
-        if workspace.connections.connections.isEmpty {
-            workspace.connections.importFromInstalledApp()
-        }
-        // `useOpenFolders` in `src/lib/use-open-folders.ts` drains the queue on
-        // its first read: one local terminal per folder, and a plain one only
-        // when nothing else is open.
+        workspace.connections.importFromInstalledApp()
+        // Open one terminal per queued folder. With no folders or tabs, open a local shell.
         let folders = openFolders.takePending()
         for path in folders { workspace.openLocalTerminal(initialDirectory: path) }
         if folders.isEmpty && !workspace.hasAnyTabs { workspace.openLocalTerminal() }
@@ -73,8 +68,7 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         launched = true
     }
 
-    /// `RunEvent::Opened` in `src-tauri/src/lib.rs`: a folder dropped on the
-    /// Dock icon or opened from Finder starts a local terminal there.
+    /// Starts a local terminal for each folder opened through Finder or the Dock.
     package func application(_ application: NSApplication, open urls: [URL]) {
         guard openFolders.enqueue(urls), launched else { return }
         revealWindow()
@@ -83,7 +77,6 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
     }
 
-    /// `notify_main_window` in `src-tauri/src/open_folders.rs`.
     private func revealWindow() {
         NSApp.activate(ignoringOtherApps: true)
         window?.deminiaturize(nil)
@@ -131,14 +124,11 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     // MARK: - Menu bar
 
-    /// Mirrors `build_app_menu` in `src-tauri/src/lib.rs`: same submenus, order,
-    /// titles and accelerators. Custom items carry the Tauri menu id so the
-    /// dispatch below reads like the `menu-action` handler in `src/App.tsx`.
     package func buildMenu() -> NSMenu {
         let main = NSMenu()
 
-        let appMenu = NSMenu(title: "skd Native")
-        appMenu.addItem(withTitle: "About skd Native",
+        let appMenu = NSMenu(title: appName)
+        appMenu.addItem(withTitle: "About \(appName)",
                         action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
         let servicesItem = appMenu.addItem(withTitle: "Services", action: nil, keyEquivalent: "")
@@ -146,7 +136,7 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         servicesItem.submenu = servicesMenu
         NSApp.servicesMenu = servicesMenu
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Hide skd Native", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "Hide \(appName)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = appMenu.addItem(withTitle: "Hide Others",
                                          action: #selector(NSApplication.hideOtherApplications(_:)),
                                          keyEquivalent: "h")
@@ -154,7 +144,7 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         appMenu.addItem(withTitle: "Show All",
                         action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit skd Native",
+        appMenu.addItem(withTitle: "Quit \(appName)",
                         action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         main.addItem(submenuItem(appMenu))
 
@@ -250,6 +240,7 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             }
         case "clear_screen": workspace.activePane?.clearScreen()
         case "settings": workspace.settingsOpen = true
+        case "check_updates": NSWorkspace.shared.open(releasesURL)
         case "port_forwarding": workspace.openPortForwarding()
         case "reconnect":
             if let tab = workspace.activeTab { workspace.reconnectTab(id: tab.id) }
@@ -263,7 +254,7 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     package func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let pane = workspace.activePane
         switch item.identifier?.rawValue {
-        case "new_connection", "new_tab", "new_local_terminal", "close_connection", "settings":
+        case "new_connection", "new_tab", "new_local_terminal", "close_connection", "settings", "check_updates":
             return true
         case "save_connection":
             let editor = NSApp.keyWindow as? RemoteEditorWindow
@@ -324,7 +315,7 @@ package final class WorkspaceWindow: NSWindow {
         effect.blendingMode = .behindWindow
         effect.state = .followsWindowActiveState
         let hosting = NSHostingView(rootView: content)
-        // Tauri's visual effect view sits underneath the content, not around it.
+        // Place the visual effect beneath the window content.
         for layer in [effect, hosting] as [NSView] {
             layer.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(layer)
@@ -359,7 +350,7 @@ package final class WorkspaceWindow: NSWindow {
         super.sendEvent(event)
     }
 
-    /// Web shortcuts from `src/lib/keyboard-shortcuts.ts`. Tauri's matcher treats
+    /// Workspace shortcuts treat
     /// Ctrl and Cmd alike, and editable targets other than the terminal keep
     /// every key.
     private func handleShortcut(_ event: NSEvent) -> Bool {
@@ -399,7 +390,7 @@ package final class WorkspaceWindow: NSWindow {
                 if workspace?.activeFilePage == nil { workspace?.bottomPanelVisible.toggle() }
                 return true
             case ",":
-                // The welcome screen advertises ⌘, but the Tauri menu leaves the
+                // The welcome screen advertises ⌘. Leave the
                 // item without an accelerator.
                 workspace?.settingsOpen = true
                 return true
@@ -432,7 +423,6 @@ package final class WorkspaceWindow: NSWindow {
     }
 }
 
-/// `ParsedKeyboardShortcut` in `src/lib/keyboard-shortcuts.ts`.
 struct ParsedKeyboardShortcut {
     let key: String
     let ctrl: Bool

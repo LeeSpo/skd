@@ -4,8 +4,7 @@ package enum TabStatus {
     case connected, connecting, disconnected, pending
 }
 
-/// One session inside a group, mirroring `TerminalTab` in
-/// `src/lib/terminal-group-types.ts`.
+/// One session inside a group.
 @MainActor
 package struct WorkspaceTab {
     package let id: String
@@ -68,9 +67,7 @@ extension Workspace {
         return tab.pane?.sshSession ?? tab.filePage?.ssh
     }
 
-    /// `sendToTerminal(connectionId, text, COMPOSE_PANE_SEND_OPTIONS)` in
-    /// `src/lib/terminal-input-context.tsx`: the compose draft reaches the active
-    /// terminal as raw PTY input.
+    /// Sends the compose draft to the active terminal as raw PTY input.
     package func sendToActiveTerminal(_ text: String) -> Bool {
         guard let pane = activePane, pane.connected else { return false }
         pane.enqueue(Array(ComposePayload.prepare(text).utf8)[...])

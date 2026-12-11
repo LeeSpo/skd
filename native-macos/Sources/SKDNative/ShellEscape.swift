@@ -1,7 +1,6 @@
 import Foundation
 
-/// Characters that are safe to leave unquoted in a POSIX shell word,
-/// `SAFE_PATH_RE` in `src/lib/shell-escape.ts`.
+/// Characters that are safe to leave unquoted in a POSIX shell word.
 private let safePathCharacters = CharacterSet(charactersIn:
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/._@%+=:,-")
 

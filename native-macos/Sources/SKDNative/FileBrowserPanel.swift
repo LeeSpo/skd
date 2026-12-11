@@ -30,8 +30,7 @@ private enum CrumbItem: Identifiable, Hashable {
     }
 }
 
-/// The bottom panel's file browser. `IntegratedFileBrowser` in
-/// `src/components/integrated-file-browser.tsx` is the behaviour this mirrors.
+/// The bottom panel’s file browser.
 @MainActor
 struct FileBrowserPanel: View {
     @Bindable var model: FileBrowserModel

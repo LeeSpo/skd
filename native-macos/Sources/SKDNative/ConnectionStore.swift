@@ -1,10 +1,7 @@
-// Connection metadata and Keychain secrets for the native prototype.
-//
-// Mirrors `src/lib/connection-storage.ts` and `src/lib/credential-storage.ts`:
 // `connections.json` / `folders.json` never contain a secret, only the
 // `hasStored*` presence flags, while the secrets themselves live in the shared
 // macOS Keychain (service `com.spo.skd`, account `connection/{id}/{kind}`)
-// through the UniFFI exports, so the installed app and the prototype share them.
+// through UniFFI. The service and account names match the previous release.
 
 import Foundation
 import Observation
@@ -98,8 +95,7 @@ package struct ConnectionRecord: Codable, Identifiable, Equatable, Sendable {
         self.lastConnected = lastConnected
     }
 
-    /// The JSON key stays `protocol` so the file shape matches the Tauri app's
-    /// `ConnectionData` and imported localStorage rows decode unchanged.
+    /// Keep the `protocol` key used by saved and imported profiles.
     private enum CodingKeys: String, CodingKey {
         case id, name, host, port, username, ftpsEnabled
         case protocolName = "protocol"
@@ -178,8 +174,7 @@ package enum ConnectionSecretKind: String, CaseIterable, Sendable {
     case privateKey = "private_key"
 }
 
-/// `ConnectionDropPlacement` in `src/lib/connection-order.ts`, minus the `inside`
-/// case: that one always resolves to a move into a folder.
+/// The insertion edge when reordering within a group.
 package enum ConnectionDropPlacement: String, Sendable {
     case before, after
 }
@@ -558,8 +553,11 @@ package final class ConnectionStore {
     /// so the shared Keychain entries still resolve. Returns the number of
     /// connections copied; a missing database or key returns 0.
     @discardableResult
-    package func importFromInstalledApp() -> Int {
-        for database in InstalledAppStorage.databases() {
+    package func importFromInstalledApp(databases: [URL]? = nil) -> Int {
+        // An existing empty file is also an established library. Importing on
+        // every empty launch would resurrect connections the user deleted.
+        guard !FileManager.default.fileExists(atPath: connectionsFileURL.path) else { return 0 }
+        for database in databases ?? InstalledAppStorage.databases() {
             let connectionsText = InstalledAppStorage.value(InstalledAppStorage.connectionsKey, in: database)
             let foldersText = InstalledAppStorage.value(InstalledAppStorage.foldersKey, in: database)
             guard connectionsText != nil || foldersText != nil else { continue }
@@ -568,19 +566,23 @@ package final class ConnectionStore {
             let importedFolders = foldersText.map(InstalledAppStorage.folders(from:)) ?? []
             guard !importedConnections.isEmpty || !importedFolders.isEmpty else { continue }
 
-            for folder in importedFolders where !folders.contains(where: { $0.path == folder.path }) {
-                folders.append(folder)
+            var updatedFolders = folders
+            var updatedConnections = connections
+            for folder in importedFolders where !updatedFolders.contains(where: { $0.path == folder.path }) {
+                updatedFolders.append(folder)
             }
-            ensureRootFolder()
-            for record in importedConnections {
-                if let index = connections.firstIndex(where: { $0.id == record.id }) {
-                    connections[index] = record
-                } else {
-                    connections.append(record)
-                }
+            for record in importedConnections where !updatedConnections.contains(where: { $0.id == record.id }) {
+                updatedConnections.append(record)
             }
-            persistFolders()
-            persistConnections()
+            do {
+                // Write the connections file last so an interrupted import can retry.
+                try write(updatedFolders, to: foldersFileURL)
+                folders = updatedFolders
+                try write(updatedConnections, to: connectionsFileURL)
+                connections = updatedConnections
+            } catch {
+                return 0
+            }
             return importedConnections.count
         }
         return 0
@@ -624,7 +626,7 @@ package final class ConnectionStore {
         try data.write(to: url, options: .atomic)
     }
 
-    /// `spliceGroup` in `src/lib/connection-order.ts`: `group` replaces every item
+    /// `group` replaces every item
     /// the predicate matches, at the position of the first match.
     private static func spliceGroup<T>(_ items: [T], group: [T], inGroup: (T) -> Bool) -> [T] {
         var rebuilt: [T] = []

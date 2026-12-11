@@ -1,10 +1,10 @@
-# skd Native prototype
+# skd for macOS
 
-The prototype uses SwiftUI and AppKit for the window and SwiftTerm 1.99.6 for the terminal. It links the existing Rust SSH and PTY implementation through UniFFI. Its bundle ID and SSH trust database are independent of the Tauri app. The prototype takes SSH passwords interactively and remembers verified host keys.
+The app uses SwiftUI and AppKit, SwiftTerm for terminal emulation, and the Rust backend through UniFFI.
 
 ## Build and run
 
-Use macOS 15 or later, the Swift 6.2 command-line tools, and the repository's Rust toolchain. The first build resolves Cargo and SwiftPM dependencies.
+Use macOS 15 or later, Swift 6.2, a current stable Rust toolchain, and Bun. The first build resolves Cargo and SwiftPM dependencies.
 
 From the repository root, run:
 
@@ -37,14 +37,8 @@ The tests exercise first-use and changed host keys, incorrect passwords, SSH PTY
 1. Select macOS Pinyin. Run `stty -echo; LC_ALL=C od -An -tx1; stty echo` in the terminal. Compose and select 你好 once, press Return, then Ctrl+D. Expect `e4 bd a0 e5 a5 bd 0a` exactly once. Repeat with Space, number-key selection, cancellation, and Caps Lock switching.
 2. Compose in the middle and at the end of an existing line. Observe the candidate popup and the text to the right of the caret. Switch focus during composition and confirm any committed bytes stay in their original pane.
 3. Connect a second pane, drag the divider, and run `stty size` in each. Close one pane and send a command in the other.
-4. Compare this window with the current Tauri app at the same size on the same display. Check light and dark appearances, active and inactive material, and the macOS Reduce Transparency setting. The prototype uses AppKit's sidebar material with behind-window blending.
+4. Check light and dark appearances, active and inactive windows, and the macOS Reduce Transparency setting.
 
-### Apple Silicon acceptance on macOS 15.7.8
+## Release builds
 
-The prototype opens in Cupertino Dark to match the installed reference. **Options** switches between Light, Dark, and Auto, with Cupertino and System palettes. The light visual comparison used a separate Tauri build of the same checkout with the bundle identifier `com.spo.skd.visual-reference`.
-
-- The app connected to two concurrent SSH PTYs through the fixture. The initial PTY reported 44 × 123; after a right split, both reported 44 × 61. Focus shortcuts routed separate commands to their respective shells. A nested downward split and a draggable divider were verified in the native window. Closing the second pane restored the remaining terminal to 44 × 123, and switching from Dark to Light kept that SSH session usable.
-- With system Pinyin, both Space and numeric candidate selection committed 你好 as `e4 bd a0 e5 a5 bd 0a` in the active PTY. Escape during composition left only the following newline. The focus-change check covers clearing marked text in the previous pane.
-- Compared dark mode with the installed Tauri app and Cupertino Light with the reference Tauri app at 1280 × 800. The native workspace uses the same AppKit sidebar material, behind-window blending and window-active state. The sidebar tint, toolbar height, tab height, terminal background and inset window controls follow the Tauri configuration.
-- The Dock icon is byte-identical to the installed Tauri icon. The shared chrome icons use the Lucide 0.577.0 SVG paths shipped with the Tauri frontend. The native connection form, available toolbar actions and SwiftTerm glyph rendering still differ.
-- The acceptance runner checks light/dark AppKit appearance, titlebar material parameters, icon loading, and opaque colors for Reduce Transparency and Increase Contrast. Physical Caps Lock switching, candidate-popup positioning, and visual checks with the system accessibility switches enabled remain open.
+Run `./native-macos/build.sh --release` to write a signed DMG for this Mac's architecture under `native-macos/.build/distribution`. The bundled colors and terminal themes live in `Sources/SKDNative/Appearance.json`. The workspace icons and their license live in `Sources/SKDNative/ChromeIcons`.

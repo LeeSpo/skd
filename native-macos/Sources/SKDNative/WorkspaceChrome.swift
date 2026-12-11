@@ -78,8 +78,7 @@ package struct WorkspaceChrome: View {
         }
     }
 
-    /// `leftSidebarSize` in `src/lib/layout-config.ts`: 18% of the window until
-    /// the first resize, then the dragged width in points.
+    /// Use 18% of the window until the first resize, then the dragged width in points.
     private func resolvedSidebarWidth(available: CGFloat, translation: CGFloat = 0) -> Double {
         let range = AppSettingsDefaults.sidebarWidthRange
         let resting = workspace.settings.sidebarWidth ?? available * 0.18
@@ -223,8 +222,7 @@ package struct WorkspaceChrome: View {
     }
 }
 
-/// `ResizableHandle` in `src/components/ui/resizable.tsx`: invisible at rest,
-/// with a 1pt `primary` line that appears while hovered or dragged.
+/// Shows a 1pt divider line while hovered or dragged.
 @MainActor
 private struct SidebarDivider: View {
     let colors: ChromeColors
@@ -235,8 +233,7 @@ private struct SidebarDivider: View {
     let onEnd: (CGFloat) -> Void
     @State private var isHovering = false
 
-    /// The sidebar half of Tauri's `after:w-4` hit area. The other half would
-    /// take presses from the terminal's left edge, which has to keep selecting text.
+    /// Keep the hit area inside the sidebar so text selection works along the terminal’s left edge.
     private static let hitWidth: CGFloat = 8
 
     var body: some View {
@@ -432,8 +429,7 @@ private struct BottomPanelFrame: View {
     }
 
     private static let headerHeight: CGFloat = 40
-    /// Tauri's `after:h-4` hit area, centred on the panel's top edge. The
-    /// divider itself takes no layout space, so the panels sit flush.
+    /// Centre the hit area on the panel’s top edge without taking layout space.
     private static let hitHeight: CGFloat = 16
 
     var body: some View {
@@ -718,7 +714,6 @@ private struct PageCapsule: View {
     }
 }
 
-/// `NewTabMenu` in `src/components/terminal/new-tab-menu.tsx`.
 @MainActor
 private struct NewTabMenuView: View {
     let workspace: Workspace

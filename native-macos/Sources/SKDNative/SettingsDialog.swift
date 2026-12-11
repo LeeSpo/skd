@@ -15,8 +15,7 @@ private struct DialogTokens {
         return Color(nsColor: ChromeColorValue.color(raw))
     }
 
-    /// `--grouped-bg` from `src/styles/tokens.css`, which the resource
-    /// generator does not emit.
+    /// Background for grouped controls.
     var groupedBackground: Color {
         Color(nsColor: ChromeColorValue.color(colors.dark ? "rgb(255 255 255 / 0.05)" : "#f2f2f7"))
     }
@@ -32,7 +31,6 @@ private struct Choice: Identifiable, Hashable {
     let name: String
 }
 
-/// Native twin of `src/components/settings-modal.tsx`.
 @MainActor
 package struct SettingsDialog: View {
     private enum Tab: String, CaseIterable, Hashable {
@@ -420,8 +418,7 @@ package struct SettingsDialog: View {
         backgroundImageError = nil
     }
 
-    /// `TerminalAppearancePreview` in `src/components/terminal-appearance-preview.tsx`:
-    /// the four sample lines rendered with the draft's theme, font and opacity.
+    /// Renders the sample lines with the draft’s theme, font and opacity.
     private func terminalPreview(_ colors: ChromeColors, _ tokens: DialogTokens) -> some View {
         let theme = colors.terminalTheme(override: draft.terminalThemeId)
         // `terminalContainerBackground` only thins the fill on the native material.
@@ -663,28 +660,9 @@ package struct SettingsDialog: View {
                           description: "Show in-app toasts for successes, failures, and other events. Turning this off hides those toasts.",
                           isOn: binding(\.enableNotifications), colors)
             }
-            section("Advanced Settings", footer: "Check for new releases.", colors, tokens) {
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        fieldLabel("Check for Updates")
-                        Text("Automatically check GitHub for new releases")
-                            .font(Typography.Token.dense.font)
-                            .foregroundStyle(colors.muted)
-                    }
-                    Spacer(minLength: 8)
-                    Button {} label: {
-                        HStack(spacing: 6) {
-                            ChromeIcon.refresh.view(size: 14)
-                            Text("Check Now")
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(true)
-                    Toggle("", isOn: .constant(false))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .disabled(true)
-                }
+            section("Updates", colors, tokens) {
+                Link("Check for Updates", destination: releasesURL)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -896,7 +874,6 @@ private struct DialogPaletteCard: View {
         self.action = action
     }
 
-    /// `PALETTE_SWATCHES` in `src/components/settings-modal.tsx`.
     private static let swatches: [ChromePalette: [String]] = [
         .system: ["#FFFFFF", "#1E1E1E", "var(--system-accent, #007AFF)"],
         .graphite: ["#181818", "#212121", "#8AB4F8"],

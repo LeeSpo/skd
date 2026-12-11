@@ -104,7 +104,6 @@ extension Workspace {
     }
 }
 
-/// `ActiveDrag` in `src/lib/tab-drag-state.ts`.
 package struct TabDragPayload {
     package let groupId: String
     package let tabId: String
@@ -204,12 +203,10 @@ final class TabDragSourceView: NSView {
     }
 }
 
-/// `DropZone` in `src/lib/tab-drag-state.ts`.
 package enum TabDropZone: Equatable, Sendable {
     case up, down, left, right, center
 
-    /// `getZoneFromPosition` in `src/components/terminal/drop-zone-overlay.tsx`:
-    /// the vertical edges win over the horizontal ones, and the middle merges.
+    /// Vertical edges take precedence. Dropping in the centre merges the tabs.
     package init(point: CGPoint, in rect: CGRect) {
         let x = rect.width > 0 ? (point.x - rect.minX) / rect.width : 0.5
         let y = rect.height > 0 ? (rect.maxY - point.y) / rect.height : 0.5
@@ -306,8 +303,7 @@ struct TabContextMenu: View {
     }
 }
 
-/// `DropZoneOverlay` in `src/components/terminal/drop-zone-overlay.tsx`: the
-/// preview of the pane the drop would create, drawn over the pane's content.
+/// Previews the pane a drop would create.
 @MainActor
 final class TabDropOverlayView: NSView {
     var zone: TabDropZone? {

@@ -132,13 +132,11 @@ package final class Pane {
     /// Whether a session that ends on its own restarts; the workspace copies the
     /// auto-reconnect setting here before the session starts.
     var autoReconnect = true
-    /// `hasEverConnected` in `src/components/pty-terminal.tsx`: only a drop that
-    /// follows a live session retries.
+    /// Retry drops only after the session has connected.
     private var hasEverConnected = false
     /// `autoReconnectAfterDropRef` there; reset by every successful connect.
     private var autoReconnectAttempt = 0
     private var reconnectTask: Task<Void, Never>?
-    /// `MAX_AUTO_RECONNECT_AFTER_DROP` in `src/components/pty-terminal.tsx`.
     private static let maxAutoReconnectAttempts = 5
     private var input = Data()
     private var resize: GridSize?
@@ -244,9 +242,7 @@ package final class Pane {
         }
     }
 
-    /// Starts a native local PTY session on the pane's own terminal, the way the
-    /// Tauri app opens a local shell tab. A folder macOS asked the app to open
-    /// becomes the shell's working directory.
+    /// Starts a local PTY. A folder opened through macOS becomes the working directory.
     package func startLocal(initialDirectory: String? = nil) {
         guard !busy, !connected else { return }
         busy = true
@@ -374,9 +370,7 @@ package final class Pane {
         scheduleAutoReconnect(message: message)
     }
 
-    /// `scheduleReconnect` in `src/components/pty-terminal.tsx`: a session that
-    /// drops after it was live restarts with exponential backoff, and only while
-    /// the auto-reconnect setting is on.
+    /// Retries a dropped live session with exponential backoff when auto-reconnect is enabled.
     private func scheduleAutoReconnect(message: String) {
         let wasConnected = hasEverConnected
         hasEverConnected = false
@@ -456,8 +450,7 @@ package final class Pane {
     /// Whether an OS file drag hovers the terminal, so the chrome draws the ring.
     package var isFileDragOver = false
 
-    /// `handleOsPathsDropped` in `src/components/pty-terminal.tsx`: a Finder drop
-    /// inserts the shell-escaped absolute paths at the cursor.
+    /// Inserts shell-escaped absolute paths at the cursor for a Finder drop.
     package func insertDroppedPaths(_ paths: [String]) {
         guard connected else { return }
         let text = formatPathsForShell(paths)
@@ -503,8 +496,7 @@ package final class Pane {
         }
     }
 
-    /// Restarts the session with the credentials the pane already holds, the way
-    /// Tauri's reconnect builds a fresh terminal for the same tab.
+    /// Starts a fresh session in the same tab using the pane’s credentials.
     func reconnect() {
         guard !busy else { return }
         // A local shell restarts here; delegating would bounce straight back
@@ -638,9 +630,7 @@ private final class PaneTerminalDelegate: TerminalViewDelegate {
         pane?.reportCurrentDirectory(directory)
     }
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
-    /// OSC 52 queries must never disclose the local clipboard to a remote
-    /// program, the way `readText: () => ''` answers in
-    /// `src/lib/terminal-clipboard.ts`.
+    /// Keep local clipboard contents private when handling OSC 52 queries.
     func clipboardRead(source: TerminalView) -> Data? { nil }
 
     func copyTerminalText(_ text: String) {

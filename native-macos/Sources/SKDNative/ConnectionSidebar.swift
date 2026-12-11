@@ -2,9 +2,7 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Native twin of `src/components/connection-manager.tsx`: the saved-connection
-/// tree with its search field, quick connect, context menus, folder dialogs,
-/// connection details and drag reordering.
+/// Saved connections and folders with search, quick connect and drag reordering.
 ///
 /// The sidebar never touches the network or the Keychain itself: connecting is
 /// `onConnect`, editing is `onEdit`, and every mutation goes through the store.
@@ -749,7 +747,6 @@ package struct ConnectionSidebar: View {
         return DropProposal(operation: .move)
     }
 
-    /// `dropHint` and `connectionDropZone` in `src/lib/connection-order.ts`.
     private func placement(source: SidebarRow, target: SidebarRow,
                            point: CGPoint) -> SidebarDropPlacement? {
         guard source.id != target.id else { return nil }

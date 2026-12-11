@@ -4,21 +4,20 @@ function read(path) {
   return readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 }
 
-const frontend = JSON.parse(read('package.json'));
-const tauri = JSON.parse(read('src-tauri/tauri.conf.json'));
-const cargo = Bun.TOML.parse(read('src-tauri/Cargo.toml')).package;
-const lock = Bun.TOML.parse(read('src-tauri/Cargo.lock')).package;
+const cargo = Bun.TOML.parse(read('rust-core/Cargo.toml')).package;
+const lock = Bun.TOML.parse(read('rust-core/Cargo.lock')).package;
 const lockedVersion = lock.find((entry) => entry.name === cargo.name && entry.source === undefined)?.version;
-const expected = process.argv[2] ?? frontend.version;
+const requested = process.argv[2];
+const expected = requested === '--print' ? cargo.version : requested ?? cargo.version;
+const versionPattern = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
 for (const [path, version] of [
-  ['package.json', frontend.version],
-  ['src-tauri/tauri.conf.json', tauri.version],
-  ['src-tauri/Cargo.toml', cargo.version],
-  ['src-tauri/Cargo.lock', lockedVersion],
+  ['rust-core/Cargo.toml', cargo.version],
+  ['rust-core/Cargo.lock', lockedVersion],
 ]) {
-  if (!expected || version !== expected) {
+  if (!versionPattern.test(expected) || version !== expected) {
     console.error(`${path}: expected version ${expected}, found ${version ?? 'none'}`);
     process.exitCode = 1;
   }
 }
+if (requested === '--print' && !process.exitCode) console.log(cargo.version);

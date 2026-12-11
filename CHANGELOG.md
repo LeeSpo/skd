@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The macOS app now uses SwiftUI, AppKit and SwiftTerm. Download the DMG for Apple Silicon or Intel on macOS 15 or later.
+- A new Swift connection library imports saved connections and folders from the previous release and reuses their Keychain credentials. Existing Swift libraries take precedence. Reconfirm SSH host keys and recreate any port-forward bookmarks and preferences from the previous release.
+- **Check for Updates** opens the GitHub Releases page.
+- The file browser permanently deletes local files and folders after confirmation. Use Finder’s Move to Trash to keep items recoverable.
+
 ## [1.3.0] - 2026-12-09
 
 ### Added

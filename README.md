@@ -16,24 +16,21 @@
 </p>
 
 > [!WARNING]
-> skd is built for macOS only; it can connect to SSH hosts running any operating system. The application interface is currently English-only.
+> The Swift app requires macOS 15 or later, runs in English, and can connect to SSH hosts running any operating system.
 
 ## Overview
 
 skd brings interactive SSH sessions, local shells, SFTP file management, and saved connection profiles into a single desktop workspace. It is intended for people who regularly move between terminal work and remote files and prefer a lightweight native macOS application over a browser-based console.
-
-![skd welcome workspace](docs/images/workspace-light.png#gh-light-mode-only)
-![skd welcome workspace](docs/images/workspace-dark.png#gh-dark-mode-only)
 
 ## Highlights
 
 - **Terminal workspace** — Run local shells and interactive SSH PTY sessions in tab groups. Split panes, move tabs between groups, search terminal output, and drag files or folders into a terminal with POSIX-safe path escaping. Drop folders onto the skd app icon to open a local terminal in each folder.
 - **SSH connections** — Connect with passwords, private keys, or keyboard-interactive authentication, with configurable keepalive and connection timeouts. Connections go directly to the target host.
 - **Host-key verification** — Unknown SSH host keys are presented for an explicit trust decision and are saved in skd's own `known_hosts` store.
-- **File work** — Browse local and remote directories side by side, transfer files or directories through a streaming transfer queue, move local files to native macOS Trash, rename and delete entries, and track progress. The file panel automatically follows supported shell working-directory updates (OSC 7).
+- **File work** — Browse local and remote directories side by side, transfer files or directories through a streaming transfer queue, rename and delete entries, and track progress. The file panel automatically follows supported shell working-directory updates (OSC 7).
 - **Connection organization** — Keep non-secret connection profiles in a folder-based sidebar. Passwords, private-key content, and passphrases are stored through the macOS Keychain.
 - **Port forwarding** — Create OpenSSH-style local forwards, save bookmarks, test remote targets, and see listener/target health.
-- **Useful extras** — Edit supported remote text files with CodeMirror, choose terminal and application themes, and add optional remote system-monitor panels.
+- **Useful extras** — Edit supported remote text files, choose terminal and application themes, and add optional remote system-monitor panels.
 - **Compatibility** — Standalone SFTP is supported. FTP and FTPS remain available for compatibility, but they are not the primary focus of the project.
 
 ### Key shortcuts
@@ -72,12 +69,15 @@ Download the appropriate DMG from the [latest GitHub Release](https://github.com
 > ```
 > Do not bypass a security warning for an unverified download.
 
+### Upgrading from the Tauri release
+
+On an initial launch with a new Swift connection library, skd imports connection profiles and folders from the old app and uses their existing Keychain credentials. Existing Swift libraries take precedence, including empty ones. Confirm SSH host keys again after verifying their fingerprints, and recreate any port-forward bookmarks and preferences you used in the old app.
+
 ## Security and data handling
 
 - Connection profiles and layout preferences stay on the local machine. Secret fields are kept separately in the macOS Keychain rather than exported with connection profiles.
-- The local WebSocket PTY bridge is strictly bound to `127.0.0.1` and secured with in-memory authentication tokens and Origin validation to prevent unauthorized local processes or browser tabs from accessing terminal sessions.
 - skd maintains its own application-specific `known_hosts` store; it does not use `~/.ssh/known_hosts`. Verify a new host fingerprint through an independent channel before trusting it.
-- Local file deletions move items to the native macOS Trash rather than permanently deleting them immediately.
+- Deleting a local file or folder from skd permanently removes it after confirmation. Use Finder’s Move to Trash command when you need to be able to restore it.
 - skd is not a replacement for a managed credential vault, endpoint security controls, or an audited enterprise SSH solution. Review the code and release checksums before using it with sensitive infrastructure.
 - Never include passwords, private keys, passphrases, hostnames, or other secrets in GitHub issues or pull requests.
 
@@ -85,48 +85,38 @@ Download the appropriate DMG from the [latest GitHub Release](https://github.com
 
 ### Requirements
 
-- macOS (Apple Silicon or Intel)
-- Node.js 22.13+ within the 22.x series, or 24+
+- macOS 15 or later (Apple Silicon or Intel)
+- Swift 6.2 through Xcode 26.2 or the corresponding Command Line Tools
 - Bun
 - Current stable Rust (at least 1.89, as required by the locked dependencies)
-- Tauri 2 dependencies for macOS
 
 ```bash
 git clone https://github.com/LeeSpo/skd.git
 cd skd
-bun install --frozen-lockfile
-bun run tauri dev
+./native-macos/build.sh --run
 ```
 
-`bun run tauri dev` runs the complete desktop application. `bun run dev` starts only the Vite frontend at `http://localhost:1420`; it does not provide Tauri commands, the macOS menu bar, Keychain access, local PTYs, or SSH/SFTP connections.
+See [native macOS development](native-macos/README.md) for the SSH fixture and manual checks.
 
 ### Validate and build
 
 ```bash
-# Frontend
-bun run lint
-bunx tsc --noEmit
-bun run test
-bun run build
-
-# Rust backend
-cd src-tauri && cargo test
-cargo clippy -- -D warnings
-cargo fmt --check
-
-# macOS .app and .dmg bundle
-bun run tauri build
+./native-macos/build.sh --test
+cargo test --locked --manifest-path rust-core/Cargo.toml --features native-bindgen
+cargo clippy --locked --manifest-path rust-core/Cargo.toml --all-targets --features native-bindgen -- -D warnings
+cargo fmt --manifest-path rust-core/Cargo.toml --check
+./native-macos/build.sh --release
 ```
 
-GitHub Actions builds release DMGs for both Apple Silicon and Intel and publishes their checksums when a `v*` tag is pushed. See the [changelog](CHANGELOG.md) for release history.
+The release command writes a DMG for the host architecture under `native-macos/.build/distribution`. GitHub Actions builds and verifies both architectures and publishes their checksums when a `v*` tag is pushed. See the [changelog](CHANGELOG.md) for release history.
 
 ## Built with
 
-- [Tauri 2](https://tauri.app/), [Rust](https://www.rust-lang.org/), and [Tokio](https://tokio.rs/)
-- [React](https://react.dev/), TypeScript, and Tailwind CSS
-- [xterm.js](https://xtermjs.org/) for terminal emulation
+- SwiftUI and AppKit for the macOS workspace
+- [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) for terminal emulation
+- [Rust](https://www.rust-lang.org/), [Tokio](https://tokio.rs/), and UniFFI for the backend bridge
 - [`russh`](https://github.com/Eugeny/russh) and `russh-sftp` for SSH and SFTP
-- [CodeMirror](https://codemirror.net/) for the remote text editor
+- [CodeEditSourceEditor](https://github.com/CodeEditApp/CodeEditSourceEditor) for the remote text editor
 
 ## Contributing
 

@@ -1,14 +1,9 @@
 import Foundation
 import Observation
 
-/// `DEFAULT_TOAST_DURATION_MS` in `src/components/ui/sonner.tsx`. It lives
-/// outside the center so `Toast` can use it without touching the main actor.
+/// Shared default duration for toasts.
 package let toastDefaultDuration: Duration = .seconds(3)
 
-/// Native twin of the `sonner` toasts in `src/components/ui/sonner.tsx`: short
-/// non-blocking banners with a title, an optional description and an optional
-/// pair of buttons. `src/App.tsx:1623` mounts one `<Toaster />` at the app root,
-/// so the native app keeps one center for the whole process.
 package struct ToastButton: Sendable {
     package let label: String
     package let action: @MainActor @Sendable () -> Void

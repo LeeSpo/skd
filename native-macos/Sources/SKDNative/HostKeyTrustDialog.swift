@@ -1,5 +1,3 @@
-// Native twin of `src/components/host-key-trust-dialog.tsx`.
-
 import AppKit
 import SwiftUI
 

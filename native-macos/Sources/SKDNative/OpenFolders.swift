@@ -1,7 +1,6 @@
 import Foundation
 
-/// `OpenFolders` in `src-tauri/src/open_folders.rs`: the folders macOS asked the
-/// app to open, kept until the workspace is ready to take them.
+/// Holds folders macOS asked the app to open until the workspace is ready.
 @MainActor
 package final class OpenFolders {
     private var pending: [String] = []

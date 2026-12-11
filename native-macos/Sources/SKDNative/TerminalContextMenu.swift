@@ -2,7 +2,7 @@ import AppKit
 import SwiftTerm
 import UniformTypeIdentifiers
 
-/// `kVK_F3`; the web app's key handler reads `event.key === 'F3'`.
+/// The AppKit hardware key code for F3.
 private let f3KeyCode: UInt16 = 99
 
 /// The terminal of `Pane`: `TerminalView` with the right-click menu of
@@ -141,9 +141,7 @@ package final class TerminalContextMenuView: TerminalView {
 
     // MARK: - OS file drops
 
-    /// `useWebviewFileDrop` in `src/lib/use-webview-file-drop.ts` on the
-    /// terminal's own zone: a Finder drag rings the pane, and a drop hands the
-    /// absolute paths to the pane. Only a live session can take them.
+    /// Highlights the pane during a Finder drag. Only a live session accepts paths.
     private func accepts(_ sender: any NSDraggingInfo) -> Bool {
         pane?.connected == true
             && sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self],
@@ -205,7 +203,6 @@ private final class TerminalMenuTarget: NSObject {
     /// The terminal's own paste, so bracketed paste and the paste modes apply.
     @objc func pasteClipboard(_ sender: Any?) { view?.paste(NSNull()) }
 
-    /// The whole buffer, the way the menu item reads in the web app.
     @objc func selectAllBuffer(_ sender: Any?) { view?.selectAll(nil) }
 
     @objc func showSearch(_ sender: Any?) { pane?.searchVisible = true }
@@ -234,8 +231,7 @@ private final class TerminalMenuTarget: NSObject {
         panel.canCreateDirectories = true
         let write: (NSApplication.ModalResponse) -> Void = { [weak view] response in
             guard response == .OK, let url = panel.url, let view else { return }
-            // `getBufferAsData` trims each row on the right and ends it with a
-            // newline, which is what the web app builds from `translateToString(true)`.
+            // Buffer rows are right-trimmed and newline-terminated.
             let text = String(decoding: view.getBufferAsData(), as: UTF8.self)
             try? text.write(to: url, atomically: true, encoding: .utf8)
         }
@@ -246,7 +242,7 @@ private final class TerminalMenuTarget: NSObject {
         }
     }
 
-    /// `new Date().toISOString().slice(0, 10)` in the web app.
+    /// The UTC date used in exported filenames.
     private static var dateStamp: String {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withFullDate]

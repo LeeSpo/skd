@@ -5,10 +5,9 @@ private final class ToastFlag: @unchecked Sendable {
     var value = false
 }
 
-/// The toast center's contract with `sonner` in `src/components/ui/sonner.tsx`
-/// and the `update-checker.tsx` loading pattern.
+/// Exercises toast replacement, expiry and notifications.
 @MainActor
-func toastCenterFollowsSonner() async throws {
+func toastCenterManagesNotifications() async throws {
     let directory = URL(fileURLWithPath: NSTemporaryDirectory())
         .appending(path: "skd-native-toast-checks-\(UUID().uuidString)", directoryHint: .isDirectory)
     let settings = AppSettings(directory: directory)

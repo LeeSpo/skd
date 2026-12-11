@@ -9,7 +9,6 @@ package struct PaneSession {
     package let tabs: [WorkspaceTab]
 }
 
-/// `SplitDirection` in `src/lib/terminal-group-types.ts`.
 package enum SplitDirection: Sendable {
     case up, down, left, right
 
@@ -64,8 +63,7 @@ package final class WorkspaceGroup {
 
     package var activeTab: WorkspaceTab? { tabs.first { $0.id == activeTabId } }
 
-    /// `getTabDisplayName` in `src/lib/terminal-group-utils.ts`: tabs opened from
-    /// the same connection are numbered inside their group.
+    /// Number tabs for the same connection within their group.
     package func displayName(of tab: WorkspaceTab) -> String {
         let base = tab.originalConnectionId ?? tab.id
         let siblings = tabs.filter { ($0.originalConnectionId ?? $0.id) == base }

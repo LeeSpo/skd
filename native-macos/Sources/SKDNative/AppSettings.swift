@@ -5,9 +5,6 @@ import Observation
 import SKDCodeEditor
 
 /// Defaults shared by `AppSettings` and `SettingsDialog`. Mirrors
-/// `DEFAULT_APP_SETTINGS`, `defaultAppearanceSettings` and
-/// `DEFAULT_APP_KEYBOARD_SHORTCUTS` in `src/components/settings-modal.tsx`,
-/// `src/lib/terminal-config.ts` and `src/lib/keyboard-shortcuts.ts`.
 enum AppSettingsDefaults {
     static let theme: ChromeTheme = .dark
     static let palette: ChromePalette = .system
@@ -36,18 +33,13 @@ enum AppSettingsDefaults {
     static let sidebarWidthRange: ClosedRange<Double> = 200...360
     static let enableNotifications = true
 
-    // Bounds of the controls in `src/components/settings-modal.tsx`.
     static let fontSizeRange: ClosedRange<Double> = 8...32
     static let lineHeightRange: ClosedRange<Double> = 1.0...2.0
     static let opacityRange: ClosedRange<Double> = 10...100
     static let backgroundImageOpacityRange: ClosedRange<Double> = 0...100
     static let backgroundImageBlurRange: ClosedRange<Double> = 0...20
-    /// `cover | contain | center | tile` in `terminal-config.ts`.
     static let backgroundImagePositions = ["cover", "contain", "center", "tile"]
-    /// The web app caps its base64-in-localStorage image at 1.5MB
-    /// (`MAX_TERMINAL_BACKGROUND_IMAGE_BYTES`), but the native app stores
-    /// the raw bytes in a sibling file, so no such quota applies. This
-    /// generous cap only bounds the in-memory copy and its decode.
+    /// Bounds the memory needed to read and decode an image.
     static let backgroundImageMaxBytes = 20 * 1024 * 1024
     static let scrollbackRange: ClosedRange<Double> = 1_000...50_000
     static let connectionTimeoutRange: ClosedRange<Double> = 5...120
@@ -59,8 +51,7 @@ enum AppSettingsDefaults {
     static let installedFontsGroup = "Installed Monospace Fonts"
 }
 
-/// User preferences for the native prototype, stored as pretty-printed JSON in
-/// the prototype's own container so the installed Tauri app is never touched.
+/// User preferences stored in the app’s Application Support directory.
 @MainActor @Observable
 package final class AppSettings {
     package var theme: ChromeTheme = AppSettingsDefaults.theme
@@ -75,9 +66,7 @@ package final class AppSettings {
     package var scrollback: Int = AppSettingsDefaults.scrollback
     package var allowTransparency: Bool = AppSettingsDefaults.allowTransparency
     package var opacity: Double = AppSettingsDefaults.opacity
-    /// Raw bytes of the image chosen in Settings. The web app stores a base64
-    /// data URL in its settings; the native app keeps the bytes in a sibling
-    /// file instead, so `settings.json` stays small and saves stay cheap.
+    /// Raw image bytes stored in a sibling file to keep settings saves small.
     package var backgroundImage: Data?
     package var backgroundImageOpacity: Double = AppSettingsDefaults.backgroundImageOpacity
     package var backgroundImageBlur: Double = AppSettingsDefaults.backgroundImageBlur
@@ -102,7 +91,6 @@ package final class AppSettings {
     /// `skd-compose-clear-after-send` in `localStorage`. It is not a dialog
     /// field, so the settings draft and Reset to Defaults leave it alone.
     package var composeClearAfterSend = false
-    /// `enableNotifications` in `src/components/ui/sonner.tsx`.
     package var enableNotifications = AppSettingsDefaults.enableNotifications
 
     @ObservationIgnored private let directory: URL
@@ -112,7 +100,7 @@ package final class AppSettings {
     @ObservationIgnored private var backgroundImageStateLoaded = false
 
     /// `directory` is the folder that holds `settings.json`; `nil` uses the
-    /// prototype's application-support container.
+    /// app’s Application Support directory.
     package init(directory: URL? = nil) {
         self.directory = directory ?? Self.defaultDirectory
         load()
@@ -350,7 +338,7 @@ package final class AppSettings {
     }
 
     /// Reads the sibling image file. A missing, oversized or undecodable
-    /// file simply means no background image, like the web app's empty string.
+    /// file leaves the background unset.
     private func loadBackgroundImage() {
         if let data = try? Data(contentsOf: backgroundImageURL), Self.isValidBackgroundImage(data) {
             backgroundImage = data
@@ -402,8 +390,7 @@ package final class AppSettings {
     // MARK: - Fonts
 
     /// Installed monospace families through the UniFFI export, which calls
-    /// AppKit and therefore has to run on the main thread. Mirrors
-    /// `listInstalledMonospaceFonts` in `src/lib/monospace-fonts.ts`.
+    /// AppKit and therefore has to run on the main thread.
     package static func installedMonospaceFonts() -> [String] {
         let families: [String]
         do {
@@ -461,8 +448,7 @@ package final class AppSettings {
         }
     }
 
-    /// `parseKeyboardShortcut` in `src/lib/keyboard-shortcuts.ts`: a shortcut
-    /// is usable when at least one part is not a modifier.
+    /// A shortcut is usable when it includes a non-modifier key.
     private static func isValidShortcut(_ value: String) -> Bool {
         let parts = value.split(separator: "+")
             .map { $0.trimmingCharacters(in: .whitespaces) }

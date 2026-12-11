@@ -4,6 +4,7 @@ import os
 import SwiftTerm
 import SwiftUI
 import SKDNative
+import SQLite3
 
 @MainActor
 func terminalDragSelectsText() throws {
@@ -385,7 +386,7 @@ func chromeMatchesOriginalMaterialAndAssets() throws {
     let light = ChromeColors(palette: .cupertino, dark: false)
     let reduced = ChromeColors(palette: .cupertino, dark: true, reduceTransparency: true)
     let contrast = ChromeColors(palette: .cupertino, dark: false, increaseContrast: true)
-    try expect(dark.sidebarOpacity == 0.46 && light.sidebarOpacity == 0.58, "Sidebar tint differs from Tauri")
+    try expect(dark.sidebarOpacity == 0.46 && light.sidebarOpacity == 0.58, "Sidebar tint differs from the expected opacity")
     try expect(dark.sidebar == rgb(0x242426) && light.sidebar == rgb(0xeeeef0), "Sidebar tokens differ")
     try expect(dark.terminalBackground == rgb(0x161618) && light.terminalBackground == rgb(0xffffff),
                "Terminal backgrounds differ")
@@ -396,9 +397,9 @@ func chromeMatchesOriginalMaterialAndAssets() throws {
 }
 
 @MainActor
-func palettesDecodeEveryTauriVariant() throws {
+func palettesDecodeEveryVariant() throws {
     let appearance = temporaryWorkspace().appearance
-    try expect(appearance.theme == .dark && appearance.palette == .system, "Defaults differ from Tauri")
+    try expect(appearance.theme == .dark && appearance.palette == .system, "Appearance defaults differ")
 
     let palettes = ChromeResources.appearance.palettes
     try expect(Set(palettes.keys) == Set(ChromePalette.allCases.map(\.rawValue)),
@@ -425,11 +426,11 @@ func palettesDecodeEveryTauriVariant() throws {
 }
 
 @MainActor
-func menuBarMatchesTauri() throws {
+func menuBarCommandsAndShortcuts() throws {
     let delegate = AppDelegate(workspace: temporaryWorkspace())
     let submenus = delegate.buildMenu().items.compactMap(\.submenu)
-    try expect(submenus.map(\.title) == ["skd Native", "File", "Edit", "Tools", "Connection", "Window"],
-               "Menu bar submenus differ from Tauri")
+    try expect(submenus.map(\.title) == ["skd", "File", "Edit", "Tools", "Connection", "Window"],
+               "Menu bar submenus differ")
 
     func entries(_ title: String) -> [String] {
         (submenus.first { $0.title == title }?.items ?? []).map { $0.isSeparatorItem ? "—" : $0.title }
@@ -468,10 +469,10 @@ func menuBarMatchesTauri() throws {
         try expectAccelerator(id, "", [])
     }
 
-    for id in ["new_connection", "new_tab", "new_local_terminal", "close_connection", "settings"] {
+    for id in ["new_connection", "new_tab", "new_local_terminal", "close_connection", "settings", "check_updates"] {
         try expect(delegate.validateMenuItem(try item(id)), "\(id) must stay enabled")
     }
-    for id in ["save_connection", "find", "check_updates", "clone_tab", "next_tab",
+    for id in ["save_connection", "find", "clone_tab", "next_tab",
                "prev_tab", "port_forwarding", "clear_screen", "reconnect", "disconnect"] {
         try expect(!delegate.validateMenuItem(try item(id)), "\(id) must be disabled without a session")
     }
@@ -479,7 +480,52 @@ func menuBarMatchesTauri() throws {
 }
 
 @MainActor
-func shortcutsMatchTauri() throws {
+func legacyConnectionsImportOnlyIntoANewLibrary() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let legacy = root.appendingPathComponent("localstorage.sqlite3")
+    let native = root.appendingPathComponent("native")
+    let records = """
+    [{"id":"old-ssh","name":"旧连接","host":"test.invalid","folder":"Servers","hasStoredPassword":true}]
+    """
+    let folders = """
+    [{"id":"old-folder","name":"Servers","path":"Servers"}]
+    """
+    func addLegacyRows() throws {
+        var handle: OpaquePointer?
+        let status = sqlite3_open(legacy.path, &handle)
+        defer { sqlite3_close(handle) }
+        try expect(status == SQLITE_OK, "Could not open the legacy test database")
+        let rows = [("skd-connections", records), ("skd-connection-folders", folders)]
+        let inserts = rows.map { key, value in
+            let bytes = Data(value.utf16.flatMap { [UInt8(truncatingIfNeeded: $0), UInt8($0 >> 8)] })
+            let hex = bytes.map { String(format: "%02x", $0) }.joined()
+            return "INSERT INTO ItemTable VALUES ('\(key)', X'\(hex)');"
+        }.joined()
+        let sql = "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB);" + inserts
+        try expect(sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK, "Could not seed the legacy test database")
+    }
+    try addLegacyRows()
+    let original = try Data(contentsOf: legacy)
+    let store = ConnectionStore(directory: native)
+    try expect(store.importFromInstalledApp(databases: [legacy]) == 1, "The connection should import once")
+    let saved = ConnectionStore(directory: native)
+    try expect(saved.connection(id: "old-ssh")?.name == "旧连接" &&
+               saved.connection(id: "old-ssh")?.hasStoredPassword == true,
+               "The import must keep UTF-16 names, connection IDs and Keychain references")
+    try expect(saved.folders.contains { $0.id == "old-folder" && $0.path == "Servers" },
+               "The legacy folder should keep its identity")
+    try expect(saved.importFromInstalledApp(databases: [legacy]) == 0, "Existing profiles should take precedence")
+    try Data("[]".utf8).write(to: native.appendingPathComponent("connections.json"), options: .atomic)
+    let emptied = ConnectionStore(directory: native)
+    try expect(emptied.importFromInstalledApp(databases: [legacy]) == 0 && emptied.connections.isEmpty,
+               "An intentionally empty native library should stay empty")
+    try expect(try Data(contentsOf: legacy) == original, "The legacy database must remain read-only")
+}
+
+@MainActor
+func workspaceShortcutsRouteByFocus() throws {
     let workspace = temporaryWorkspace()
     let window = WorkspaceWindow(contentRect: CGRect(x: 0, y: 0, width: 960, height: 600),
                                  styleMask: [.titled], backing: .buffered, defer: false)
@@ -588,7 +634,7 @@ func reconnectingALocalTabDoesNotRecurse() throws {
 }
 
 @MainActor
-func composePaneFollowsTauri() async throws {
+func composePaneKeepsDraftsAndSendsInput() async throws {
     try expect(ComposePayload.prepare("echo hi") == "echo hi\r",
                "A draft without a line break must be submitted with Enter")
     try expect(ComposePayload.prepare("echo one\necho two\n") == "echo one\recho two\r",
@@ -636,7 +682,7 @@ func composePaneFollowsTauri() async throws {
 }
 
 @MainActor
-func connectionsAndSettingsFollowTauri() throws {
+func connectionsAndSettingsPersist() throws {
     let directory = URL(fileURLWithPath: NSTemporaryDirectory())
         .appending(path: "skd-native-checks-\(UUID().uuidString)", directoryHint: .isDirectory)
     let workspace = Workspace(connections: ConnectionStore(directory: directory),
@@ -721,7 +767,7 @@ func connectionsAndSettingsFollowTauri() throws {
 }
 
 @MainActor
-func terminalBackgroundImageFollowsTauri() throws {
+func terminalBackgroundImagePersists() throws {
     let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -971,7 +1017,7 @@ func workspaceBottomPanelResizesBelowTerminal() async throws {
 }
 
 @MainActor
-func workspaceSidebarResizesLikeTauri() async throws {
+func workspaceSidebarResizesAndPersists() async throws {
     let workspace = temporaryWorkspace()
     let directory = workspace.connections.directory
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -1041,7 +1087,7 @@ func workspaceSidebarResizesLikeTauri() async throws {
     try expect(abs(contentEdge - initialWidth) < 1,
                "The divider must not take layout width away from the workspace")
     try expect(divider(at: -6)?.identifier?.rawValue == "skd-sidebar-divider",
-               "The hit area must cover the sidebar's last 8pt, like Tauri's ::after")
+               "The hit area must cover the sidebar's last 8pt, without reaching into the terminal")
     try expect(divider(at: 2)?.identifier?.rawValue != "skd-sidebar-divider",
                "The hit area must not take presses from the terminal's left edge")
     try await dragDivider(by: 60, to: initialWidth + 60)
@@ -1049,9 +1095,9 @@ func workspaceSidebarResizesLikeTauri() async throws {
                "The dragged width must round-trip through settings")
 
     try await dragDivider(by: 1000, to: 360)
-    try expect(AppSettings(directory: directory).sidebarWidth == 360, "The sidebar must stop at the Tauri maximum")
+    try expect(AppSettings(directory: directory).sidebarWidth == 360, "The sidebar must stop at its maximum width")
     try await dragDivider(by: -1000, to: 200)
-    try expect(AppSettings(directory: directory).sidebarWidth == 200, "The sidebar must stop at the Tauri minimum")
+    try expect(AppSettings(directory: directory).sidebarWidth == 200, "The sidebar must stop at its minimum width")
 
     workspace.sidebarVisible = false
     workspace.sidebarVisible = true

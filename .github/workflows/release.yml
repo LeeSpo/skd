@@ -33,16 +33,17 @@ jobs:
         id: tag
         env:
           INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
 
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="${INPUT_TAG}"
           else
-            TAG="${{ github.ref_name }}"
+            TAG="$REF_NAME"
           fi
 
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-].*)?$ ]]; then
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
             echo "::error::Invalid tag '$TAG'. Expected form vX.Y.Z (optional prerelease suffix)."
             exit 1
           fi
@@ -57,19 +58,20 @@ jobs:
     needs: resolve
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      DISABLE_SWIFTLINT: '1'
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: macos-arm64
             runner: macos-15
-            target: aarch64-apple-darwin
-            artifact_glob: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+            arch: arm64
             arch_label: aarch64
           - name: macos-x64
             runner: macos-15-intel
-            target: x86_64-apple-darwin
-            artifact_glob: src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
+            arch: x86_64
             arch_label: x64
 
     steps:
@@ -89,51 +91,30 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> target
-          shared-key: release-${{ matrix.target }}
+          workspaces: rust-core -> ../native-macos/.build/rust
+          shared-key: release-${{ matrix.arch }}
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Build Tauri DMG (ad-hoc signed)
-        env:
-          APPLE_SIGNING_IDENTITY: "-"
-        run: >
-          bun run tauri build
-          --target ${{ matrix.target }}
-          --bundles dmg
-          --config '{"bundle":{"createUpdaterArtifacts":false}}'
-
-      - name: Normalize DMG filename
+      - name: Build and verify release DMG
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
-          ARCH: ${{ matrix.arch_label }}
+          ARCH: ${{ matrix.arch }}
+          ASSET_SUFFIX: ${{ matrix.arch_label }}
         run: |
           set -euo pipefail
-          mkdir -p release-out
-          shopt -s nullglob
-          dmgs=( ${{ matrix.artifact_glob }} )
-          if [ "${#dmgs[@]}" -eq 0 ]; then
-            echo "::error::No DMG found matching ${{ matrix.artifact_glob }}"
-            exit 1
-          fi
-          src="${dmgs[0]}"
-          dest="release-out/skd_${VERSION}_${ARCH}.dmg"
-          cp "$src" "$dest"
-          echo "Packaged $src -> $dest"
-          ls -lh release-out/
+          ./native-macos/build.sh --release
+          dmg="native-macos/.build/distribution/skd_${VERSION}_${ASSET_SUFFIX}.dmg"
+          bash scripts/verify-dmg.sh "$dmg" "$VERSION" "$ARCH"
+          printf 'DMG_PATH=%s\n' "$dmg" >> "$GITHUB_ENV"
 
       - name: Upload bundle artifact
         uses: actions/upload-artifact@v6
         with:
           name: bundle-${{ matrix.name }}
-          path: release-out/*.dmg
+          path: ${{ env.DMG_PATH }}
           if-no-files-found: error
           retention-days: 14
 
@@ -146,6 +127,12 @@ jobs:
       contents: write
 
     steps:
+      - name: Checkout release notes
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.resolve.outputs.tag }}
+          persist-credentials: false
+
       - name: Download all artifacts
         uses: actions/download-artifact@v7
         with:
@@ -155,23 +142,28 @@ jobs:
 
       - name: Generate checksums
         working-directory: release-assets
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
         run: |
           set -euo pipefail
-          ls -lah
-          shopt -s nullglob
-          files=( *.dmg )
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "::error::No DMG assets downloaded"
-            exit 1
-          fi
-          sha256sum "${files[@]}" | tee SHA256SUMS
+          sha256sum "skd_${VERSION}_aarch64.dmg" "skd_${VERSION}_x64.dmg" | tee SHA256SUMS
           cat SHA256SUMS
+
+      - name: Extract changelog entry
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          awk -v heading="## [$VERSION]" '
+            /^## / { entry = index($0, heading) == 1 }
+            entry && !/^## / { print }
+          ' CHANGELOG.md > release-notes.md
 
       - name: Publish release assets
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.resolve.outputs.tag }}
           name: skd ${{ needs.resolve.outputs.tag }}
+          body_path: release-notes.md
           generate_release_notes: true
           prerelease: ${{ contains(needs.resolve.outputs.tag, '-') }}
           make_latest: ${{ !contains(needs.resolve.outputs.tag, '-') }}

@@ -1,5 +1,3 @@
-// Native twin of `src/components/connection-dialog.tsx`.
-//
 // The dialog only collects and validates input; the actual session is started by
 // the caller through `onConnect`, so host-key trust and connection progress stay
 // where they already live.

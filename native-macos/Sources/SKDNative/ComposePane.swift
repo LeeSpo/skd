@@ -1,8 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// `src/lib/compose-draft-storage.ts`: one draft per connection, kept for the
-/// session the way `sessionStorage` keeps it.
+/// One draft per connection for the life of the workspace.
 @MainActor
 package final class ComposeDraftStore {
     private var drafts: [String: String] = [:]
@@ -16,9 +15,7 @@ package final class ComposeDraftStore {
     package func clear(_ connectionId: String) { drafts[connectionId] = nil }
 }
 
-/// `prepareTerminalPayload` with `COMPOSE_PANE_SEND_OPTIONS` in
-/// `src/lib/terminal-input-context.tsx`: raw PTY input without bracketed paste,
-/// every line break submitted with Enter (\r).
+/// Raw PTY input with each line break submitted as Enter (\r).
 package enum ComposePayload {
     package static func prepare(_ text: String) -> String {
         var payload = text
@@ -30,7 +27,6 @@ package enum ComposePayload {
     }
 }
 
-/// `ComposePane` in `src/components/compose-pane.tsx`.
 @MainActor
 struct ComposePane: View {
     let connectionId: String

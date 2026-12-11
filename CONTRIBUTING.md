@@ -1,156 +1,56 @@
 # Contributing to skd
 
-Thank you for your interest in contributing to **skd**! skd is a macOS-only lightweight terminal workspace built with React 19 + TypeScript (frontend) and Tauri 2 + Rust (backend), focusing on SSH, local shells, SFTP file management, and host profiles.
+skd is a terminal workspace for macOS. The desktop app uses SwiftUI and AppKit, and connects to the Rust backend through UniFFI.
 
----
+## Development setup
 
-## Development Setup
+Use macOS 15 or later on Apple Silicon or Intel, Swift 6.2 from Xcode 26.2 or the corresponding Command Line Tools, a current stable Rust toolchain, and Bun.
 
-### Prerequisites
+From the repository root, launch a development build:
 
-- **macOS** (Apple Silicon `aarch64` or Intel `x86_64`)
-- **Node.js** 22 or newer
-- **Bun**
-- **Rust** stable toolchain (2021 edition)
-- **Tauri 2** platform dependencies for macOS
-
-### Setup & Launch
-
-1. Clone your fork:
-   ```bash
-   git clone https://github.com/<your-username>/skd.git
-   cd skd
-   ```
-
-2. Install dependencies:
-   ```bash
-   bun install
-   ```
-
-3. Launch the desktop application in development mode (with Hot Module Replacement):
-   ```bash
-   bun run tauri dev
-   ```
-
-> [!NOTE]
-> Running `bun run dev` launches the Vite dev server for the browser frontend only on port `1420`. It lacks Tauri IPC commands, native macOS menu bar integration, and macOS Keychain bridge. Use `bun run tauri dev` for full application development.
-
----
-
-## Validation & Code Quality
-
-Before submitting a pull request, ensure all linting, type-checking, formatting, and unit tests pass locally.
-
-### Frontend Validation
-
-```bash
-# Check code style and rules
-bun run lint
-
-# Auto-fix fixable ESLint issues
-bun run lint:fix
-
-# Run TypeScript type check without emitting code
-bunx tsc --noEmit
-
-# Run unit tests (Vitest)
-bun run test
-
-# Build production frontend bundle
-bun run build
+```sh
+./native-macos/build.sh --run
 ```
 
-### Rust Backend Validation
+## Validation
 
-```bash
-cd src-tauri
-
-# Run Rust unit tests
-cargo test
-
-# Check code formatting
-cargo fmt --check
-
-# Check Clippy lints
-cargo clippy -- -D warnings
+```sh
+./native-macos/build.sh --test
+cargo test --locked --manifest-path rust-core/Cargo.toml --features native-bindgen
+cargo clippy --locked --manifest-path rust-core/Cargo.toml --all-targets --features native-bindgen -- -D warnings
+cargo fmt --manifest-path rust-core/Cargo.toml --check
 ```
 
-> [!NOTE]
-> There is currently no automated end-to-end (E2E) test suite requiring remote SSH/SFTP servers. Unit tests cover frontend serialization, terminal tab reducer logic, and Rust SSH/connection management.
+The Swift checks use AppKit and temporary SSH, SFTP, and FTP services over localhost. See [native macOS development](native-macos/README.md) for the disposable fixture and interactive checks.
 
----
+## Versioning and releases
 
-## Version Bumping & Release Process
+`rust-core/Cargo.toml` contains the release version. The release build derives app metadata and the DMG filename from it.
 
-Version numbers are synchronized across `package.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`.
-
-### Version Bumping
-
-Use the automated script to bump versions:
-
-```bash
-# Bump patch version: 0.2.0 -> 0.2.1
-bun run version:patch
-
-# Bump minor version: 0.2.0 -> 0.3.0
-bun run version:minor
-
-# Bump major version: 0.2.0 -> 1.0.0
-bun run version:major
+```sh
+bun scripts/bump-version.mjs patch
+bun scripts/check-version.mjs
+./native-macos/build.sh --release
 ```
 
-This script automatically:
-1. Updates `package.json`, `Cargo.toml`, `Cargo.lock`, and `tauri.conf.json`.
-2. Adds a new section stub to `CHANGELOG.md`.
-3. Creates a git commit: `chore: bump version to X.Y.Z`.
+The bump script accepts `patch`, `minor`, or `major`. It updates the Cargo manifest, lockfile and changelog, then creates a commit unless you pass `--no-commit`. Replace the changelog placeholders with the actual changes before pushing.
 
-Before pushing, edit `CHANGELOG.md` to document the actual changes, then amend the commit (`git commit --amend`).
+Push a matching `vX.Y.Z` tag to trigger the release workflow. GitHub Actions builds and verifies the Apple Silicon and Intel DMGs and publishes both with `SHA256SUMS`.
 
-### Triggering Releases (CI/CD)
+## Pull requests
 
-1. Create and push a version tag:
-   ```bash
-   git tag v0.2.0
-   git push origin main --tags
-   ```
+1. Fork the repository and create a feature branch off `main`.
+2. Add or update tests where they cover a change in behavior.
+3. Run the applicable Swift and Rust checks.
+4. Format commit messages using Conventional Commits, such as `feat:`, `fix:`, and `refactor:`.
+5. Push to your fork and submit a pull request to `main`. Describe the change, motivation, user-facing impact and verification.
 
-2. GitHub Actions (`release.yml`) will:
-   - Validate that tag version matches `package.json`, `Cargo.toml`, and `tauri.conf.json`.
-   - Build macOS `.dmg` bundles for both Apple Silicon (`aarch64`) and Intel (`x64`).
-   - Generate SHA256 checksums (`SHA256SUMS`).
-   - Publish a new GitHub Release with attached `.dmg` assets.
+## Reporting issues
 
----
+- Include a concise title, reproduction steps, and expected and observed behavior.
+- Include your macOS version, CPU architecture and relevant logs.
+- Remove private keys, passwords, passphrases, API secrets and sensitive host information from issues and pull requests.
 
-## Pull Request Process
+## License and attribution
 
-1. Fork the repository and create a feature branch off `main`:
-   ```bash
-   git checkout -b feat/my-new-feature
-   ```
-2. Write or update unit tests to cover your changes.
-3. Run all local validation checks (linting, type checks, Vitest, Rust cargo tests/clippy/fmt).
-4. Format your commit messages using Conventional Commits (e.g. `feat:`, `fix:`, `refactor:`, `docs:`, `test:`, `chore:`).
-5. Push to your fork and submit a Pull Request to `main`.
-6. Provide a clear summary of your changes, motivation, user-visible impact, and verification steps in the PR description.
-
----
-
-## Reporting Issues
-
-When reporting bugs or requesting features, please open an issue on GitHub and include:
-
-- A concise title and description.
-- Reproduction steps.
-- Expected vs. actual behavior.
-- Your macOS version and CPU architecture (Apple Silicon vs Intel).
-- Relevant console logs or Rust terminal outputs.
-
-> [!CAUTION]
-> **Security Warning**: NEVER attach private SSH keys, passwords, passphrases, API secrets, or sensitive host information in issue reports or pull requests.
-
----
-
-## License & Attribution
-
-Contributions are submitted under the project's [MIT License](LICENSE). Upstream R-Shell copyright and attribution details are retained in [NOTICE](NOTICE).
+Contributions are submitted under the [MIT License](LICENSE). Upstream R-Shell copyright and attribution are retained in [NOTICE](NOTICE).

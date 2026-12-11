@@ -92,9 +92,7 @@ private struct ToastCard: View {
             }
         }
         .padding(12)
-        // The card dismisses from its background only, so selecting the
-        // description or pressing a button never closes it — `sonner.tsx:67-92`
-        // skips those clicks the same way.
+        // Limit tap-to-dismiss to the background so the text and buttons stay interactive.
         .background {
             RoundedRectangle(cornerRadius: 10)
                 .fill(colors.unexposedPaletteToken("popover"))

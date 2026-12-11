@@ -1,5 +1,3 @@
-// Native twin of the prompt in `src/lib/keyboard-interactive-context.tsx`.
-
 import AppKit
 import SwiftUI
 

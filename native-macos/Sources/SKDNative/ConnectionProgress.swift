@@ -1,8 +1,4 @@
-// Native twin of `src/components/connection-progress.tsx`.
-//
-// Stage and error-kind ids are the `ConnectStage::as_str()` / `ConnectErrorKind`
-// ids the Rust bridge reports, so they match `src/lib/connection-diagnostics.ts`.
-// Every string is hardcoded English taken from `src/locales/en.json`.
+// Stage and error IDs match the connection diagnostics reported by the Rust bridge.
 
 import AppKit
 import SwiftUI
@@ -48,7 +44,6 @@ package struct ConnectionAttempt: Equatable {
         self.message = message
     }
 
-    /// `SSH_CONNECT_STAGES` in `src/lib/connection-diagnostics.ts`.
     package static let sshStages: [String] = [
         "resolvingDns", "establishingTcp", "sshHandshake", "verifyingHostKey",
         "authenticating", "requestingPty", "connected",
@@ -59,7 +54,6 @@ fileprivate enum ConnectionStageStatus {
     case pending, active, done, failed
 }
 
-/// `computeStageStatuses` in `src/lib/connection-diagnostics.ts`.
 private func connectionStageStatuses(stages: [String],
                                     currentStage: String?,
                                     failedStage: String?) -> [ConnectionStageStatus] {
