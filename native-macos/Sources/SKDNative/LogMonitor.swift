@@ -60,7 +60,7 @@ struct LogMonitor: View {
             .frame(height: 25)
             .background(colors.panelToolbar)
         }
-        .font(.system(size: 11))
+        .font(Typography.Token.secondary.font)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: model.discoveryRevision) {
             await model.discover { try await session.monitorLogSources() }
@@ -300,7 +300,7 @@ struct LogMonitor: View {
             Text(styled(line, query: query))
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .font(.system(size: 11, design: .monospaced))
+        .font(Typography.Token.secondaryMono.font)
         .padding(.horizontal, 5)
         .padding(.vertical, 2)
         .background(line.lineNumber.isMultiple(of: 2) ? colors.hairline.opacity(0.35) : .clear)

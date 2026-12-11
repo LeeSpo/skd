@@ -117,7 +117,7 @@ package struct ConnectionSidebar: View {
             detailsPane
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .font(.system(size: 13))
+        .font(Typography.Token.body.font)
         .foregroundStyle(colors.foreground)
         .background(colors.materialTint)
         .accessibilityElement(children: .contain)
@@ -143,7 +143,7 @@ package struct ConnectionSidebar: View {
     private var titleRow: some View {
         HStack(spacing: 4) {
             Text("Connections")
-                .font(.system(size: 11, weight: .semibold))
+                .font(Typography.Token.secondarySemibold.font)
                 .foregroundStyle(colors.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
             quickConnectMenu
@@ -171,7 +171,7 @@ package struct ConnectionSidebar: View {
                         return .handled
                     }
             }
-            .font(.system(size: 12))
+            .font(Typography.Token.dense.font)
             if !search.isEmpty {
                 iconButton("Clear Search", .close, size: 12, box: 18) { search = "" }
             }
@@ -191,7 +191,7 @@ package struct ConnectionSidebar: View {
                     Text("Local terminal")
                         .lineLimit(1)
                 }
-                .font(.system(size: 12))
+                .font(Typography.Token.dense.font)
                 .foregroundStyle(colors.muted)
                 .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
                 .padding(.horizontal, 8)
@@ -213,7 +213,7 @@ package struct ConnectionSidebar: View {
             Section {
                 if recentConnections.isEmpty {
                     Text("No recent connections")
-                        .font(.system(size: 11))
+                        .font(Typography.Token.secondary.font)
                 } else {
                     ForEach(recentConnections) { record in
                         Button { selectAndConnect(record) } label: {
@@ -223,10 +223,10 @@ package struct ConnectionSidebar: View {
                                 }
                                 VStack(alignment: .leading, spacing: 0) {
                                     Text(record.name)
-                                        .font(.system(size: 13, weight: .medium))
+                                        .font(Typography.Token.bodyMedium.font)
                                         .lineLimit(1)
                                     Text("\(record.username)@\(record.host)")
-                                        .font(.system(size: 11))
+                                        .font(Typography.Token.secondary.font)
                                         .foregroundStyle(colors.muted)
                                         .lineLimit(1)
                                 }
@@ -296,9 +296,9 @@ package struct ConnectionSidebar: View {
                 .foregroundStyle(colors.muted)
                 .padding(.bottom, 12)
             Text("No connections yet")
-                .font(.system(size: 13, weight: .medium))
+                .font(Typography.Token.bodyMedium.font)
             Text("Add a server to keep your connections in one place.")
-                .font(.system(size: 12))
+                .font(Typography.Token.dense.font)
                 .foregroundStyle(colors.muted)
                 .multilineTextAlignment(.center)
                 .padding(.top, 8)
@@ -308,7 +308,7 @@ package struct ConnectionSidebar: View {
                     ChromeIcon.add.view(size: 16)
                     Text("New Connection")
                 }
-                .font(.system(size: 12, weight: .medium))
+                .font(Typography.Token.denseMedium.font)
                 .padding(.horizontal, 10)
                 .frame(height: 24)
                 .contentShape(Rectangle())
@@ -323,9 +323,9 @@ package struct ConnectionSidebar: View {
     private var filteredEmptyState: some View {
         VStack(spacing: 0) {
             Text("No matching connections")
-                .font(.system(size: 13, weight: .medium))
+                .font(Typography.Token.bodyMedium.font)
             Text("Try a name, host, or username.")
-                .font(.system(size: 12))
+                .font(Typography.Token.dense.font)
                 .foregroundStyle(colors.muted)
                 .padding(.top, 8)
         }
@@ -365,7 +365,7 @@ package struct ConnectionSidebar: View {
                 HStack(spacing: 6) {
                     rowIcon(row, expanded: expanded)
                     Text(row.name)
-                        .font(.system(size: 13))
+                        .font(Typography.Token.body.font)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -630,7 +630,7 @@ package struct ConnectionSidebar: View {
                         ChromeIcon.chevronRight.view(size: 14)
                             .rotationEffect(.degrees(detailsExpanded ? 90 : 0))
                         Text("Connection Details")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(Typography.Token.secondarySemibold.font)
                             .foregroundStyle(colors.muted)
                         Spacer(minLength: 0)
                     }
@@ -655,10 +655,10 @@ package struct ConnectionSidebar: View {
 
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text("Type")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(Typography.Token.denseMedium.font)
                     Spacer(minLength: 0)
                     Text(record.protocolName)
-                        .font(.system(size: 12))
+                        .font(Typography.Token.dense.font)
                         .padding(.horizontal, 4)
                         .frame(height: 20)
                         .overlay {
@@ -669,14 +669,14 @@ package struct ConnectionSidebar: View {
 
                 HStack(spacing: 8) {
                     Text("Status")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(Typography.Token.denseMedium.font)
                     Spacer(minLength: 0)
                     Circle()
                         .fill(connected ? Color(nsColor: ChromeColorValue.color("#197447"))
                               : Color(nsColor: colors.destructive))
                         .frame(width: 8, height: 8)
                     Text(connected ? "Connected" : "Disconnected")
-                        .font(.system(size: 12))
+                        .font(Typography.Token.dense.font)
                 }
 
                 if let date = ConnectionDefaults.date(from: record.lastConnected) {
@@ -704,10 +704,10 @@ package struct ConnectionSidebar: View {
     private func detailRow(_ label: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(label)
-                .font(.system(size: 12, weight: .medium))
+                .font(Typography.Token.denseMedium.font)
             Spacer(minLength: 0)
             Text(value)
-                .font(.system(size: 12))
+                .font(Typography.Token.dense.font)
                 .multilineTextAlignment(.trailing)
         }
     }

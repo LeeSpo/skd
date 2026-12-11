@@ -54,13 +54,13 @@ package struct HostKeyTrustDialog: View {
         VStack(spacing: 16) {                  // gap-4
             VStack(spacing: 8) {               // header gap-2, centred by .macos-alert
                 Text(changed ? "Host Key Changed" : "Unknown Host Key")
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(Typography.Token.alertTitle.font)
 
                 VStack(spacing: 8) {           // space-y-2
                     Text(changed
                          ? "The saved key for \(host):\(port) does not match the key this server is presenting."
                          : "The host \(host):\(port) is not in your known hosts. Do you trust this host key?")
-                        .font(.system(size: 14))
+                        .font(Typography.Token.subhead.font)
                         .foregroundStyle(colors.muted)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
@@ -97,11 +97,11 @@ package struct HostKeyTrustDialog: View {
         VStack(spacing: 4) {
             if let title {
                 Text(title)
-                    .font(.system(size: 14))
+                    .font(Typography.Token.subhead.font)
                     .foregroundStyle(colors.muted)
             }
             Text(value)
-                .font(.system(size: 12, design: .monospaced))
+                .font(Typography.Token.denseMono.font)
                 .textSelection(.enabled)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
@@ -118,7 +118,7 @@ package struct HostKeyTrustDialog: View {
             onCancel()
         } label: {
             Text("Cancel")
-                .font(.system(size: 13, weight: .medium))
+                .font(Typography.Token.bodyMedium.font)
                 .foregroundStyle(colors.foreground)
                 .padding(.horizontal, 12)
                 .frame(height: 28)
@@ -141,7 +141,7 @@ package struct HostKeyTrustDialog: View {
             onTrust()
         } label: {
             Text(isTrusting ? "Trusting..." : (changed ? "Trust New Key and Connect" : "Trust and Connect"))
-                .font(.system(size: 13, weight: .medium))
+                .font(Typography.Token.bodyMedium.font)
                 .foregroundStyle(Color.white)
                 .padding(.horizontal, 12)
                 .frame(height: 28)

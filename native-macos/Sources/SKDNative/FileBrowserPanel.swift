@@ -110,7 +110,7 @@ struct FileBrowserPanel: View {
     private var header: some View {
         HStack(spacing: 6) {
             ChromeIcon.folder.view(size: 14).foregroundStyle(colors.muted)
-            Text(title).font(.system(size: 13, weight: .medium))
+            Text(title).font(Typography.Token.bodyMedium.font)
             Spacer()
             if model.isLoading { ProgressView().controlSize(.small) }
             if let onClose {
@@ -137,7 +137,7 @@ struct FileBrowserPanel: View {
             }
             TextField("", text: $pathDraft)
                 .textFieldStyle(.plain)
-                .font(.system(size: 12, design: .monospaced))
+                .font(Typography.Token.denseMono.font)
                 .padding(.horizontal, 6)
                 .frame(height: 22)
                 .background(colors.foreground.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
@@ -201,7 +201,7 @@ struct FileBrowserPanel: View {
             ChromeIcon.search.view(size: 13).foregroundStyle(colors.muted)
             TextField("Filter this folder…", text: $model.searchTerm)
                 .textFieldStyle(.plain)
-                .font(.system(size: 12))
+                .font(Typography.Token.dense.font)
                 .focused($editing)
                 .accessibilityLabel("Filter files in this folder")
                 .help("Matches names in this folder only, not subfolders or file contents.")
@@ -223,7 +223,7 @@ struct FileBrowserPanel: View {
     private func errorRow(_ text: String) -> some View {
         HStack(spacing: 6) {
             ChromeIcon.alert.view(size: 13).foregroundStyle(SwiftUI.Color(nsColor: colors.destructive))
-            Text(text).font(.system(size: 11)).lineLimit(3)
+            Text(text).font(Typography.Token.secondary.font).lineLimit(3)
             Spacer()
             Button { model.dismissError() } label: { ChromeIcon.close.view(size: 11) }
                 .buttonStyle(.plain)
@@ -239,7 +239,7 @@ struct FileBrowserPanel: View {
         VStack(spacing: 8) {
             ChromeIcon.folderClosed.view(size: 28).foregroundStyle(colors.muted)
             Text("Connect to SSH to browse remote files")
-                .font(.system(size: 13))
+                .font(Typography.Token.body.font)
                 .foregroundStyle(colors.muted)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -256,7 +256,7 @@ struct FileBrowserPanel: View {
                 Text("\(model.selection.count) selected")
             }
         }
-        .font(.system(size: 11))
+        .font(Typography.Token.secondary.font)
         .foregroundStyle(colors.muted)
         .padding(.horizontal, 8)
         .frame(height: 28)
@@ -292,7 +292,7 @@ struct FileBrowserPanel: View {
                         .buttonStyle(.plain)
                         .frame(width: 14, height: 14)
                         ChromeIcon.folderClosed.view(size: 13).foregroundStyle(colors.muted)
-                        Text(row.name).font(.system(size: 12)).lineLimit(1)
+                        Text(row.name).font(Typography.Token.dense.font).lineLimit(1)
                         Spacer(minLength: 0)
                     }
                     .padding(.leading, 6 + CGFloat(row.depth) * 14)
@@ -362,9 +362,9 @@ struct FileBrowserPanel: View {
         if !model.searchTerm.isEmpty, model.visibleEntries.isEmpty, !model.isLoading {
             VStack(spacing: 6) {
                 ChromeIcon.search.view(size: 22).foregroundStyle(colors.muted)
-                Text("No matching files").font(.system(size: 13))
+                Text("No matching files").font(Typography.Token.body.font)
                 Text("Matches names in this folder only, not subfolders or file contents.")
-                    .font(.system(size: 11))
+                    .font(Typography.Token.secondary.font)
                     .foregroundStyle(colors.muted)
                 Button("Clear filter") { model.searchTerm = "" }
             }
@@ -598,7 +598,7 @@ private struct NamePromptSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.system(size: 13, weight: .medium))
+            Text(title).font(Typography.Token.bodyMedium.font)
             TextField("Name", text: $name)
                 .textFieldStyle(.roundedBorder)
                 .focused($focused)

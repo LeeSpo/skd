@@ -118,7 +118,7 @@ private struct RemoteFileEditor: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Text(model.entry.path)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(Typography.Token.secondaryMono.font)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(model.entry.path)
@@ -182,7 +182,7 @@ private struct RemoteFileEditor: View {
                         .accessibilityLabel(model.entry.name)
                 } else {
                     Image(systemName: model.kind == .image ? "photo" : "doc")
-                        .font(.system(size: 38))
+                        .font(Typography.Token.glyphHero.font)
                         .foregroundStyle(.secondary)
                     if model.kind == .binary { Text("Open this file with its default app.") }
                 }

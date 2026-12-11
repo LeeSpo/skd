@@ -60,6 +60,8 @@ struct Checks {
         try await markedTextOnlySendsCommittedBytesToItsOwnTerminal()
         try focusChangeClearsOldComposition()
         print("Passed AppKit marked text, independent UTF-8 commits and focus cleanup.")
+        try typographyMatchesTheRecordedBaseline()
+        print("Passed the typography token baseline.")
         try chromeMatchesOriginalMaterialAndAssets()
         print("Passed AppKit material, light/dark and accessibility colors, and Lucide assets.")
         try palettesDecodeEveryTauriVariant()

@@ -87,7 +87,7 @@ struct DualPanePage: View {
             }
             .overlay { connectionPrompt(colors) }
         }
-        .font(.system(size: 13))
+        .font(Typography.Token.body.font)
         .foregroundStyle(colors.foreground)
         .background(Color(nsColor: colors.background))
         .sheet(item: Binding(get: { model.remote.browser.directoryOperation },

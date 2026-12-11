@@ -22,7 +22,7 @@ struct MonitorPanelPicker: View {
             }
         } label: {
             Image(systemName: "line.3.horizontal.decrease.circle")
-                .font(.system(size: 15))
+                .font(Typography.Token.glyphLarge.font)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -69,7 +69,7 @@ struct SystemMonitor: View {
                 networkPanel
                 latencyPanel
             }
-            .font(.system(size: 11))
+            .font(Typography.Token.secondary.font)
             .padding(10)
         }
     }
@@ -342,7 +342,7 @@ struct SystemMonitor: View {
                                                 @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(panel.title)
-                .font(.system(size: 12, weight: .semibold))
+                .font(Typography.Token.denseSemibold.font)
                 .accessibilityAddTraits(.isHeader)
             VStack(alignment: .leading, spacing: 8) {
                 if poll.hasSample {

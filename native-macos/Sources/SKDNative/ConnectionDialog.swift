@@ -180,7 +180,7 @@ package struct ConnectionDialog: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .font(.system(size: 13))
+        .font(Typography.Token.body.font)
         .foregroundStyle(colors.foreground)
         .onChange(of: editing?.id) { _, _ in
             draft = Draft(editing: editing, store: store)
@@ -194,10 +194,10 @@ package struct ConnectionDialog: View {
             HStack(spacing: 8) {
                 ChromeIcon.server.view(size: 16).foregroundStyle(colors.muted)
                 Text(editing == nil ? "New Connection" : "Edit Connection")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(Typography.Token.dialogTitle.font)
             }
             Text("Configure connection settings and authentication options")
-                .font(.system(size: 12))
+                .font(Typography.Token.dense.font)
                 .foregroundStyle(colors.muted)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -242,7 +242,7 @@ package struct ConnectionDialog: View {
         } label: {
             HStack(spacing: 6) {
                 icon.view(size: 14)
-                Text(title).font(.system(size: 12, weight: .medium))
+                Text(title).font(Typography.Token.denseMedium.font)
             }
             .padding(.horizontal, 12)
             .frame(height: 24)
@@ -273,7 +273,7 @@ package struct ConnectionDialog: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 toggle(isOn: $draft.saveAsConnection)
-                Text("Save as persistent connection").font(.system(size: 13))
+                Text("Save as persistent connection").font(Typography.Token.body.font)
                 Spacer(minLength: 0)
                 if draft.saveAsConnection {
                     folderPicker(colors)
@@ -282,7 +282,7 @@ package struct ConnectionDialog: View {
 
             if let message = draft.errorMessage {
                 Text(message)
-                    .font(.system(size: 12))
+                    .font(Typography.Token.dense.font)
                     .foregroundStyle(Color(nsColor: colors.destructive))
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -346,7 +346,7 @@ package struct ConnectionDialog: View {
         Text(draft.protocolName == "FTP"
              ? "Use your server's FTP port (usually 21). For file transfers over SSH, select SFTP and use the SSH port."
              : "SSH and SFTP use your server's SSH port (usually 22).")
-            .font(.system(size: 12))
+            .font(Typography.Token.dense.font)
             .foregroundStyle(colors.muted)
         if draft.protocolName == "FTP" {
             Toggle("Use explicit TLS (FTPS)", isOn: $draft.ftpsEnabled)
@@ -386,7 +386,7 @@ package struct ConnectionDialog: View {
                                 browseButton(colors)
                             }
                             Text("The key file will be copied to Keychain when saved")
-                                .font(.system(size: 12))
+                                .font(Typography.Token.dense.font)
                                 .foregroundStyle(colors.muted)
                         }
                     }
@@ -395,14 +395,14 @@ package struct ConnectionDialog: View {
                         ZStack(alignment: .topLeading) {
                             if draft.privateKeyContent.isEmpty {
                                 Text("Paste your PEM or OpenSSH private key here")
-                                    .font(.system(size: 12))
+                                    .font(Typography.Token.dense.font)
                                     .foregroundStyle(colors.muted)
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 6)
                                     .allowsHitTesting(false)
                             }
                             TextEditor(text: $draft.privateKeyContent)
-                                .font(.system(size: 12, design: .monospaced))
+                                .font(Typography.Token.denseMono.font)
                                 .scrollContentBackground(.hidden)
                                 .frame(minHeight: 120)
                         }
@@ -426,7 +426,7 @@ package struct ConnectionDialog: View {
         if showsRememberPassword {
             HStack(spacing: 8) {
                 toggle(isOn: $draft.rememberPassword)
-                Text("Remember Password").font(.system(size: 13))
+                Text("Remember Password").font(Typography.Token.body.font)
             }
         }
     }
@@ -452,7 +452,7 @@ package struct ConnectionDialog: View {
             draft.privateKeySource = value
         } label: {
             Text(title)
-                .font(.system(size: 13, weight: .medium))
+                .font(Typography.Token.bodyMedium.font)
                 .foregroundStyle(selected ? colors.foreground : colors.muted)
                 .frame(maxWidth: .infinity)
                 .frame(height: 26)
@@ -470,7 +470,7 @@ package struct ConnectionDialog: View {
                 ChromeIcon.folder.view(size: 14)
                 Text("Browse…")
             }
-            .font(.system(size: 13, weight: .medium))
+            .font(Typography.Token.bodyMedium.font)
             .foregroundStyle(colors.foreground)
             .padding(.horizontal, 12)
             .frame(height: 28)
@@ -530,10 +530,10 @@ package struct ConnectionDialog: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 icon.view(size: 16)
-                Text(title).font(.system(size: 14, weight: .semibold))
+                Text(title).font(Typography.Token.subheadSemibold.font)
             }
             Text(description)
-                .font(.system(size: 12))
+                .font(Typography.Token.dense.font)
                 .foregroundStyle(colors.muted)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -542,7 +542,7 @@ package struct ConnectionDialog: View {
     private func field<Content: View>(_ title: String, colors: ChromeColors,
                                       @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.system(size: 13, weight: .medium))
+            Text(title).font(Typography.Token.bodyMedium.font)
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -550,7 +550,7 @@ package struct ConnectionDialog: View {
 
     private func input<Content: View>(_ content: Content, colors: ChromeColors) -> some View {
         content
-            .font(.system(size: 13))
+            .font(Typography.Token.body.font)
             .foregroundStyle(colors.foreground)
             .padding(.horizontal, 10)
             .frame(height: 28)
@@ -582,7 +582,7 @@ package struct ConnectionDialog: View {
             HStack(spacing: 6) {
                 Text(options.first { $0.value == selection.wrappedValue }?.label
                      ?? selection.wrappedValue)
-                    .font(.system(size: 13))
+                    .font(Typography.Token.body.font)
                     .foregroundStyle(colors.foreground)
                     .lineLimit(1)
                 Spacer(minLength: 0)
@@ -606,9 +606,9 @@ package struct ConnectionDialog: View {
                            colors: ChromeColors) -> some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 13, weight: .medium))
+                Text(title).font(Typography.Token.bodyMedium.font)
                 Text(description)
-                    .font(.system(size: 12))
+                    .font(Typography.Token.dense.font)
                     .foregroundStyle(colors.muted)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -635,7 +635,7 @@ package struct ConnectionDialog: View {
                               colors: ChromeColors, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 13, weight: .medium))
+                .font(Typography.Token.bodyMedium.font)
                 .frame(minWidth: minWidth)
                 .padding(.horizontal, 12)
                 .frame(height: 28)

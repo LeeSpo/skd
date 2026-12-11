@@ -54,7 +54,7 @@ package struct WorkspaceChrome: View {
             }
             .overlay { overlays(colors) }
         }
-        .font(.system(size: 13))
+        .font(Typography.Token.body.font)
         .foregroundStyle(colors.foreground)
         .ignoresSafeArea()
         .onChange(of: workspace.activePortForwards?.id) { _, id in
@@ -122,7 +122,7 @@ package struct WorkspaceChrome: View {
                     }
                 } else {
                     Text("Workspace")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(Typography.Token.bodySemibold.font)
                         .padding(.leading, 4)
                 }
             }
@@ -553,7 +553,7 @@ private struct PageCapsule: View {
                         .frame(width: 8, height: 8)
                 }
                 Text(name)
-                    .font(.system(size: 13, weight: active && selected ? .medium : .regular))
+                    .font(active && selected ? Typography.Token.bodyMedium.font : Typography.Token.body.font)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
@@ -667,7 +667,7 @@ private struct NewTabMenuView: View {
                     if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         if searchResults.isEmpty {
                             Text("No matching connections")
-                                .font(.system(size: 13))
+                                .font(Typography.Token.body.font)
                                 .foregroundStyle(colors.muted)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 24)
@@ -679,7 +679,7 @@ private struct NewTabMenuView: View {
                         }
                     } else if all.isEmpty {
                         Text("No saved connections")
-                            .font(.system(size: 13))
+                            .font(Typography.Token.body.font)
                             .foregroundStyle(colors.muted)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 24)
@@ -689,7 +689,7 @@ private struct NewTabMenuView: View {
                                 ChromeIcon.clock.view(size: 12)
                                 Text("Recent Connections")
                             }
-                            .font(.system(size: 11, weight: .medium))
+                            .font(Typography.Token.secondaryMedium.font)
                             .foregroundStyle(colors.muted)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
@@ -727,7 +727,7 @@ private struct NewTabMenuView: View {
 
     private func heading(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: 11, weight: .medium))
+            .font(Typography.Token.secondaryMedium.font)
             .foregroundStyle(colors.muted)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
@@ -742,17 +742,17 @@ private struct NewTabMenuView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 8) {
                         Text(record.name)
-                            .font(.system(size: 13, weight: .medium))
+                            .font(Typography.Token.bodyMedium.font)
                             .lineLimit(1)
                         Text(record.protocolName)
-                            .font(.system(size: 11))
+                            .font(Typography.Token.secondary.font)
                             .foregroundStyle(colors.muted)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
                             .background(colors.foreground.opacity(0.08), in: RoundedRectangle(cornerRadius: 3))
                     }
                     Text(subtitle(of: record))
-                        .font(.system(size: 11))
+                        .font(Typography.Token.secondary.font)
                         .foregroundStyle(colors.muted)
                         .lineLimit(1)
                 }

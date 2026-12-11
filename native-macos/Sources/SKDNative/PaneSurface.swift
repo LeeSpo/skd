@@ -41,7 +41,7 @@ private extension Pane {
         terminal.collapseBrightColorsToBase = false
         terminal.selectedTextBackgroundColor = theme.selection
         terminal.font = NSFont(name: settings.fontFamily ?? "Menlo", size: settings.fontSize)
-            ?? NSFont.monospacedSystemFont(ofSize: settings.fontSize, weight: .regular)
+            ?? NSFont.monospacedSystemFont(ofSize: settings.fontSize, weight: .regular)  // typography:exempt terminal font is a user setting
         terminal.lineSpacing = CGFloat(settings.lineHeight)
         terminal.changeScrollback(settings.scrollback)
         terminal.setCursorStyle(CursorStyle(settings.cursorStyle, blink: settings.cursorBlink))
@@ -206,7 +206,7 @@ private struct PaneContent: View {
             SwiftUI.Color(nsColor: colors.background)
             VStack(alignment: .leading, spacing: 12) {
                 Text("Connecting to \(name)")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(Typography.Token.bodyMedium.font)
                 ConnectionProgressSegments(attempt: attempt, colors: colors)
             }
             .frame(maxWidth: 576, alignment: .leading)

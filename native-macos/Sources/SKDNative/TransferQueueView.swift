@@ -44,7 +44,7 @@ struct TransferQueueView<Model: TransferQueueDisplaying>: View {
                         }
                     }
                 }
-                .font(.system(size: 11))
+                .font(Typography.Token.secondary.font)
                 .frame(height: model.expanded ? max(28, availableHeight * 0.4) : nil)
                 .background(Color(nsColor: colors.background))
                 .overlay(alignment: .top) { Rectangle().fill(colors.hairline).frame(height: 1) }

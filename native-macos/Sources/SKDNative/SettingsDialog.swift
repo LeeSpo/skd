@@ -119,7 +119,7 @@ package struct SettingsDialog: View {
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
-        .font(.system(size: 13))
+        .font(Typography.Token.body.font)
         .foregroundStyle(colors.foreground)
         .onAppear {
             if installedFonts == nil { installedFonts = AppSettings.installedMonospaceFonts() }
@@ -155,10 +155,10 @@ package struct SettingsDialog: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 ChromeIcon.settings.view(size: 16).foregroundStyle(colors.muted)
-                Text("Settings & Preferences").font(.system(size: 16, weight: .semibold))
+                Text("Settings & Preferences").font(Typography.Token.sheetTitle.font)
             }
             Text("Customize your SSH client experience and preferences")
-                .font(.system(size: 12))
+                .font(Typography.Token.dense.font)
                 .foregroundStyle(colors.muted)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -198,7 +198,7 @@ package struct SettingsDialog: View {
     private func contentPane(_ colors: ChromeColors, _ tokens: DialogTokens) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(activeTab.label)
-                .font(.system(size: 22, weight: .bold))
+                .font(Typography.Token.pageTitle.font)
                 .padding(.top, 20)
                 .padding(.horizontal, 20)
             ScrollView {
@@ -261,7 +261,7 @@ package struct SettingsDialog: View {
                 VStack(alignment: .leading, spacing: 8) {
                     fieldLabel("Workspace Color Palette")
                     Text("Choose a workspace palette for light and dark appearances. Select terminal and editor themes in the sections below.")
-                        .font(.system(size: 12))
+                        .font(Typography.Token.dense.font)
                         .foregroundStyle(colors.muted)
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
                               spacing: 8) {
@@ -289,7 +289,7 @@ package struct SettingsDialog: View {
                           isOn: transparencyBinding, disabled: transparencyBlocked, colors)
                 if transparencyBlocked {
                     Text("Turn off Reduce Transparency or Increase Contrast in System Settings to use a translucent terminal.")
-                        .font(.system(size: 11))
+                        .font(Typography.Token.secondary.font)
                         .foregroundStyle(colors.muted)
                 }
                 if draft.allowTransparency && !transparencyBlocked {
@@ -321,7 +321,7 @@ package struct SettingsDialog: View {
     /// or change the image, remove it, then tune opacity, blur and position.
     private func backgroundImageControls(_ colors: ChromeColors, _ tokens: DialogTokens) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Background Image").font(.system(size: 16, weight: .medium))
+            Text("Background Image").font(Typography.Token.groupTitle.font)
             HStack(spacing: 8) {
                 Button { chooseBackgroundImage() } label: {
                     HStack(spacing: 8) {
@@ -345,7 +345,7 @@ package struct SettingsDialog: View {
             }
             if let backgroundImageError {
                 Text(backgroundImageError)
-                    .font(.system(size: 11))
+                    .font(Typography.Token.secondary.font)
                     .foregroundStyle(Color(nsColor: colors.destructive))
             }
             if let backgroundImage = draft.backgroundImage {
@@ -357,7 +357,7 @@ package struct SettingsDialog: View {
                             .strokeBorder(tokens.color("input"), lineWidth: 0.5))
                         .accessibilityHidden(true)
                     Text("Background image will be displayed behind the terminal text. Adjust opacity and blur for better readability.")
-                        .font(.system(size: 11))
+                        .font(Typography.Token.secondary.font)
                         .foregroundStyle(colors.muted)
                 }
                 sliderRow("Image Opacity: \(Int(draft.backgroundImageOpacity.rounded()))%",
@@ -464,7 +464,7 @@ package struct SettingsDialog: View {
            let font = NSFont(name: name, size: CGFloat(draft.fontSize)) {
             return Font(font)
         }
-        return .system(size: CGFloat(draft.fontSize), design: .monospaced)
+        return .system(size: CGFloat(draft.fontSize), design: .monospaced)  // typography:exempt previews the user's font setting
     }
 
     // MARK: - Terminal
@@ -647,7 +647,7 @@ package struct SettingsDialog: View {
                         .textFieldStyle(.roundedBorder)
                 }
                 Text("Shortcut changes apply after you save, including while a terminal is focused. They do not change the shortcuts shown in the macOS menu. Close in the menu stays ⌘W. Tab switching uses ⌃ so it does not take over ⌘Tab.")
-                    .font(.system(size: 12))
+                    .font(Typography.Token.dense.font)
                     .foregroundStyle(colors.muted)
                     .padding(16)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -668,7 +668,7 @@ package struct SettingsDialog: View {
                     VStack(alignment: .leading, spacing: 2) {
                         fieldLabel("Check for Updates")
                         Text("Automatically check GitHub for new releases")
-                            .font(.system(size: 12))
+                            .font(Typography.Token.dense.font)
                             .foregroundStyle(colors.muted)
                     }
                     Spacer(minLength: 8)
@@ -696,7 +696,7 @@ package struct SettingsDialog: View {
                                         @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
-                .font(.system(size: 11, weight: .semibold))
+                .font(Typography.Token.secondarySemibold.font)
                 .foregroundStyle(colors.muted)
                 .padding(.horizontal, 12)
             VStack(alignment: .leading, spacing: 16) { content() }
@@ -705,7 +705,7 @@ package struct SettingsDialog: View {
                 .background(tokens.groupedBackground, in: RoundedRectangle(cornerRadius: 10))
             if let footer {
                 Text(footer)
-                    .font(.system(size: 11))
+                    .font(Typography.Token.secondary.font)
                     .foregroundStyle(colors.muted)
                     .padding(.horizontal, 12)
             }
@@ -713,7 +713,7 @@ package struct SettingsDialog: View {
     }
 
     private func fieldLabel(_ text: String) -> some View {
-        Text(text).font(.system(size: 13, weight: .medium))
+        Text(text).font(Typography.Token.bodyMedium.font)
     }
 
     private func sliderRow(_ label: String, value: Binding<Double>, range: ClosedRange<Double>,
@@ -733,7 +733,7 @@ package struct SettingsDialog: View {
                 fieldLabel(label)
                 if let description {
                     Text(description)
-                        .font(.system(size: 12))
+                        .font(Typography.Token.dense.font)
                         .foregroundStyle(colors.muted)
                 }
             }
@@ -858,7 +858,7 @@ private struct DialogNavRow: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 icon.view(size: 16)
-                Text(label).font(.system(size: 13))
+                Text(label).font(Typography.Token.body.font)
                 Spacer(minLength: 0)
             }
             .foregroundStyle(selected || hovering ? colors.foreground : colors.muted)
@@ -930,9 +930,9 @@ private struct DialogPaletteCard: View {
                     .strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
                 .padding(.bottom, 8)
 
-                Text(palette.title).font(.system(size: 14, weight: .medium))
+                Text(palette.title).font(Typography.Token.subheadMedium.font)
                 Text(summary)
-                    .font(.system(size: 12))
+                    .font(Typography.Token.dense.font)
                     .foregroundStyle(colors.muted)
                     .padding(.top, 2)
             }
@@ -986,12 +986,12 @@ private struct DialogMenu<Content: View>: View {
             HStack(spacing: 8) {
                 Text(title).lineLimit(1)
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 10, weight: .bold))
+                    .font(Typography.Token.glyphSmall.font)
                     .foregroundStyle(Color.white)
                     .frame(width: 16, height: 16)
                     .background(tokens.color("primary"), in: RoundedRectangle(cornerRadius: 4))
             }
-            .font(.system(size: 13))
+            .font(Typography.Token.body.font)
             .foregroundStyle(colors.foreground)
             .padding(.horizontal, 12)
             .frame(height: 28)

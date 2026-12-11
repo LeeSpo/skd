@@ -103,7 +103,7 @@ package final class TerminalContextMenuView: TerminalView {
         let paragraph = NSMutableParagraphStyle()
         paragraph.tabStops = [NSTextTab(textAlignment: .right, location: 200, options: [:])]
         let text = NSMutableAttributedString(string: "\(title)\t\(hint)", attributes: [
-            .font: NSFont.menuFont(ofSize: 0),
+            .font: NSFont.menuFont(ofSize: 0),  // typography:exempt 0 means the system menu font
             .paragraphStyle: paragraph,
         ])
         text.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor,

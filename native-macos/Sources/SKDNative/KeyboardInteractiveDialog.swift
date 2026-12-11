@@ -44,12 +44,12 @@ package struct KeyboardInteractiveDialog: View {
         VStack(spacing: 16) {                  // gap-4
             VStack(spacing: 8) {               // header gap-2, centred by .macos-alert
                 Text(challenge.name.isEmpty ? "Authentication Required" : challenge.name)
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(Typography.Token.alertTitle.font)
 
                 Text(challenge.instructions.isEmpty
                      ? "\(host) is asking for more information before it lets you in."
                      : challenge.instructions)
-                    .font(.system(size: 14))
+                    .font(Typography.Token.subhead.font)
                     .foregroundStyle(colors.muted)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -59,7 +59,7 @@ package struct KeyboardInteractiveDialog: View {
                 ForEach(Array(challenge.prompts.enumerated()), id: \.offset) { index, prompt in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(prompt.prompt)
-                            .font(.system(size: 13))
+                            .font(Typography.Token.body.font)
                             .foregroundStyle(colors.muted)
                         Group {
                             if prompt.echo {
@@ -102,7 +102,7 @@ package struct KeyboardInteractiveDialog: View {
     private var cancelButton: some View {
         Button(action: onCancel) {
             Text("Cancel")
-                .font(.system(size: 13, weight: .medium))
+                .font(Typography.Token.bodyMedium.font)
                 .foregroundStyle(colors.foreground)
                 .padding(.horizontal, 12)
                 .frame(height: 28)
@@ -120,7 +120,7 @@ package struct KeyboardInteractiveDialog: View {
     private var submitButton: some View {
         Button { onSubmit(answers) } label: {
             Text("Continue")
-                .font(.system(size: 13, weight: .medium))
+                .font(Typography.Token.bodyMedium.font)
                 .foregroundStyle(Color.white)
                 .padding(.horizontal, 12)
                 .frame(height: 28)

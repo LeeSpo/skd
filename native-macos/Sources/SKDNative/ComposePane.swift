@@ -69,7 +69,7 @@ struct ComposePane: View {
             .overlay(alignment: .topLeading) {
                 if draft.isEmpty {
                     Text(isConnected ? "Type commands or scripts here…" : "Terminal not connected")
-                        .font(.system(size: 13, design: .monospaced))
+                        .font(Typography.Token.bodyMono.font)
                         .foregroundStyle(colors.muted)
                         .padding(12)
                         .allowsHitTesting(false)
@@ -82,7 +82,7 @@ struct ComposePane: View {
     private var actions: some View {
         HStack(spacing: 12) {
             Text("Ctrl+Enter to send · Enter for new line")
-                .font(.system(size: 11))
+                .font(Typography.Token.secondary.font)
                 .foregroundStyle(colors.muted)
             Spacer(minLength: 0)
             Toggle("", isOn: clearAfterSend)
@@ -99,7 +99,7 @@ struct ComposePane: View {
 
     private func errorRow(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 11))
+            .font(Typography.Token.secondary.font)
             .foregroundStyle(SwiftUI.Color(nsColor: colors.destructive))
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16)
@@ -114,7 +114,7 @@ struct ComposePane: View {
                 icon.view(size: 14)
                 Text(title)
             }
-            .font(.system(size: 13, weight: .medium))
+            .font(Typography.Token.bodyMedium.font)
             .foregroundStyle(primary ? SwiftUI.Color.white : colors.foreground)
             .padding(.horizontal, 12)
             .frame(height: 28)
@@ -185,7 +185,7 @@ private struct ComposeTextEditor: NSViewRepresentable {
         view.autoresizingMask = [.width]
         view.textContainer?.widthTracksTextView = true
         view.textContainerInset = NSSize(width: 12, height: 12)
-        view.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        view.font = Typography.Token.bodyMono.nsFont
         view.textColor = .labelColor
         view.drawsBackground = false
         view.isRichText = false

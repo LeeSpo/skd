@@ -181,7 +181,7 @@ package struct ConnectionProgressSegments: View {
                         .foregroundStyle(Color(nsColor: colors.destructive))
                 }
                 Text(statusText(displayStage: displayStage))
-                    .font(.system(size: 12))
+                    .font(Typography.Token.dense.font)
                     .foregroundStyle(isFailed ? Color(nsColor: colors.destructive) : colors.muted)
             }
             .frame(minHeight: 20, alignment: .leading)
@@ -270,10 +270,10 @@ package struct ConnectionFailureView: View {
 
             VStack(alignment: .leading, spacing: 4) {       // space-y-1
                 Text(Self.errorTitles[errorKind] ?? "Connection failed")
-                    .font(.system(size: 16, weight: .medium))
+                    .font(Typography.Token.groupTitle.font)
                     .foregroundStyle(Color(nsColor: colors.destructive))
                 Text("The connection stopped before the session became ready.")
-                    .font(.system(size: 14))
+                    .font(Typography.Token.subhead.font)
                     .foregroundStyle(colors.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -310,7 +310,7 @@ package struct ConnectionFailureView: View {
                 HStack(spacing: 6) {
                     ChromeIcon.chevronRight.view(size: 12)
                         .rotationEffect(.degrees(showsDetails ? 90 : 0))
-                    Text("Technical details").font(.system(size: 12, weight: .medium))
+                    Text("Technical details").font(Typography.Token.denseMedium.font)
                 }
                 .foregroundStyle(colors.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -320,7 +320,7 @@ package struct ConnectionFailureView: View {
 
             if showsDetails {
                 Text(message)
-                    .font(.system(size: 12, design: .monospaced))
+                    .font(Typography.Token.denseMono.font)
                     .foregroundStyle(colors.foreground)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
@@ -343,7 +343,7 @@ package struct ConnectionFailureView: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 icon.view(size: 16)
-                Text(title).font(.system(size: 12, weight: .medium))
+                Text(title).font(Typography.Token.denseMedium.font)
             }
             .foregroundStyle(primary ? Color.white : colors.foreground)
             .padding(.horizontal, 10)

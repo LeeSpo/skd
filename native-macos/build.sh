@@ -11,6 +11,8 @@ export CLANG_MODULE_CACHE_PATH="$build_dir/ModuleCache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$CLANG_MODULE_CACHE_PATH"
 mkdir -p "$CLANG_MODULE_CACHE_PATH"
 
+bun "$native_dir/scripts/check-typography.mjs"
+
 symbols_manifest="$build_dir/checkouts/CodeEditSymbols/Package.swift"
 symbols_copy='.copy("Symbols.xcassets")'
 editor_sources="$build_dir/checkouts/CodeEditSourceEditor/Sources/CodeEditSourceEditor"

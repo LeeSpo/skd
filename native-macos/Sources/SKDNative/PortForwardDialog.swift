@@ -103,9 +103,9 @@ struct PortForwardDialog: View {
             ChromeIcon.portForwarding.view(size: 19)
                 .foregroundStyle(Color(nsColor: colors.primary))
             VStack(alignment: .leading, spacing: 3) {
-                Text("Port Forwarding").font(.system(size: 16, weight: .semibold))
+                Text("Port Forwarding").font(Typography.Token.sheetTitle.font)
                 Text(session.name == session.host ? session.host : "\(session.name) · \(session.host)")
-                    .font(.system(size: 12))
+                    .font(Typography.Token.dense.font)
                     .foregroundStyle(colors.muted)
                     .lineLimit(1)
             }
@@ -145,12 +145,12 @@ struct PortForwardDialog: View {
                             HStack {
                                 Text(bookmark.name).fontWeight(.medium)
                                 if bookmark.autoStart {
-                                    Text("Auto-start").foregroundStyle(colors.muted).font(.system(size: 11))
+                                    Text("Auto-start").foregroundStyle(colors.muted).font(Typography.Token.secondary.font)
                                 }
                             }
                             let port = bookmark.localPort == 0 ? "Auto" : String(bookmark.localPort)
                             Text("\(endpoint(bookmark.localBindHost, port)) → \(endpoint(bookmark.remoteHost, String(bookmark.remotePort)))")
-                                .font(.system(size: 11, design: .monospaced))
+                                .font(Typography.Token.secondaryMono.font)
                                 .foregroundStyle(colors.muted)
                         }
                         .lineLimit(1)
@@ -188,7 +188,7 @@ struct PortForwardDialog: View {
                     Toggle("Start automatically on connect", isOn: $draft.autoStart)
                 } else {
                     Text("Save this SSH connection to keep bookmarks.")
-                        .font(.system(size: 11)).foregroundStyle(colors.muted)
+                        .font(Typography.Token.secondary.font).foregroundStyle(colors.muted)
                 }
                 Spacer()
                 if draft.bookmarkId != nil {
@@ -213,7 +213,7 @@ struct PortForwardDialog: View {
 
     private func field(_ title: String, placeholder: String, value: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.system(size: 11)).foregroundStyle(colors.muted)
+            Text(title).font(Typography.Token.secondary.font).foregroundStyle(colors.muted)
             TextField(placeholder, text: value)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel(title)
@@ -236,7 +236,7 @@ struct PortForwardDialog: View {
                     HStack(spacing: 8) {
                         if let name = forward.name { Text(name).fontWeight(.medium).lineLimit(1) }
                         Text("\(endpoint(forward.localBindHost, String(forward.localPort))) → \(endpoint(forward.remoteHost, String(forward.remotePort)))")
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(Typography.Token.secondaryMono.font)
                             .lineLimit(1)
                             .textSelection(.enabled)
                         Spacer()
@@ -249,10 +249,10 @@ struct PortForwardDialog: View {
                         Text(forward.localStatus == "listening" ? "Listening" : "Listener error")
                         Text(session.testingForwards.contains(forward.id) ? "Checking target…" : targetStatus(forward.targetStatus))
                     }
-                    .font(.system(size: 11, weight: .medium))
+                    .font(Typography.Token.secondaryMedium.font)
                     .foregroundStyle(colors.muted)
                     if let lastError = forward.lastError {
-                        Text(lastError).font(.system(size: 11)).foregroundStyle(Color(nsColor: colors.destructive))
+                        Text(lastError).font(Typography.Token.secondary.font).foregroundStyle(Color(nsColor: colors.destructive))
                     }
                 }
                 .padding(8)

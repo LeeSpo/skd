@@ -87,7 +87,7 @@ package struct TerminalSearchBar: View {
 
     private func toggle(_ help: String, glyph: String, isOn: Binding<Bool>) -> some View {
         Button { isOn.wrappedValue.toggle() } label: {
-            Text(glyph).font(.system(size: 13, weight: .medium))
+            Text(glyph).font(Typography.Token.bodyMedium.font)
         }
         .buttonStyle(SearchBarButtonStyle(colors: colors, filled: isOn.wrappedValue))
         .help(help)
@@ -157,7 +157,7 @@ private struct SearchField: NSViewRepresentable {
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = .systemFont(ofSize: 13)
+        field.font = Typography.Token.body.nsFont
         field.textColor = .labelColor
         field.usesSingleLineMode = true
         field.cell?.wraps = false

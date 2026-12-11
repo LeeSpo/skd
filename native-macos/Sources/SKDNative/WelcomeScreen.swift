@@ -66,13 +66,13 @@ package struct WelcomeScreen: View {
         VStack(alignment: .leading, spacing: 0) {
             appIcon
             Text("Your workspace, connected.")
-                .font(.system(size: 22, weight: .bold))
+                .font(Typography.Token.pageTitle.font)
             Text("Version \(version)")
-                .font(.system(size: 11))
+                .font(Typography.Token.secondary.font)
                 .foregroundStyle(colors.muted)
                 .padding(.top, 4)
             Text("Remote servers and your local shell. One quiet place to get things done.")
-                .font(.system(size: 13))
+                .font(Typography.Token.body.font)
                 .foregroundStyle(colors.muted)
                 .frame(maxWidth: 384, alignment: .leading)
                 .padding(.top, 8)
@@ -81,7 +81,7 @@ package struct WelcomeScreen: View {
             preferencesButton(colors)
                 .padding(.top, 12)
             Text("Saved connections are always within reach in the sidebar.")
-                .font(.system(size: 12))
+                .font(Typography.Token.dense.font)
                 .foregroundStyle(colors.muted)
                 .padding(.top, 32)
         }
@@ -116,9 +116,9 @@ package struct WelcomeScreen: View {
                     ChromeIcon.server.view(size: 20)
                         .foregroundStyle(Color(nsColor: colors.primary))
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Connect to a server").font(.system(size: 13))
+                        Text("Connect to a server").font(Typography.Token.body.font)
                         Text("Start a secure SSH or SFTP session")
-                            .font(.system(size: 12))
+                            .font(Typography.Token.dense.font)
                             .foregroundStyle(colors.muted)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -135,9 +135,9 @@ package struct WelcomeScreen: View {
                     HStack(spacing: 12) {
                         ChromeIcon.terminal.view(size: 20).foregroundStyle(colors.muted)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Open a local terminal").font(.system(size: 13))
+                            Text("Open a local terminal").font(Typography.Token.body.font)
                             Text("Work with the shell on this Mac")
-                                .font(.system(size: 12))
+                                .font(Typography.Token.dense.font)
                                 .foregroundStyle(colors.muted)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -164,7 +164,7 @@ package struct WelcomeScreen: View {
             HStack(spacing: 12) {
                 ChromeIcon.settings2.view(size: 16)
                 Text("Preferences")
-                    .font(.system(size: 13))
+                    .font(Typography.Token.body.font)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 keyHint(colors)
             }
@@ -178,7 +178,7 @@ package struct WelcomeScreen: View {
 
     private func keyHint(_ colors: ChromeColors) -> some View {
         Text("⌘,")
-            .font(.system(size: 11))
+            .font(Typography.Token.secondary.font)
             .foregroundStyle(colors.muted)
             .frame(minWidth: 24)
             .padding(.horizontal, 5)
@@ -194,7 +194,7 @@ package struct WelcomeScreen: View {
     private func recentColumn(_ colors: ChromeColors) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Recent")
-                .font(.system(size: 11, weight: .semibold))
+                .font(Typography.Token.secondarySemibold.font)
                 .foregroundStyle(colors.muted)
                 .padding(.horizontal, 8)
             VStack(alignment: .leading, spacing: 0) {
@@ -204,10 +204,10 @@ package struct WelcomeScreen: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 0) {
                             Text(connection.name)
-                                .font(.system(size: 13))
+                                .font(Typography.Token.body.font)
                                 .lineLimit(1)
                             Text("\(connection.username)@\(connection.host)")
-                                .font(.system(size: 11))
+                                .font(Typography.Token.secondary.font)
                                 .foregroundStyle(colors.muted)
                                 .lineLimit(1)
                         }
