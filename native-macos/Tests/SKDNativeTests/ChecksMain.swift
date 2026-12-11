@@ -6,6 +6,8 @@ import SKDNative
 struct Checks {
     @MainActor static func main() async throws {
         _ = NSApplication.shared
+        try terminalDragSelectsText()
+        print("Passed terminal text selection in a window with background dragging.")
         try await workspaceBottomPanelResizesBelowTerminal()
         print("Passed bottom panel full-range resizing, drag-to-close and restored height.")
         try await sshBridgeAgainstLocalPTY()

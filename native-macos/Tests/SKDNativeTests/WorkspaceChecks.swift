@@ -6,6 +6,43 @@ import SwiftUI
 import SKDNative
 
 @MainActor
+func terminalDragSelectsText() throws {
+    let workspace = temporaryWorkspace()
+    defer { try? FileManager.default.removeItem(at: workspace.connections.directory) }
+    let pane = Pane()
+    let tab = WorkspaceTab(id: "terminal-selection-check", name: "Local", isLocal: true,
+                           host: "localhost", username: "", status: .pending, pane: pane)
+    workspace.addTab(tab)
+    let window = WorkspaceWindow(contentRect: CGRect(x: 0, y: 0, width: 960, height: 600),
+                                 styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+    window.isMovableByWindowBackground = true
+    window.installContent(WorkspaceChrome(workspace: workspace))
+    let content = try unwrap(window.contentView, "The workspace did not install its content")
+    content.layoutSubtreeIfNeeded()
+
+    let terminal = pane.terminal
+    let start = terminal.convert(NSPoint(x: 2, y: terminal.bounds.maxY - 8), to: nil)
+    let hit = content.hitTest(content.convert(start, from: nil))
+    try expect(hit === terminal, "The mouse press must hit the terminal text surface")
+    try expect(!terminal.mouseDownCanMoveWindow, "A press on terminal text must never start a window drag")
+
+    let sample = "terminal drag check"
+    terminal.feed(text: sample)
+    let end = NSPoint(x: start.x + 240, y: start.y)
+    func event(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+        try unwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                     timestamp: ProcessInfo.processInfo.systemUptime,
+                                     windowNumber: window.windowNumber, context: nil,
+                                     eventNumber: 0, clickCount: 1, pressure: 1),
+                   "Could not create terminal mouse event")
+    }
+    terminal.mouseDown(with: try event(.leftMouseDown, at: start))
+    terminal.mouseDragged(with: try event(.leftMouseDragged, at: end))
+    terminal.mouseUp(with: try event(.leftMouseUp, at: end))
+    try expect(terminal.getSelection()?.contains(sample) == true, "Dragging must select the terminal text")
+}
+
+@MainActor
 func workspacePagesAndSplitsKeepSessions() throws {
     let workspace = temporaryWorkspace()
     workspace.container.frame = CGRect(x: 0, y: 0, width: 960, height: 600)

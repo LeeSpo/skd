@@ -23,6 +23,9 @@ package final class TerminalContextMenuView: TerminalView {
     private var menuTarget: TerminalMenuTarget?
     private var keyMonitor: Any?
 
+    // The workspace allows background dragging. Let SwiftTerm handle presses on terminal text.
+    package override var mouseDownCanMoveWindow: Bool { false }
+
     // MARK: - Menu
 
     package override func menu(for event: NSEvent) -> NSMenu? {
