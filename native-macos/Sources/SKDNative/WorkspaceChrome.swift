@@ -856,7 +856,7 @@ private struct NewTabMenuView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 8) {
                         Text(record.name)
-                            .font(Typography.Token.bodyMedium.font)
+                            .font(Typography.Token.body.font)
                             .lineLimit(1)
                         Text(record.protocolName)
                             .font(Typography.Token.secondary.font)

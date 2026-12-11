@@ -223,7 +223,7 @@ package struct ConnectionSidebar: View {
                                 }
                                 VStack(alignment: .leading, spacing: 0) {
                                     Text(record.name)
-                                        .font(Typography.Token.bodyMedium.font)
+                                        .font(Typography.Token.body.font)
                                         .lineLimit(1)
                                     Text("\(record.username)@\(record.host)")
                                         .font(Typography.Token.secondary.font)

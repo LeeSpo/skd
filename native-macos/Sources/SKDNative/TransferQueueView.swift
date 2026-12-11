@@ -62,7 +62,7 @@ struct TransferQueueView<Model: TransferQueueDisplaying>: View {
             Button { model.expanded.toggle() } label: {
                 HStack(spacing: 8) {
                     Image(systemName: model.expanded ? "chevron.down" : "chevron.up")
-                    Text("Transfers").fontWeight(.medium)
+                    Text("Transfers").font(Typography.Token.secondaryMedium.font)
                     if active > 0 { Text("Active \(active)").foregroundStyle(colors.muted) }
                     if done > 0 { Text("Done \(done)").foregroundStyle(Color(nsColor: .systemGreen)) }
                     if failed > 0 { Text("Failed \(failed)").foregroundStyle(Color(nsColor: colors.destructive)) }

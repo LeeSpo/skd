@@ -1,13 +1,13 @@
 #!/usr/bin/env bun
-// Fails when chrome text is drawn at a raw size instead of a `Typography.Token`.
-// The terminal, editor and settings-preview fonts come from user settings and
-// carry a `// typography:exempt <reason>` comment instead.
+// Fails when chrome text is drawn at a raw size or weight instead of a
+// `Typography.Token`. The terminal, editor and settings-preview fonts come from
+// user settings and carry a `// typography:exempt <reason>` comment instead.
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "Sources", "SKDNative");
-const patterns = [/\.system\(size:/, /systemFont\(ofSize:/, /menuFont\(ofSize:/];
+const patterns = [/\.system\(size:/, /systemFont\(ofSize:/, /menuFont\(ofSize:/, /\.fontWeight\(/];
 const exempt = /\/\/ typography:exempt \S/;
 
 function sources(directory) {
@@ -28,8 +28,8 @@ for (const path of sources(root)) {
 }
 
 if (failures.length > 0) {
-  console.error("Raw font sizes; use a Typography.Token or add `// typography:exempt <reason>`:\n"
+  console.error("Raw font sizes or weights; use a Typography.Token or add `// typography:exempt <reason>`:\n"
     + failures.join("\n"));
   process.exit(1);
 }
-console.log("No raw font sizes outside Typography.swift.");
+console.log("No raw font sizes or weights outside Typography.swift.");

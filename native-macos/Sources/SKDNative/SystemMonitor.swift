@@ -213,7 +213,7 @@ struct SystemMonitor: View {
         ForEach(devices, id: \.index) { device in
             VStack(alignment: .leading, spacing: 6) {
                 Text("GPU \(device.index) · \(device.name)")
-                    .fontWeight(.semibold)
+                    .font(Typography.Token.secondarySemibold.font)
                     .lineLimit(1)
                     .help(device.name)
                 if let info = detection.gpus.first(where: { $0.index == device.index }) {
@@ -403,7 +403,7 @@ struct SystemMonitor: View {
 
     private func reading(_ value: Double, digits: Int = 0) -> Text {
         Text(percentText(value, digits: digits))
-            .fontWeight(.medium)
+            .font(Typography.Token.secondaryMedium.font)
             .monospacedDigit()
             .foregroundColor(color(MonitorSeverity(value)))
     }

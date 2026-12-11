@@ -189,7 +189,7 @@ struct LogMonitor: View {
             Button {
                 model.useRegex.toggle()
             } label: {
-                Text(".*").font(.system(.body, design: .monospaced)).fontWeight(.semibold)
+                Text(".*").font(Typography.Token.bodyMonoSemibold.font)
             }
             .buttonStyle(ChromeButtonStyle(colors: colors, box: 23, selected: model.useRegex))
             .accessibilityLabel("Regular Expression")
@@ -207,7 +207,7 @@ struct LogMonitor: View {
                     if selected { model.levels.remove(level) } else { model.levels.insert(level) }
                 } label: {
                     Text(String(level.label.prefix(1)))
-                        .fontWeight(.semibold)
+                        .font(Typography.Token.secondarySemibold.font)
                         .foregroundStyle(tint(for: level))
                 }
                 .buttonStyle(ChromeButtonStyle(colors: colors, box: 20, selected: selected))
@@ -293,7 +293,7 @@ struct LogMonitor: View {
                 .frame(width: 28, alignment: .trailing)
                 .accessibilityLabel("Line \(line.lineNumber)")
             Text(line.level == .unknown ? "·" : String(line.level.label.prefix(1)))
-                .fontWeight(.semibold)
+                .font(Typography.Token.secondaryMonoSemibold.font)
                 .foregroundStyle(tint(for: line.level))
                 .frame(width: 12)
                 .accessibilityLabel(line.level.label)

@@ -6,18 +6,19 @@ import SwiftUI
 /// `.headline`, `.title2`), which keep Dynamic Type scaling.
 package enum Typography {
     package enum Token: CaseIterable, Equatable {
-        case body, bodyMedium, bodySemibold, bodyMono
+        case body, bodyMedium, bodySemibold, bodyMono, bodyMonoSemibold
         case dense, denseMedium, denseSemibold, denseMono
-        case secondary, secondaryMedium, secondarySemibold, secondaryMono
+        case secondary, secondaryMedium, secondarySemibold, secondaryMono, secondaryMonoSemibold
         case subhead, subheadMedium, subheadSemibold
         case dialogTitle, sheetTitle, groupTitle, alertTitle, pageTitle
         case glyphSmall, glyphLarge, glyphHero
 
         package var size: CGFloat {
             switch self {
-            case .body, .bodyMedium, .bodySemibold, .bodyMono: 13
+            case .body, .bodyMedium, .bodySemibold, .bodyMono, .bodyMonoSemibold: 13
             case .dense, .denseMedium, .denseSemibold, .denseMono: 12
-            case .secondary, .secondaryMedium, .secondarySemibold, .secondaryMono: 11
+            case .secondary, .secondaryMedium, .secondarySemibold, .secondaryMono,
+                 .secondaryMonoSemibold: 11
             case .subhead, .subheadMedium, .subheadSemibold: 14
             case .dialogTitle: 15
             case .sheetTitle, .groupTitle: 16
@@ -31,10 +32,12 @@ package enum Typography {
 
         package var weight: Font.Weight {
             switch self {
-            case .bodyMedium, .denseMedium, .secondaryMedium, .subheadMedium, .groupTitle: .medium
+            case .bodyMedium, .denseMedium, .secondaryMedium, .subheadMedium,
+                 .groupTitle, .dialogTitle: .medium
             case .bodySemibold, .denseSemibold, .secondarySemibold, .subheadSemibold,
-                 .dialogTitle, .sheetTitle, .alertTitle: .semibold
-            case .pageTitle, .glyphSmall: .bold
+                 .bodyMonoSemibold, .secondaryMonoSemibold,
+                 .sheetTitle, .alertTitle, .pageTitle: .semibold
+            case .glyphSmall: .bold
             case .body, .bodyMono, .dense, .denseMono, .secondary, .secondaryMono,
                  .subhead, .glyphLarge, .glyphHero: .regular
             }
@@ -42,7 +45,7 @@ package enum Typography {
 
         package var design: Font.Design {
             switch self {
-            case .bodyMono, .denseMono, .secondaryMono: .monospaced
+            case .bodyMono, .denseMono, .secondaryMono, .bodyMonoSemibold, .secondaryMonoSemibold: .monospaced
             default: .default
             }
         }

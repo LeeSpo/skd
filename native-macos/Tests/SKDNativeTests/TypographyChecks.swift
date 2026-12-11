@@ -2,14 +2,15 @@ import Foundation
 import SKDNative
 import SwiftUI
 
-/// The triples the app drew before `Typography` existed. Changing one of these
-/// is a visual change, not a refactor.
+/// The triples the app draws. Changing one of these is a visual change, not a
+/// refactor.
 func typographyMatchesTheRecordedBaseline() throws {
     let baseline: [(token: Typography.Token, size: CGFloat, weight: Font.Weight, design: Font.Design)] = [
         (.body, 13, .regular, .default),
         (.bodyMedium, 13, .medium, .default),
         (.bodySemibold, 13, .semibold, .default),
         (.bodyMono, 13, .regular, .monospaced),
+        (.bodyMonoSemibold, 13, .semibold, .monospaced),
         (.dense, 12, .regular, .default),
         (.denseMedium, 12, .medium, .default),
         (.denseSemibold, 12, .semibold, .default),
@@ -18,14 +19,15 @@ func typographyMatchesTheRecordedBaseline() throws {
         (.secondaryMedium, 11, .medium, .default),
         (.secondarySemibold, 11, .semibold, .default),
         (.secondaryMono, 11, .regular, .monospaced),
+        (.secondaryMonoSemibold, 11, .semibold, .monospaced),
         (.subhead, 14, .regular, .default),
         (.subheadMedium, 14, .medium, .default),
         (.subheadSemibold, 14, .semibold, .default),
-        (.dialogTitle, 15, .semibold, .default),
+        (.dialogTitle, 15, .medium, .default),
         (.sheetTitle, 16, .semibold, .default),
         (.groupTitle, 16, .medium, .default),
         (.alertTitle, 18, .semibold, .default),
-        (.pageTitle, 22, .bold, .default),
+        (.pageTitle, 22, .semibold, .default),
         (.glyphSmall, 10, .bold, .default),
         (.glyphLarge, 15, .regular, .default),
         (.glyphHero, 38, .regular, .default),

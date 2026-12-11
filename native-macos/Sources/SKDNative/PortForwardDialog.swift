@@ -134,7 +134,7 @@ struct PortForwardDialog: View {
     private var bookmarkList: some View {
         if canSave {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Bookmarks").fontWeight(.semibold)
+                Text("Bookmarks").font(Typography.Token.bodySemibold.font)
                 if bookmarks.isEmpty {
                     Text("No bookmarks for this connection.").foregroundStyle(colors.muted)
                 }
@@ -143,7 +143,7 @@ struct PortForwardDialog: View {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack {
-                                Text(bookmark.name).fontWeight(.medium)
+                                Text(bookmark.name).font(Typography.Token.bodyMedium.font)
                                 if bookmark.autoStart {
                                     Text("Auto-start").foregroundStyle(colors.muted).font(Typography.Token.secondary.font)
                                 }
@@ -173,7 +173,8 @@ struct PortForwardDialog: View {
 
     private var form: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(draft.bookmarkId == nil ? "New Local Forward" : "Edit Bookmark").fontWeight(.semibold)
+            Text(draft.bookmarkId == nil ? "New Local Forward" : "Edit Bookmark")
+                .font(Typography.Token.bodySemibold.font)
             field("Name", placeholder: "Optional for temporary forwards", value: $draft.name)
             HStack(alignment: .top, spacing: 12) {
                 field("Local bind address", placeholder: "127.0.0.1", value: $draft.localHost)
@@ -224,7 +225,7 @@ struct PortForwardDialog: View {
     private var activeForwards: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Active Forwards").fontWeight(.semibold)
+                Text("Active Forwards").font(Typography.Token.bodySemibold.font)
                 Spacer()
                 Button("Refresh") { Task { await session.refresh() } }.buttonStyle(.borderless)
             }
@@ -234,7 +235,9 @@ struct PortForwardDialog: View {
             ForEach(session.forwards, id: \.id) { forward in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
-                        if let name = forward.name { Text(name).fontWeight(.medium).lineLimit(1) }
+                        if let name = forward.name {
+                            Text(name).font(Typography.Token.bodyMedium.font).lineLimit(1)
+                        }
                         Text("\(endpoint(forward.localBindHost, String(forward.localPort))) → \(endpoint(forward.remoteHost, String(forward.remotePort)))")
                             .font(Typography.Token.secondaryMono.font)
                             .lineLimit(1)
