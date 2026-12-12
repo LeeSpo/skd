@@ -651,16 +651,11 @@ impl TextMateDocument {
             };
             let ss = syntax_set();
             let matchers = scope_matchers();
-            for idx in parse_from..=last_line {
-                let tokens = parse_cached_line(
-                    &self.lines[idx].text,
-                    &mut parse_state,
-                    &mut scope_stack,
-                    ss,
-                    matchers,
-                );
-                self.lines[idx].tokens = Some(tokens);
-                self.lines[idx].state_after = Some((parse_state.clone(), scope_stack.clone()));
+            for line in &mut self.lines[parse_from..=last_line] {
+                let tokens =
+                    parse_cached_line(&line.text, &mut parse_state, &mut scope_stack, ss, matchers);
+                line.tokens = Some(tokens);
+                line.state_after = Some((parse_state.clone(), scope_stack.clone()));
             }
         }
 
