@@ -76,6 +76,7 @@ package struct SettingsDialog: View {
 
     private let settings: AppSettings
     private let appearance: ChromeAppearance
+    private let onCheckForUpdates: () -> Void
     private let onClose: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -93,9 +94,11 @@ package struct SettingsDialog: View {
 
     package init(settings: AppSettings,
                  appearance: ChromeAppearance,
+                 onCheckForUpdates: @escaping () -> Void = {},
                  onClose: @escaping () -> Void) {
         self.settings = settings
         self.appearance = appearance
+        self.onCheckForUpdates = onCheckForUpdates
         self.onClose = onClose
         _draft = State(initialValue: AppSettings(copying: settings))
         _originalTheme = State(initialValue: appearance.theme)
@@ -518,14 +521,8 @@ package struct SettingsDialog: View {
                               range: 8...32, step: 1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                HStack(alignment: .top, spacing: 16) {
-                    sliderRow("Line Height: \(draft.lineHeight.formatted(.number.precision(.fractionLength(0...1))))",
-                              value: binding(\.lineHeight), range: 1.0...2.0, step: 0.1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    sliderRow("Letter Spacing: 0px", value: .constant(0), range: -2...5, step: 0.5,
-                              disabled: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+                sliderRow("Line Height: \(draft.lineHeight.formatted(.number.precision(.fractionLength(0...1))))",
+                          value: binding(\.lineHeight), range: 1.0...2.0, step: 0.1)
                 VStack(alignment: .leading, spacing: 8) {
                     fieldLabel("Cursor Style")
                     DialogMenu(title: cursorStyleName, colors: colors, tokens: tokens) {
@@ -539,9 +536,6 @@ package struct SettingsDialog: View {
                 Divider()
                 toggleRow("Cursor Blink", description: "Enable cursor blinking animation",
                           isOn: binding(\.cursorBlink), colors)
-                toggleRow("WebGL Renderer",
-                          description: "Faster rendering, but non-Latin characters may display as boxes. Keep off for Japanese, Chinese, and Korean text. A background image always uses the canvas renderer.",
-                          isOn: .constant(false), disabled: true, colors)
                 terminalPreview(colors, tokens)
             }
         }
@@ -696,7 +690,7 @@ package struct SettingsDialog: View {
                           isOn: binding(\.enableNotifications), colors)
             }
             section("Updates", colors, tokens) {
-                Link("Check for Updates", destination: releasesURL)
+                Button("Check for Updates", action: onCheckForUpdates)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -730,11 +724,10 @@ package struct SettingsDialog: View {
     }
 
     private func sliderRow(_ label: String, value: Binding<Double>, range: ClosedRange<Double>,
-                           step: Double, disabled: Bool = false) -> some View {
+                           step: Double) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             fieldLabel(label)
             Slider(value: value, in: range, step: step)
-                .disabled(disabled)
                 .accessibilityLabel(label)
         }
     }

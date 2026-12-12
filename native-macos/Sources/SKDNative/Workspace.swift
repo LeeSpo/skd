@@ -36,6 +36,7 @@ package final class Workspace {
     package let fileBrowser = FileBrowserModel()
     let transferQueue = TransferQueueModel()
     package let toasts = ToastCenter.shared
+    package let updates = UpdateMonitor()
     let editorWindows = RemoteEditorWindows()
     package var sidebarVisible = true
     package var zenMode = false

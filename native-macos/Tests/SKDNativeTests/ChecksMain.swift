@@ -107,6 +107,10 @@ struct Checks {
         print("Passed imported host keys being accepted by the Rust core.")
         try await toastCenterManagesNotifications()
         print("Passed toast dedupe, expiry, eviction, hover pause and the notifications gate.")
+        try await updateCheckComparesVersionsAndMapsReleases()
+        print("Passed update semver comparison and GitHub release mapping.")
+        try await updateMonitorReportsThroughToastsAndDialog()
+        print("Passed update toasts, the release-notes dialog state and the concurrent-check guard.")
         try terminalBackgroundImagePersists()
         print("Passed terminal background image persistence, layout and painting.")
     }

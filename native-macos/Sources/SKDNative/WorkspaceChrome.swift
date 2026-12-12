@@ -109,6 +109,16 @@ package struct WorkspaceChrome: View {
                 }
             }
             .overlay { overlays(colors) }
+            .overlay {
+                if let update = workspace.updates.available {
+                    UpdateDialog(update: update, colors: colors,
+                                 onOpen: {
+                                     NSWorkspace.shared.open(update.pageURL)
+                                     workspace.updates.dismiss()
+                                 },
+                                 onDismiss: { workspace.updates.dismiss() })
+                }
+            }
             .overlay(alignment: .topTrailing) {
                 if workspace.settings.enableNotifications {
                     ToastStackView(center: workspace.toasts, colors: colors)
@@ -179,6 +189,7 @@ package struct WorkspaceChrome: View {
                 .id(forwards.id)
         } else if workspace.settingsOpen {
             SettingsDialog(settings: workspace.settings, appearance: workspace.appearance,
+                           onCheckForUpdates: { workspace.updates.checkForUpdates() },
                            onClose: { workspace.settingsOpen = false })
         }
     }

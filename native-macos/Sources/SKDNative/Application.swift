@@ -5,7 +5,6 @@ import SwiftUI
 /// `NSF5FunctionKey` (0xF708) from `NSEvent.h`; AppKit menu key equivalents use
 /// these private-use scalars for function keys.
 package let f5KeyEquivalent = String(UnicodeScalar(UInt16(0xF708))!)
-let releasesURL = URL(string: "https://github.com/LeeSpo/skd/releases")!
 
 @MainActor
 package enum SKDNativeApplication {
@@ -239,7 +238,7 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             }
         case "clear_screen": workspace.activePane?.clearScreen()
         case "settings": workspace.settingsOpen = true
-        case "check_updates": NSWorkspace.shared.open(releasesURL)
+        case "check_updates": workspace.updates.checkForUpdates()
         case "port_forwarding": workspace.openPortForwarding()
         case "reconnect":
             if let tab = workspace.activeTab { workspace.reconnectTab(id: tab.id) }
