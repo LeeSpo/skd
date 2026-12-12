@@ -26,6 +26,12 @@ Drag a background terminal tab to an edge of the visible terminal to show both s
 
 Press `Cmd+\` or `Ctrl+\` to split the active terminal to the right. Add Shift to split downward. The new pane gets focus and opens an independent session: a local shell starts in the current directory when the shell reports it, and an SSH pane reuses the original connection settings and follows the usual host-key and authentication prompts. Splitting keeps the original terminal and its running commands. Click a pane or press `Ctrl+1` through `Ctrl+9` to focus it. `Cmd+W` closes the active tab; closing a pane’s last tab collapses that pane.
 
+## Appearance
+
+New workspaces open with the file panel visible. Use the bottom-panel button to hide it. The app remembers your choice and the last open height.
+
+The terminal defaults to 45% background opacity over the macOS blur. Existing preferences are preserved. In Settings → Appearance, enable Allow Transparency and adjust Opacity to preview it in the window. Text and cursor colors stay opaque. Reduce Transparency and Increase Contrast use solid backgrounds.
+
 ## Verification
 
 Run the Swift tests on a Mac where the test runner can bind and connect to localhost:

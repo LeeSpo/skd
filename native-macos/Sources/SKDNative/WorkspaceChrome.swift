@@ -134,7 +134,7 @@ package struct WorkspaceChrome: View {
 
     private func toolbar(_ colors: ChromeColors) -> some View {
         let settings = workspace.settings
-        let translucent = workspace.activePane != nil && settings.allowTransparency && colors.usesMaterial
+        let opacity = workspace.activePane == nil ? 1 : colors.terminalOpacity(settings, appearance: workspace.appearance)
         return HStack(spacing: 8) {
             if !showsSidebar {
                 iconButton("Toggle Connection Manager", .showSidebar, colors: colors) {
@@ -186,7 +186,7 @@ package struct WorkspaceChrome: View {
         .padding(.trailing, 12)
         .padding(.leading, showsSidebar ? 6 : 92)
         .frame(height: 44)
-        .background(Color(nsColor: colors.toolbarBackground).opacity(translucent ? settings.opacity / 100 : 1))
+        .background(Color(nsColor: colors.toolbarBackground).opacity(opacity))
         .overlay(alignment: .bottom) {
             if colors.increaseContrast { Rectangle().fill(colors.hairline).frame(height: 1) }
         }

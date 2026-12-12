@@ -385,9 +385,10 @@ func chromeMatchesOriginalMaterialAndAssets() throws {
     guard layers.count == 2, let visualEffect = layers.first as? NSVisualEffectView else {
         throw TestFailure(message: "The material must sit behind the content")
     }
-    try expect(visualEffect.material == .sidebar, "Expected the original AppKit sidebar material")
+    try expect(!window.isOpaque && window.backgroundColor == .clear, "The backdrop needs a clear window")
+    try expect(visualEffect.material == .sidebar, "Expected the AppKit sidebar material")
     try expect(visualEffect.blendingMode == .behindWindow, "Expected behind-window blending")
-    try expect(visualEffect.state == .followsWindowActiveState, "Expected AppKit to follow window activation")
+    try expect(visualEffect.state == .active, "The backdrop should survive switching windows")
 
     let workspace = temporaryWorkspace()
     workspace.appearance.attach(to: window)
@@ -401,7 +402,8 @@ func chromeMatchesOriginalMaterialAndAssets() throws {
     let light = ChromeColors(palette: .cupertino, dark: false)
     let reduced = ChromeColors(palette: .cupertino, dark: true, reduceTransparency: true)
     let contrast = ChromeColors(palette: .cupertino, dark: false, increaseContrast: true)
-    try expect(dark.sidebarOpacity == 0.50 && light.sidebarOpacity == 0.58, "Sidebar tint differs from the expected opacity")
+    try expect(dark.sidebarOpacity < light.sidebarOpacity && light.sidebarOpacity < 0.3,
+               "Sidebar tint should leave the native backdrop visible")
     try expect(dark.sidebar == rgb(0x1e1e21) && light.sidebar == rgb(0xeeeef0), "Sidebar tokens differ")
     try expect(dark.terminalBackground == rgb(0x161618) && light.terminalBackground == rgb(0xffffff),
                "Terminal backgrounds differ")
@@ -413,6 +415,43 @@ func chromeMatchesOriginalMaterialAndAssets() throws {
         try expect(NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil,
                    "Unknown workspace symbol: \(name)")
     }
+}
+
+@MainActor
+func terminalMaterialTracksPreferences() async throws {
+    let workspace = temporaryWorkspace()
+    let directory = workspace.connections.directory
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let settings = workspace.settings
+    try expect(settings.allowTransparency && settings.opacity < 100, "New terminals should show the backdrop")
+    let pane = Pane()
+    workspace.addTab(WorkspaceTab(id: "glass", name: "Local", isLocal: true, host: "localhost",
+                                  username: "", status: .pending, pane: pane))
+    let window = WorkspaceWindow(contentRect: CGRect(x: 0, y: 0, width: 960, height: 600),
+                                 styleMask: [.borderless], backing: .buffered, defer: false)
+    window.installContent(WorkspaceChrome(workspace: workspace))
+    workspace.appearance.attach(to: window)
+    func expectOpacity(_ alpha: CGFloat) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        repeat {
+            window.contentView?.layoutSubtreeIfNeeded()
+            if abs(pane.terminal.backgroundOpacity - alpha) < 0.001 { return }
+            try await Task.sleep(for: .milliseconds(10))
+        } while ContinuousClock.now < deadline
+        throw TestFailure(message: "Expected a terminal opacity of \(alpha), got \(pane.terminal.backgroundOpacity)")
+    }
+    let accessible = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ||
+        NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+    try await expectOpacity(accessible ? 1 : settings.opacity / 100)
+    settings.opacity = 85
+    settings.allowTransparency = false
+    settings.save()
+    try await expectOpacity(1)
+    let saved = AppSettings(directory: directory)
+    try expect(!saved.allowTransparency && saved.opacity == 85, "An explicit solid preference must round-trip")
+    settings.allowTransparency = true
+    try await expectOpacity(accessible ? 1 : 0.85)
+    try expect(pane.terminal.nativeForegroundColor.alphaComponent == 1, "Transparency should leave text opaque")
 }
 
 @MainActor
@@ -438,14 +477,16 @@ func palettesDecodeEveryVariant() throws {
     let dark = ChromeColors(palette: .cupertino, dark: true)
     let night = ChromeColors(palette: .cupertino, dark: true, workspaceThemeId: "tokyo-night")
     let panel = try unwrap(night.panelSurface.usingColorSpace(.sRGB), "Missing panel color")
-    try expect(panel.alphaComponent == 1 && panel.blueComponent > panel.redComponent &&
-               panel.redComponent > night.toolbarBackground.redComponent &&
-               panel.redComponent - night.toolbarBackground.redComponent < 0.05,
-               "The file panel should preserve the terminal tint with a small brightness increase")
+    try expect(panel.alphaComponent > night.sidebarOpacity && panel.alphaComponent < 1 &&
+               panel.blueComponent > panel.redComponent && panel.redComponent > night.toolbarBackground.redComponent,
+               "The file panel needs a translucent, lifted tint")
+    try expect(ChromeColors(palette: .cupertino, dark: true, reduceTransparency: true,
+                            workspaceThemeId: "tokyo-night").panelSurface == dark.background,
+               "Reduced transparency should make the panel opaque")
     try expect(ChromeColors(palette: .cupertino, dark: true, increaseContrast: true,
                             workspaceThemeId: "tokyo-night").panelSurface == dark.background,
                "High contrast should keep the palette background")
-    try expect(ChromeColors(palette: .cupertino, dark: false, workspaceThemeId: "tokyo-night").panelSurface
+    try expect(ChromeColors(palette: .cupertino, dark: false, workspaceThemeId: "tokyo-night").panelSurface.withAlphaComponent(1)
                == ChromeColors(palette: .cupertino, dark: false).background,
                "A dark terminal theme must not darken the light file browser")
     try expect(ChromeColors(palette: .system, dark: true).sidebar == rgb(0x1e1e21), "System dark sidebar differs")
@@ -921,7 +962,7 @@ func workspacePanelsKeepIndependentPreferences() throws {
     try Data(#"{"bottomPanelSize":42}"#.utf8).write(to: directory.appending(path: "settings.json"))
     let workspace = Workspace(connections: ConnectionStore(directory: directory),
                               settings: AppSettings(directory: directory))
-    try expect(!workspace.bottomPanelVisible && !workspace.rightPanelVisible &&
+    try expect(workspace.bottomPanelVisible && !workspace.rightPanelVisible &&
                workspace.settings.rightPanelWidth == nil && workspace.settings.bottomPanelSize == 42,
                "Existing settings must keep the bottom size while adopting monitor defaults")
 
@@ -1021,6 +1062,7 @@ func workspaceBottomPanelResizesBelowTerminal() async throws {
         try expect(window.frame == initialWindowFrame, "Dragging the divider should leave the window frame in place")
     }
 
+    workspace.bottomPanelVisible = false
     try await expectTerminalFrame(bottom: 0)
     workspace.bottomPanelVisible = true
     let initialHeight = sizing.height()

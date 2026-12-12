@@ -74,6 +74,8 @@ struct Checks {
         print("Passed the typography token baseline.")
         try chromeMatchesOriginalMaterialAndAssets()
         print("Passed AppKit material, light/dark and accessibility colors, SF Symbols and bundled icons.")
+        try await terminalMaterialTracksPreferences()
+        print("Passed live terminal background updates and saved transparency preferences.")
         try palettesDecodeEveryVariant()
         print("Passed palette decoding for the five palettes.")
         try menuBarCommandsAndShortcuts()

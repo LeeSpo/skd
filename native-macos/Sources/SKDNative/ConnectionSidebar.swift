@@ -118,6 +118,16 @@ package struct ConnectionSidebar: View {
         .font(Typography.Token.body.font)
         .foregroundStyle(colors.foreground)
         .background(colors.materialTint)
+        .background {
+            if colors.usesMaterial {
+                LinearGradient(colors: [.white.opacity(colors.dark ? 0.07 : 0.18),
+                                        Color(nsColor: colors.primary).opacity(colors.dark ? 0.08 : 0.05), .clear],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            }
+        }
+        .overlay(alignment: .trailing) {
+            Rectangle().fill(colors.hairline).frame(width: 1).allowsHitTesting(false)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Connections")
         .alert(dialogTitle, isPresented: dialogPresented, presenting: folderDialog) { dialog in

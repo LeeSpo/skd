@@ -122,6 +122,10 @@ package struct SettingsDialog: View {
         .onAppear {
             if installedFonts == nil { installedFonts = AppSettings.installedMonospaceFonts() }
         }
+        .onChange(of: draft.terminalOpacity) { _, opacity in
+            appearance.previewTerminalOpacity = opacity
+        }
+        .onDisappear { appearance.previewTerminalOpacity = nil }
         .onExitCommand { cancel() }
         .confirmationDialog("Are you sure you want to reset all settings to defaults?",
                             isPresented: $showingResetConfirmation, titleVisibility: .visible) {
@@ -283,7 +287,7 @@ package struct SettingsDialog: View {
                     }
                 }
                 toggleRow("Allow Transparency",
-                          description: "Let the terminal background show the window behind it. Lower the opacity to see through it.",
+                          description: "Show a blurred backdrop through the terminal. Lower the opacity for more glass.",
                           isOn: transparencyBinding, disabled: transparencyBlocked, colors)
                 if transparencyBlocked {
                     Text("Turn off Reduce Transparency or Increase Contrast in System Settings to use a translucent terminal.")
@@ -292,7 +296,7 @@ package struct SettingsDialog: View {
                 }
                 if draft.allowTransparency && !transparencyBlocked {
                     sliderRow("Opacity: \(Int(draft.opacity.rounded()))%", value: binding(\.opacity),
-                              range: 10...100, step: 5)
+                              range: AppSettingsDefaults.opacityRange, step: 5)
                 }
                 Divider()
                 backgroundImageControls(colors, tokens)
@@ -421,8 +425,6 @@ package struct SettingsDialog: View {
     /// Renders the sample lines with the draft’s theme, font and opacity.
     private func terminalPreview(_ colors: ChromeColors, _ tokens: DialogTokens) -> some View {
         let theme = colors.terminalTheme(override: draft.terminalThemeId)
-        // `terminalContainerBackground` only thins the fill on the native material.
-        let translucent = draft.allowTransparency && !transparencyBlocked && colors.usesMaterial
         return VStack(alignment: .leading, spacing: 0) {
             Text("user@host").foregroundStyle(Color(nsColor: theme.ansi[2]))
             Text("$ ls -la")
@@ -437,7 +439,7 @@ package struct SettingsDialog: View {
         .background {
             ZStack {
                 Color(nsColor: theme.background)
-                    .opacity(translucent ? min(max(draft.opacity, 0), 100) / 100 : 1)
+                    .opacity(colors.usesMaterial ? draft.terminalOpacity : 1)
                 if let backgroundImage = draft.visibleBackgroundImage {
                     TerminalBackgroundImage(data: backgroundImage,
                                             opacityPercent: draft.backgroundImageOpacity,
@@ -753,7 +755,10 @@ package struct SettingsDialog: View {
 
     private var transparencyBinding: Binding<Bool> {
         Binding(get: { draft.allowTransparency && !transparencyBlocked },
-                set: { draft.allowTransparency = $0 })
+                set: { enabled in
+                    if enabled && draft.opacity == 100 { draft.opacity = AppSettingsDefaults.opacity }
+                    draft.allowTransparency = enabled
+                })
     }
 
     private func select(_ palette: ChromePalette) {

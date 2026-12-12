@@ -94,7 +94,6 @@ struct FileBrowserPanel: View {
                 unavailable
             }
         }
-        .background(SwiftUI.Color(nsColor: colors.panelSurface))
         .task(id: model.capabilities.transfer) {
             if model.capabilities.transfer { await transferQueue?.poll() }
         }
@@ -510,10 +509,10 @@ struct FileBrowserPanel: View {
             }
         }
         .tableStyle(.inset)
-        .alternatingRowBackgrounds(.enabled)
+        // The macOS inset style paints every other row solid over a clear table.
+        .alternatingRowBackgrounds(bottomBar != nil && colors.usesMaterial ? .disabled : .enabled)
         .font(Typography.Token.dense.font)
         .scrollContentBackground(.hidden)
-        .background(SwiftUI.Color(nsColor: colors.panelSurface))
         .contextMenu(forSelectionType: String.self) { ids in rowMenu(ids) } primaryAction: { ids in
             open(ids)
         }

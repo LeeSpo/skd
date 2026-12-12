@@ -14,8 +14,9 @@ enum AppSettingsDefaults {
     static let cursorStyle = "block"
     static let cursorBlink = true
     static let scrollback = 10_000
-    static let allowTransparency = false
-    static let opacity: Double = 100
+    // This tint sits over AppKit's already blurred, shaded material.
+    static let allowTransparency = true
+    static let opacity: Double = 45
     static let backgroundImageOpacity: Double = 30
     static let backgroundImageBlur: Double = 0
     static let backgroundImagePosition = "cover"
@@ -26,7 +27,7 @@ enum AppSettingsDefaults {
     static let closeTabShortcut = "⌘+W"
     static let nextTabShortcut = "⌃+Tab"
     static let previousTabShortcut = "⌃+⇧+Tab"
-    static let bottomPanelVisible = false
+    static let bottomPanelVisible = true
     static let bottomPanelSize: Double = 30
     static let rightPanelVisible = false
     static let rightPanelWidthRange: ClosedRange<Double> = 240...360
@@ -66,6 +67,7 @@ package final class AppSettings {
     package var scrollback: Int = AppSettingsDefaults.scrollback
     package var allowTransparency: Bool = AppSettingsDefaults.allowTransparency
     package var opacity: Double = AppSettingsDefaults.opacity
+    var terminalOpacity: Double { allowTransparency ? opacity / 100 : 1 }
     /// Raw image bytes stored in a sibling file to keep settings saves small.
     package var backgroundImage: Data?
     package var backgroundImageOpacity: Double = AppSettingsDefaults.backgroundImageOpacity

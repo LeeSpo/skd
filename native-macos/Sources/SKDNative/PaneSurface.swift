@@ -150,8 +150,8 @@ private struct PaneContent: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    /// Everything that changes how the terminal is drawn, so a single
-    /// `onChange` covers the palette, the settings dialog and the system appearance.
+    /// Changes that require reapplying the terminal theme and font.
+    /// Background opacity updates independently while previewing settings.
     private struct Snapshot: Equatable {
         let palette: ChromePalette
         let dark: Bool
@@ -164,24 +164,6 @@ private struct PaneContent: View {
         let cursorStyle: String
         let cursorBlink: Bool
         let scrollback: Int
-        let backgroundAlpha: CGFloat
-    }
-
-    private var transparent: Bool {
-        settings.allowTransparency && !reduceTransparency && contrast != .increased
-    }
-
-    /// A background image clears the terminal fill completely, like the
-    /// `#00000000` theme background `getTerminalOptions` uses for it.
-    private var backgroundAlpha: CGFloat {
-        settings.visibleBackgroundImage == nil ? containerBackgroundAlpha : 0
-    }
-
-    /// Behind the image, the container keeps the theme color (thinned by the
-    /// opacity slider when transparency is on), matching
-    /// `terminalContainerBackground` under the image div in the web app.
-    private var containerBackgroundAlpha: CGFloat {
-        transparent ? CGFloat(settings.opacity) / 100 : 1
     }
 
     private var snapshot: Snapshot {
@@ -190,7 +172,7 @@ private struct PaneContent: View {
                  terminalThemeId: settings.terminalThemeId, fontFamily: settings.fontFamily,
                  fontSize: settings.fontSize, lineHeight: settings.lineHeight,
                  cursorStyle: settings.cursorStyle, cursorBlink: settings.cursorBlink,
-                 scrollback: settings.scrollback, backgroundAlpha: backgroundAlpha)
+                 scrollback: settings.scrollback)
     }
 
     private var showsProgress: Bool { !pane.connected && (pane.busy || pane.fingerprint != nil) }
@@ -219,9 +201,11 @@ private struct PaneContent: View {
                                   increaseContrast: contrast == .increased)
         let showsTerminal = pane.connected || isLocal
         let backgroundImage = settings.visibleBackgroundImage
+        let opacity = colors.terminalOpacity(settings, appearance: appearance)
+        let terminalAlpha = backgroundImage == nil ? opacity : 0
         let backgroundColor = colors.terminalTheme(override: settings.terminalThemeId).background
-            .withAlphaComponent(containerBackgroundAlpha)
-        let usesTransparentFill = backgroundImage == nil && transparent
+            .withAlphaComponent(opacity)
+        let usesTransparentFill = backgroundImage == nil && opacity < 1
         ZStack {
             // Keep the same terminal instance through layout, theme and status updates.
             TerminalViewport(terminal: pane.terminal, marginColor: usesTransparentFill ? backgroundColor : nil)
@@ -268,8 +252,12 @@ private struct PaneContent: View {
         // Without an image, transparency leaves the container clear so the
         // window material shows through the terminal's own thinned fill.
         .background(usesTransparentFill ? SwiftUI.Color.clear : SwiftUI.Color(nsColor: backgroundColor))
-        .onChange(of: snapshot, initial: true) { _, snapshot in
-            pane.applyAppearance(colors, settings: settings, backgroundAlpha: snapshot.backgroundAlpha)
+        .onChange(of: snapshot, initial: true) { _, _ in
+            pane.applyAppearance(colors, settings: settings, backgroundAlpha: terminalAlpha)
+        }
+        // Dragging the opacity slider must not reset the font, cursor or scrollback.
+        .onChange(of: terminalAlpha) { _, alpha in
+            pane.terminal.backgroundOpacity = alpha
         }
     }
 

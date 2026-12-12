@@ -126,6 +126,7 @@ package final class ChromeAppearance {
     }
     package var palette = ChromePalette.system
     var isKey = true
+    var previewTerminalOpacity: Double?
     @ObservationIgnored private weak var window: WorkspaceWindow?
 
     package func attach(to window: WorkspaceWindow) {
@@ -159,7 +160,11 @@ package struct ChromeColors: Equatable {
     }
 
     package var usesMaterial: Bool { !reduceTransparency && !increaseContrast }
-    package var sidebarOpacity: Double { usesMaterial ? (dark ? 0.50 : 0.58) : 1 }
+    package var sidebarOpacity: Double { usesMaterial ? (dark ? 0.16 : 0.24) : 1 }
+    @MainActor
+    func terminalOpacity(_ settings: AppSettings, appearance: ChromeAppearance) -> Double {
+        usesMaterial ? (appearance.previewTerminalOpacity ?? settings.terminalOpacity) : 1
+    }
     package var sidebar: NSColor { color("sidebar") }
     package var background: NSColor { color("background") }
     package var terminalBackground: NSColor { color("terminal-bg") }
@@ -179,10 +184,11 @@ package struct ChromeColors: Equatable {
         return Color(nsColor: tint).opacity(sidebarOpacity)
     }
 
-    /// Keep the file browser and composer on one opaque surface, just above the terminal.
+    /// One tint for the entire drawer. Nested browser and editor surfaces must stay clear.
     package var panelSurface: NSColor {
-        guard workspaceThemeId != nil, dark, !increaseContrast else { return background }
-        return toolbarBackground.blended(withFraction: 0.02, of: .white) ?? background
+        guard workspaceThemeId != nil, usesMaterial else { return background }
+        let tint = dark ? toolbarBackground.blended(withFraction: 0.06, of: .white) ?? background : background
+        return tint.withAlphaComponent(dark ? 0.34 : 0.48)
     }
     package var toolbarTint: Color {
         usesMaterial ? Color(nsColor: sidebar).opacity(dark ? 0.46 : 0.58) : Color(nsColor: color("panel-header-bg"))

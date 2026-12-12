@@ -48,8 +48,6 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         window.title = appName
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.isOpaque = false
-        window.backgroundColor = .clear
         window.isMovableByWindowBackground = true
 
         window.installContent(WorkspaceChrome(workspace: workspace))
@@ -308,12 +306,15 @@ package final class WorkspaceWindow: NSWindow {
     }
 
     package func installContent<Content: View>(_ content: Content) {
+        isOpaque = false
+        backgroundColor = .clear
         let root = NSView()
         let effect = NSVisualEffectView()
-        effect.identifier = NSUserInterfaceItemIdentifier("skd-sidebar-material")
+        effect.identifier = NSUserInterfaceItemIdentifier("skd-window-material")
         effect.material = .sidebar
         effect.blendingMode = .behindWindow
-        effect.state = .followsWindowActiveState
+        // Keep a continuous backdrop even when a second terminal gets focus.
+        effect.state = .active
         let hosting = NSHostingView(rootView: content)
         // Place the visual effect beneath the window content.
         for layer in [effect, hosting] as [NSView] {
