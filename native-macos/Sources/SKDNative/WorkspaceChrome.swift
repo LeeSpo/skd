@@ -4,7 +4,6 @@ import SwiftUI
 enum WorkspaceMetrics {
     static let toolbarHeight: CGFloat = 54
     static let sidebarInset: CGFloat = 7
-    static let shortcutsHeight: CGFloat = 42
 }
 
 /// Glass is reserved for navigation and grouped controls. On older systems
@@ -42,6 +41,7 @@ package struct WorkspaceChrome: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var newTabMenuOpen = false
     @State private var sidebarTranslation: CGFloat = 0
 
@@ -83,13 +83,9 @@ package struct WorkspaceChrome: View {
                         VStack(spacing: 0) {
                             ExistingView(view: workspace.container)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            if workspace.showsBottomPanel {
-                                BottomPanelFrame(workspace: workspace, colors: colors,
-                                                 available: content.size)
-                                    .background(tint)
-                            } else if workspace.showsPanelShortcuts, let pane = workspace.activePane {
-                                PanelShortcuts(workspace: workspace, pane: pane, colors: colors,
-                                               width: content.size.width)
+                                .transaction { $0.animation = nil }
+                            if workspace.showsBottomPanel || workspace.showsPanelShortcuts {
+                                bottomDrawer(colors, available: content.size)
                                     .background(tint)
                             }
                         }
@@ -137,6 +133,29 @@ package struct WorkspaceChrome: View {
         }
         .onChange(of: workspace.activePortForwards?.id) { _, id in
             if workspace.portForwardDialog?.id != id { workspace.closePortForwarding() }
+        }
+    }
+
+    private func toggleBottomPanel() {
+        // A drag or restored layout already has its final position. Only animate button presses.
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) {
+            workspace.toggleBottomPanel()
+        }
+    }
+
+    private func bottomDrawer(_ colors: ChromeColors, available: CGSize) -> some View {
+        let bar = BottomPanelBar(workspace: workspace, colors: colors, width: available.width,
+                                 toggle: toggleBottomPanel)
+        let sizing = BottomPanelSizing(available: available.height, savedSize: workspace.settings.bottomPanelSize)
+        // Slide the drawer from the capsule's resting position without animating the terminal grid.
+        return ZStack(alignment: .bottom) {
+            if workspace.showsBottomPanel {
+                BottomPanelFrame(workspace: workspace, colors: colors, bar: bar, sizing: sizing)
+                    .transition(.offset(y: max(0, sizing.height() - BottomPanelBar.height)))
+                    .zIndex(1)
+            } else {
+                bar.transition(.identity)
+            }
         }
     }
 
@@ -226,7 +245,7 @@ package struct WorkspaceChrome: View {
                 iconButton("Toggle Bottom Panel",
                            workspace.showsBottomPanel ? .bottomPanelClose : .bottomPanelOpen,
                            colors: colors, selected: workspace.showsBottomPanel,
-                           disabled: workspace.activePane == nil) { workspace.toggleBottomPanel() }
+                           disabled: workspace.activePane == nil, action: toggleBottomPanel)
                 iconButton("Toggle Right Panel",
                            workspace.rightPanelVisible ? .rightPanelClose : .rightPanelOpen,
                            colors: colors, selected: workspace.rightPanelVisible,

@@ -1,67 +1,55 @@
 import AppKit
 import SwiftUI
 
-/// Read the directory reported by the focused terminal. A collapsed panel
-/// must not start a listing, attach SFTP or take focus from the shell.
+/// The same capsule heads the collapsed drawer, the file list and Compose.
 @MainActor
-struct PanelShortcuts: View {
+struct BottomPanelBar: View {
+    static let height: CGFloat = 42
     let workspace: Workspace
-    let pane: Pane
     let colors: ChromeColors
     let width: CGFloat
-    @State private var hovered: Workspace.BottomPanelTab?
+    let toggle: () -> Void
+
+    var fileTitle: String { workspace.activePane?.kind == .local ? "Local Files" : "Files" }
+    var inlineTools: Bool { width >= 560 }
+    private var expanded: Bool { workspace.showsBottomPanel }
 
     var body: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 0) {
-                shortcut(pane.kind == .local ? "Local Files" : "Files", "folder", .fileBrowser)
-                Rectangle().fill(colors.hairline).frame(width: 1, height: 14)
-                shortcut("Compose", "square.and.pencil", .compose)
-            }
-            .padding(3)
-            .modifier(WorkspaceGlass(colors: colors, shape: Capsule()))
-            if width >= 410, let path = pane.currentDirectory {
-                directory(path)
+        row {
+            // Only read the shell's path here. Opening a listing or SFTP is the drawer's job.
+            if !expanded, width >= 410, let pane = workspace.activePane, let path = pane.currentDirectory {
+                directory(path, local: pane.kind == .local)
+                    .padding(.leading, 4)
             }
             Spacer(minLength: 0)
-            Button { workspace.toggleBottomPanel() } label: {
-                Image(systemName: "chevron.up")
-                    .font(Typography.Token.secondarySemibold.font)
+        }
+    }
+
+    func row<Tools: View>(@ViewBuilder tools: () -> Tools) -> some View {
+        let toggleTitle = expanded ? "Close Bottom Panel" : "Expand Bottom Panel"
+        return HStack(spacing: 8) {
+            BottomPanelCapsule(colors: colors, fileTitle: fileTitle, compact: width < 310,
+                               selection: expanded ? workspace.bottomPanelTab : nil) { tab in
+                let shouldToggle = !expanded || workspace.bottomPanelTab == tab
+                workspace.bottomPanelTab = tab
+                if shouldToggle { toggle() }
+            }
+            tools()
+            Button(action: toggle) {
+                ChromeIcon.down.view(size: 11)
+                    .rotationEffect(.degrees(expanded ? 0 : 180))
             }
             .buttonStyle(ChromeButtonStyle(colors: colors, box: 26, selected: false))
-            .accessibilityLabel("Expand Bottom Panel")
-            .help("Expand Bottom Panel")
+            .accessibilityLabel(toggleTitle)
+            .help(toggleTitle)
         }
-        .font(Typography.Token.dense.font)
-        .foregroundStyle(colors.muted)
-        .padding(.horizontal, 14)
-        .padding(.bottom, 8)
-        .frame(height: WorkspaceMetrics.shortcutsHeight)
+        .padding(.leading, 14)
+        .padding(.trailing, 12)
+        .padding(.bottom, expanded ? 0 : 8)
+        .frame(height: Self.height)
     }
 
-    private func shortcut(_ title: String, _ symbol: String, _ tab: Workspace.BottomPanelTab) -> some View {
-        Button {
-            workspace.bottomPanelTab = tab
-            workspace.bottomPanelVisible = true
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: symbol)
-                if width >= 310 { Text(title).lineLimit(1) }
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 26)
-            .background(hovered == tab ? colors.hoveredRow : .clear, in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(colors.foreground)
-        .onHover { inside in hovered = inside ? tab : nil }
-        .accessibilityLabel(title)
-        .help(title)
-    }
-
-    private func directory(_ path: String) -> some View {
-        let local = pane.kind == .local
+    private func directory(_ path: String, local: Bool) -> some View {
         let display = local ? (path as NSString).abbreviatingWithTildeInPath : path
         let home = local && (display == "~" || display.hasPrefix("~/"))
         let parts = display.split(separator: "/").dropFirst(home ? 1 : 0)
@@ -75,9 +63,60 @@ struct PanelShortcuts: View {
                 Text(display)
             }
         }
+        .font(Typography.Token.dense.font)
+        .foregroundStyle(colors.muted)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Current directory: \(path)")
         .help(path)
+    }
+}
+
+@MainActor
+private struct BottomPanelCapsule: View {
+    let colors: ChromeColors
+    let fileTitle: String
+    let compact: Bool
+    let selection: Workspace.BottomPanelTab?
+    let select: (Workspace.BottomPanelTab) -> Void
+    @State private var hovered: Workspace.BottomPanelTab?
+
+    var body: some View {
+        HStack(spacing: 0) {
+            shortcut(fileTitle, "folder", .fileBrowser)
+            Rectangle().fill(colors.hairline).frame(width: 1, height: 14)
+                .opacity(selection == nil ? 1 : 0)
+            shortcut("Compose", "square.and.pencil", .compose)
+        }
+        .padding(3)
+        .modifier(WorkspaceGlass(colors: colors, shape: Capsule()))
+        .fixedSize()
+    }
+
+    private func shortcut(_ title: String, _ symbol: String, _ tab: Workspace.BottomPanelTab) -> some View {
+        let selected = selection == tab
+        let highlight = hovered == tab
+        let label = selection == nil || selected || highlight ? colors.foreground : colors.muted
+        return Button { select(tab) } label: {
+            HStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .foregroundStyle(selected && !colors.increaseContrast ? Color(nsColor: colors.primary) : label)
+                if !compact { Text(title).lineLimit(1) }
+            }
+            .font(Typography.Token.denseMedium.font)
+            .foregroundStyle(label)
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .background(selected ? colors.selectedRow : highlight ? colors.hoveredRow : .clear, in: Capsule())
+            .overlay {
+                if selected && colors.increaseContrast { Capsule().strokeBorder(colors.foreground) }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in hovered = inside ? tab : nil }
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(selected ? "Collapse \(title)" : title)
     }
 }
 
@@ -99,37 +138,5 @@ package struct BottomPanelSizing {
         let resizedHeight = height(translation: translation)
         guard available > 0, resizedHeight != height() else { return nil }
         return Double(resizedHeight / available) * 100
-    }
-}
-
-/// Shared by Files and Compose. Keep the tabs and close button in the same
-/// positions when changing modes, even if the file session is still attaching.
-@MainActor
-struct BottomPanelBar: View {
-    static let height: CGFloat = 42
-    let fileTitle: String
-    @Binding var selection: Workspace.BottomPanelTab
-    let colors: ChromeColors
-    let inlineTools: Bool
-    let close: () -> Void
-
-    var body: some View { row { Spacer(minLength: 0) } }
-
-    func row<Tools: View>(@ViewBuilder tools: () -> Tools) -> some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 16) {
-                PanelTab(title: fileTitle, item: .fileBrowser, selection: $selection, colors: colors)
-                PanelTab(title: "Compose", item: .compose, selection: $selection, colors: colors)
-            }
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.leading, 4)
-            tools()
-            Button(action: close) { ChromeIcon.down.view(size: 11) }
-                .buttonStyle(ChromeButtonStyle(colors: colors, box: 26, selected: false))
-                .accessibilityLabel("Close Bottom Panel")
-                .help("Close Bottom Panel")
-        }
-        .padding(.horizontal, 12)
-        .frame(height: Self.height)
     }
 }

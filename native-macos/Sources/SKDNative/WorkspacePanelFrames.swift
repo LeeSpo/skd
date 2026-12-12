@@ -246,18 +246,16 @@ struct RightPanelFrame: View {
 
 @MainActor
 struct BottomPanelFrame: View {
-    @Bindable var workspace: Workspace
+    let workspace: Workspace
     let colors: ChromeColors
-    let available: CGSize
+    let bar: BottomPanelBar
+    let sizing: BottomPanelSizing
     @State private var translation: CGFloat = 0
     @State private var isHoveringHandle = false
     // Switching the focused terminal recreates its draft, but must leave focus in the shell.
     @State private var focusNextEditor = true
 
     private var pane: Pane? { workspace.activePane }
-    private var sizing: BottomPanelSizing {
-        BottomPanelSizing(available: available.height, savedSize: workspace.settings.bottomPanelSize)
-    }
 
     /// Changes whenever the browser has to look at another filesystem.
     private var sessionKey: String {
@@ -270,10 +268,6 @@ struct BottomPanelFrame: View {
 
     var body: some View {
         let panelHeight = sizing.height(translation: translation)
-        let bar = BottomPanelBar(fileTitle: pane?.kind == .local ? "Local Files" : "File Browser",
-                                 selection: $workspace.bottomPanelTab, colors: colors,
-                                 inlineTools: available.width >= 560,
-                                 close: { workspace.bottomPanelVisible = false })
         VStack(spacing: 0) {
             if workspace.bottomPanelTab == .fileBrowser {
                 FileBrowserPanel(model: workspace.fileBrowser, transferQueue: workspace.transferQueue,
