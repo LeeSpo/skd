@@ -793,9 +793,9 @@ enum FileBrowserFormat {
         return "\(text) \(units[index])"
     }
 
-    static func modified(_ unix: Int64?) -> String {
+    static func modified(_ unix: Int64?, time: Date.FormatStyle.TimeStyle = .standard) -> String {
         guard let unix else { return "-" }
         return Date(timeIntervalSince1970: TimeInterval(unix))
-            .formatted(date: .numeric, time: .standard)
+            .formatted(date: .numeric, time: time)
     }
 }

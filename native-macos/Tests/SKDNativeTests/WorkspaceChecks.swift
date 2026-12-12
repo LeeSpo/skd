@@ -22,6 +22,15 @@ func terminalDragSelectsText() throws {
     content.layoutSubtreeIfNeeded()
 
     let terminal = pane.terminal
+    let viewport = try unwrap(terminal.superview, "The terminal needs a viewport")
+    try expect(terminal.frame == viewport.bounds.insetBy(dx: 16, dy: 12),
+               "The terminal grid must be inset on all four sides")
+    let margin = viewport.convert(NSPoint(x: 8, y: viewport.bounds.midY), to: nil)
+    let marginView = try unwrap(content.hitTest(content.convert(margin, from: nil)), "The terminal margin must be interactive")
+    try expect(marginView === viewport && !marginView.mouseDownCanMoveWindow,
+               "The inset margin must belong to the terminal viewport")
+    try expect(marginView.registeredDraggedTypes.contains(.fileURL),
+               "The terminal margin must accept Finder drops")
     let start = terminal.convert(NSPoint(x: 2, y: terminal.bounds.maxY - 8), to: nil)
     let hit = content.hitTest(content.convert(start, from: nil))
     try expect(hit === terminal, "The mouse press must hit the terminal text surface")
@@ -41,6 +50,8 @@ func terminalDragSelectsText() throws {
     terminal.mouseDragged(with: try event(.leftMouseDragged, at: end))
     terminal.mouseUp(with: try event(.leftMouseUp, at: end))
     try expect(terminal.getSelection()?.contains(sample) == true, "Dragging must select the terminal text")
+    marginView.mouseDown(with: try event(.leftMouseDown, at: margin))
+    try expect(window.firstResponder === terminal, "Clicking the margin must focus its terminal")
 }
 
 @MainActor
@@ -386,14 +397,18 @@ func chromeMatchesOriginalMaterialAndAssets() throws {
     let light = ChromeColors(palette: .cupertino, dark: false)
     let reduced = ChromeColors(palette: .cupertino, dark: true, reduceTransparency: true)
     let contrast = ChromeColors(palette: .cupertino, dark: false, increaseContrast: true)
-    try expect(dark.sidebarOpacity == 0.46 && light.sidebarOpacity == 0.58, "Sidebar tint differs from the expected opacity")
-    try expect(dark.sidebar == rgb(0x242426) && light.sidebar == rgb(0xeeeef0), "Sidebar tokens differ")
+    try expect(dark.sidebarOpacity == 0.50 && light.sidebarOpacity == 0.58, "Sidebar tint differs from the expected opacity")
+    try expect(dark.sidebar == rgb(0x1e1e21) && light.sidebar == rgb(0xeeeef0), "Sidebar tokens differ")
     try expect(dark.terminalBackground == rgb(0x161618) && light.terminalBackground == rgb(0xffffff),
                "Terminal backgrounds differ")
     try expect(!reduced.usesMaterial && reduced.sidebarOpacity == 1, "Reduce Transparency needs an opaque sidebar")
     try expect(!contrast.usesMaterial && contrast.sidebarOpacity == 1, "Increase Contrast needs an opaque sidebar")
     try expect(ChromeIcon.allCases.allSatisfy { $0.image?.size == NSSize(width: 24, height: 24) },
                "Missing or invalid Lucide SVG resource")
+    for name in Set(ChromeIcon.allCases.compactMap(\.symbolName)) {
+        try expect(NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil,
+                   "Unknown workspace symbol: \(name)")
+    }
 }
 
 @MainActor
@@ -416,8 +431,24 @@ func palettesDecodeEveryVariant() throws {
                        "\(palette.rawValue) \(dark ? "dark" : "light") tokens did not decode")
         }
     }
-    try expect(ChromeColors(palette: .system, dark: true).sidebar == rgb(0x2a2a2a), "System dark sidebar differs")
-    try expect(ChromeColors(palette: .cupertino, dark: false).sidebar == rgb(0xeeeef0), "Cupertino light sidebar differs")
+    let dark = ChromeColors(palette: .cupertino, dark: true)
+    let night = ChromeColors(palette: .cupertino, dark: true, workspaceThemeId: "tokyo-night")
+    let panel = try unwrap(night.panelSurface.usingColorSpace(.sRGB), "Missing panel color")
+    try expect(panel.alphaComponent == 1 && panel.blueComponent > panel.redComponent &&
+               panel.redComponent > night.toolbarBackground.redComponent &&
+               panel.redComponent - night.toolbarBackground.redComponent < 0.05,
+               "The file panel should preserve the terminal tint with a small brightness increase")
+    try expect(ChromeColors(palette: .cupertino, dark: true, increaseContrast: true,
+                            workspaceThemeId: "tokyo-night").panelSurface == dark.background,
+               "High contrast should keep the palette background")
+    try expect(ChromeColors(palette: .cupertino, dark: false, workspaceThemeId: "tokyo-night").panelSurface
+               == ChromeColors(palette: .cupertino, dark: false).background,
+               "A dark terminal theme must not darken the light file browser")
+    try expect(ChromeColors(palette: .system, dark: true).sidebar == rgb(0x1e1e21), "System dark sidebar differs")
+    try expect(dark.workspaceToolbarBackground(terminalThemeId: "tokyo-night") == dark.terminalTheme(override: "tokyo-night").background
+               && dark.workspaceToolbarBackground(terminalThemeId: "solarized-light") == dark.workspaceBackground
+               && dark.workspaceToolbarBackground(terminalThemeId: nil) == dark.workspaceBackground,
+               "The toolbar must match compatible terminal themes and fall back to the workspace color")
 
     let translucent = ChromeColorValue.color("rgb(255 255 255 / 0.85)")
     try expect(translucent.redComponent == 1 && translucent.alphaComponent == 0.85, "rgb() parsing differs")
@@ -1014,6 +1045,58 @@ func workspaceBottomPanelResizesBelowTerminal() async throws {
     try expect(AppSettings(directory: directory).bottomPanelSize == 100, "The fully expanded height must persist")
     try await dragDivider(from: available, by: -30)
     try expect(workspace.activePane === tab.pane, "Resizing and toggling the panel must preserve the terminal")
+}
+
+@MainActor
+func workspaceFileToolbarAdaptsToWidth() async throws {
+    let workspace = temporaryWorkspace()
+    let directory = workspace.connections.directory
+    defer {
+        workspace.activePane?.disconnect()
+        try? FileManager.default.removeItem(at: directory)
+    }
+    workspace.bottomPanelVisible = true
+    workspace.settings.sidebarWidth = 240
+    workspace.settings.rightPanelWidth = 300
+    workspace.openLocalTerminal(initialDirectory: directory.path)
+    let window = WorkspaceWindow(contentRect: CGRect(x: 0, y: 0, width: 960, height: 640),
+                                 styleMask: [.borderless], backing: .buffered, defer: false)
+    window.installContent(WorkspaceChrome(workspace: workspace))
+    let content = try unwrap(window.contentView, "Missing file browser host")
+
+    func tableScrollView(in view: NSView) -> NSScrollView? {
+        if let table = view as? NSTableView { return table.enclosingScrollView }
+        for child in view.subviews {
+            if let scrollView = tableScrollView(in: child) { return scrollView }
+        }
+        return nil
+    }
+
+    // Measure the bar between the terminal and the native table, excluding column headers.
+    func expectBar(height: CGFloat) async throws {
+        var actual: CGFloat?
+        let deadline = ContinuousClock.now + .seconds(3)
+        repeat {
+            content.layoutSubtreeIfNeeded()
+            if let table = tableScrollView(in: content) {
+                let terminal = workspace.container.convert(workspace.container.bounds, to: content)
+                let files = table.convert(table.bounds, to: content)
+                let gap = terminal.minY - files.maxY
+                if abs(gap - height) < 1 && abs(files.width - terminal.width) < 2 { return }
+                actual = gap
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        } while ContinuousClock.now < deadline
+        throw TestFailure(message: "Expected a \(height) pt file toolbar, measured \(String(describing: actual))")
+    }
+
+    try await expectBar(height: 40)
+    let pane = workspace.activePane
+    workspace.rightPanelVisible = true
+    try await expectBar(height: 72)
+    workspace.rightPanelVisible = false
+    try await expectBar(height: 40)
+    try expect(workspace.activePane === pane, "Adapting file controls must preserve the terminal")
 }
 
 @MainActor

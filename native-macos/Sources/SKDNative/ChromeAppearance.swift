@@ -146,17 +146,20 @@ package struct ChromeColors: Equatable {
     let dark: Bool
     let reduceTransparency: Bool
     let increaseContrast: Bool
+    private let workspaceThemeId: String?
 
     package init(palette: ChromePalette, dark: Bool,
-                 reduceTransparency: Bool = false, increaseContrast: Bool = false) {
+                 reduceTransparency: Bool = false, increaseContrast: Bool = false,
+                 workspaceThemeId: String? = nil) {
         self.palette = palette
         self.dark = dark
         self.reduceTransparency = reduceTransparency
         self.increaseContrast = increaseContrast
+        self.workspaceThemeId = workspaceThemeId
     }
 
     package var usesMaterial: Bool { !reduceTransparency && !increaseContrast }
-    package var sidebarOpacity: Double { usesMaterial ? (dark ? 0.46 : 0.58) : 1 }
+    package var sidebarOpacity: Double { usesMaterial ? (dark ? 0.50 : 0.58) : 1 }
     package var sidebar: NSColor { color("sidebar") }
     package var background: NSColor { color("background") }
     package var terminalBackground: NSColor { color("terminal-bg") }
@@ -168,10 +171,24 @@ package struct ChromeColors: Equatable {
     package var destructive: NSColor { color("destructive") }
     package var foreground: Color { Color(nsColor: color("foreground")) }
     package var muted: Color { Color(nsColor: color("muted-foreground")) }
-    package var materialTint: Color { Color(nsColor: sidebar).opacity(sidebarOpacity) }
-    package var toolbarTint: Color { usesMaterial ? materialTint : Color(nsColor: color("panel-header-bg")) }
+    package var toolbarBackground: NSColor { workspaceToolbarBackground(terminalThemeId: workspaceThemeId) }
+    package var materialTint: Color {
+        let tint = dark && workspaceThemeId != nil
+            ? sidebar.blended(withFraction: 0.6, of: toolbarBackground) ?? sidebar
+            : sidebar
+        return Color(nsColor: tint).opacity(sidebarOpacity)
+    }
+
+    /// Keep the file browser and composer on one opaque surface, just above the terminal.
+    package var panelSurface: NSColor {
+        guard workspaceThemeId != nil, dark, !increaseContrast else { return background }
+        return toolbarBackground.blended(withFraction: 0.02, of: .white) ?? background
+    }
+    package var toolbarTint: Color {
+        usesMaterial ? Color(nsColor: sidebar).opacity(dark ? 0.46 : 0.58) : Color(nsColor: color("panel-header-bg"))
+    }
     package var panelToolbar: Color { Color(nsColor: color("panel-toolbar-bg")) }
-    package var hairline: Color { increaseContrast ? muted : foreground.opacity(0.10) }
+    package var hairline: Color { increaseContrast ? muted : foreground.opacity(dark ? 0.08 : 0.12) }
     package var selectedRow: Color { foreground.opacity(dark ? 0.13 : 0.11) }
     package var tabFill: Color { .white.opacity(dark ? 0.1 : 0.85) }
 
@@ -199,7 +216,7 @@ package struct ChromeColors: Equatable {
 
     /// The theme comes from the settings (default `vs-code-dark`). The palette only
     /// harmonises the background in dark mode.
-    package func terminalTheme(override: String? = nil) -> ChromeTerminalTheme {
+    private func terminalThemeValues(override: String?) -> [String: String] {
         let themes = ChromeResources.appearance.terminalThemes
         let id = override ?? "vs-code-dark"
         var name = id
@@ -217,6 +234,17 @@ package struct ChromeColors: Equatable {
         if dark, id == "vs-code-dark" || id == paletteTerminalThemeId {
             theme["background"] = tokens["terminal-bg"]
         }
+        return theme
+    }
+
+    package func workspaceToolbarBackground(terminalThemeId: String?) -> NSColor {
+        guard let terminalThemeId else { return workspaceBackground }
+        let background = terminalThemeValues(override: terminalThemeId)["background"]!
+        return ChromeColorValue.isLight(background) == dark ? workspaceBackground : ChromeColorValue.color(background)
+    }
+
+    package func terminalTheme(override: String? = nil) -> ChromeTerminalTheme {
+        let theme = terminalThemeValues(override: override)
         let background = theme["background"]!
         let selection = theme["selectionBackground"]
             ?? (ChromeColorValue.isLight(background) ? "rgba(0, 90, 200, 0.3)" : "rgba(255, 255, 255, 0.3)")
@@ -253,6 +281,38 @@ package enum ChromeIcon: String, CaseIterable {
     case folderClosed = "Folder", folderEdit = "FolderEdit", folderPlus = "FolderPlus"
     case more = "MoreHorizontal", locateFixed = "LocateFixed"
 
+    /// Match the system controls in the workspace. Other artwork stays bundled.
+    package var symbolName: String? {
+        switch self {
+        case .hideSidebar, .showSidebar: "sidebar.left"
+        case .rightPanelOpen, .rightPanelClose: "sidebar.right"
+        case .bottomPanelOpen, .bottomPanelClose: "rectangle.bottomthird.inset.filled"
+        case .newTab, .add: "plus"
+        case .maximize: "arrow.up.left.and.arrow.down.right"
+        case .minimize: "arrow.down.right.and.arrow.up.left"
+        case .settings: "gearshape"
+        case .terminal: "terminal"
+        case .close: "xmark"
+        case .quickConnect: "bolt"
+        case .search: "magnifyingglass"
+        case .folder, .folderClosed: "folder"
+        case .folderPlus: "folder.badge.plus"
+        case .down: "chevron.down"
+        case .chevronRight: "chevron.right"
+        case .server: "server.rack"
+        case .monitor: "desktopcomputer"
+        case .portForwarding: "network"
+        case .clock: "clock"
+        case .refresh: "arrow.clockwise"
+        case .arrowLeft: "arrow.left"
+        case .arrowRight: "arrow.right"
+        case .upload: "square.and.arrow.up"
+        case .more: "ellipsis"
+        case .locateFixed: "scope"
+        default: nil
+        }
+    }
+
     @MainActor
     private static let images: [ChromeIcon: NSImage] = {
         let resources = ChromeResources.bundle
@@ -268,6 +328,9 @@ package enum ChromeIcon: String, CaseIterable {
 
     @MainActor
     func menuImage(size: CGFloat) -> NSImage? {
+        if let symbolName, let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) {
+            return symbol.withSymbolConfiguration(.init(pointSize: size, weight: .regular))
+        }
         guard let image = image?.copy() as? NSImage else { return nil }
         image.size = NSSize(width: size, height: size)
         return image
@@ -276,24 +339,42 @@ package enum ChromeIcon: String, CaseIterable {
     @MainActor
     func view(size: CGFloat) -> some View {
         Group {
-            if let image {
+            if let symbolName {
+                Image(systemName: symbolName).resizable().scaledToFit()
+            } else if let image {
                 Image(nsImage: image).renderingMode(.template).resizable()
             }
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
+}
 
-    /// Menu labels render `resizable()` images at their natural size, so a menu
-    /// has to size the `NSImage` itself instead of framing it.
-    @MainActor
-    func menuView(size: CGFloat) -> some View {
-        Group {
-            if let image = menuImage(size: size) {
-                Image(nsImage: image).renderingMode(.template)
+/// Native pop-up buttons expose both the menu title and its actions to VoiceOver.
+@MainActor
+struct ChromeIconMenu<Content: View>: View {
+    let title: String
+    let icon: ChromeIcon
+    let colors: ChromeColors
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        Menu {
+            content
+        } label: {
+            Group {
+                if let image = icon.menuImage(size: 14) {
+                    Image(nsImage: image).renderingMode(.template)
+                }
             }
+            .frame(width: 28, height: 28)
+            .foregroundStyle(colors.muted)
+            .contentShape(Rectangle())
         }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel(title)
+        .help(title)
     }
 }

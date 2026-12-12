@@ -108,9 +108,9 @@ package struct ConnectionSidebar: View {
     package var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             headerRow
-            titleRow
             searchRow
             actionsRow
+            titleRow
             tree
             detailsPane
         }
@@ -145,10 +145,21 @@ package struct ConnectionSidebar: View {
                 .foregroundStyle(colors.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
             quickConnectMenu
-            iconButton("New Connection", .add, size: 16) { onNewConnection() }
+            ChromeIconMenu(title: "Add Connection or Folder", icon: .add, colors: colors) {
+                Button("New Connection…", systemImage: "plus", action: onNewConnection)
+                Button("New Connection Folder…", systemImage: "folder.badge.plus") {
+                    startNewFolder(parentPath: nil)
+                }
+                if onlyDefaultFolder {
+                    Button("New Subfolder in All Connections…", systemImage: "folder.badge.plus") {
+                        startNewFolder(parentPath: ConnectionDefaults.rootFolderPath)
+                    }
+                }
+            }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 36)
+        .padding(.leading, 18)
+        .padding(.trailing, 10)
+        .frame(height: 30)
     }
 
     private var searchRow: some View {
@@ -178,36 +189,32 @@ package struct ConnectionSidebar: View {
         .frame(height: 26)
         .background(colors.foreground.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
         .padding(.horizontal, 12)
-        .padding(.top, 4)
+        .padding(.top, 8)
     }
 
     private var actionsRow: some View {
-        HStack(spacing: 4) {
-            Button(action: onNewLocalTerminal) {
-                HStack(spacing: 8) {
-                    ChromeIcon.terminal.view(size: 14)
-                    Text("Local terminal")
-                        .lineLimit(1)
-                }
-                .font(Typography.Token.dense.font)
-                .foregroundStyle(colors.muted)
-                .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
-                .padding(.horizontal, 8)
-                .contentShape(Rectangle())
+        Button(action: onNewLocalTerminal) {
+            HStack(spacing: 8) {
+                ChromeIcon.terminal.view(size: 16)
+                    .foregroundStyle(primaryColor)
+                Text("New Local Terminal")
+                    .lineLimit(1)
             }
-            .buttonStyle(SidebarGhostButtonStyle(colors: colors))
-            .accessibilityLabel("New Local Terminal")
-            .help("New Local Terminal")
-
-            iconButton("New Folder", .folderPlus, size: 14) { startNewFolder(parentPath: nil) }
+            .font(Typography.Token.body.font)
+            .foregroundStyle(colors.foreground)
+            .frame(maxWidth: .infinity, minHeight: Self.rowHeight, alignment: .leading)
+            .padding(.horizontal, 8)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(SidebarGhostButtonStyle(colors: colors))
+        .help("New Local Terminal")
         .padding(.horizontal, 12)
         .padding(.top, 8)
-        .padding(.bottom, 8)
+        .padding(.bottom, 14)
     }
 
     private var quickConnectMenu: some View {
-        Menu {
+        ChromeIconMenu(title: "Quick Connect", icon: .quickConnect, colors: colors) {
             Section {
                 if recentConnections.isEmpty {
                     Text("No recent connections")
@@ -244,21 +251,7 @@ package struct ConnectionSidebar: View {
             }
 
             Button("New SSH Connection", action: onNewConnection)
-        } label: {
-            Group {
-                if let image = ChromeIcon.quickConnect.menuImage(size: 14) {
-                    Image(nsImage: image).renderingMode(.template)
-                }
-            }
-            .frame(width: 28, height: 28)
-            .foregroundStyle(colors.muted)
-            .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .accessibilityLabel("Quick Connect")
-        .help("Quick Connect")
     }
 
     // MARK: - Tree
@@ -275,8 +268,8 @@ package struct ConnectionSidebar: View {
                         rowView(row)
                     }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 4)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -356,18 +349,18 @@ package struct ConnectionSidebar: View {
         let expanded = row.folder.map { !collapsedFolderIds.contains($0.id) } ?? false
         let selected = row.connection != nil && row.id == selectedConnectionId
         let hint = dropHint?.id == row.id ? dropHint?.placement : nil
-        let leading = CGFloat(row.level) * 12 + 4
+        let leading = CGFloat(row.level) * 16
 
         ZStack(alignment: .leading) {
             Button { handleSingleTap(row) } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     rowIcon(row, expanded: expanded)
                     Text(row.name)
                         .font(Typography.Token.body.font)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.leading, leading + 26)
+                .padding(.leading, leading + (row.isFolder ? 22 : 8))
                 .padding(.trailing, 8)
                 .frame(height: Self.rowHeight)
                 .contentShape(Rectangle())
@@ -410,6 +403,7 @@ package struct ConnectionSidebar: View {
         Button { toggleFolder(row.id) } label: {
             (expanded ? ChromeIcon.down : ChromeIcon.chevronRight).view(size: 12)
                 .frame(width: 20, height: 20)
+                .foregroundStyle(colors.muted)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -447,7 +441,7 @@ package struct ConnectionSidebar: View {
     private func rowBackground(selected: Bool, hovered: Bool) -> some View {
         RoundedRectangle(cornerRadius: 6)
             .fill(selected ? (appearance.isKey ? colors.selectedRow : colors.foreground.opacity(0.07))
-                  : hovered ? colors.foreground.opacity(colors.dark ? 0.08 : 0.06)
+                  : hovered ? colors.foreground.opacity(0.05)
                   : Color.clear)
     }
 
@@ -834,12 +828,22 @@ package struct ConnectionSidebar: View {
         }
     }
 
+    private var onlyDefaultFolder: Bool {
+        store.folders.count == 1 && store.folders.first?.path == ConnectionDefaults.rootFolderPath
+    }
+
     private var rows: [SidebarRow] {
         var result: [SidebarRow] = []
         let searching = !trimmedQuery.isEmpty
         func append(_ nodes: [SidebarNode], level: Int, parentPath: String?) {
             for node in nodes {
                 if let folder = node.folder {
+                    // Keep the real parent path for reordering. With multiple folders the
+                    // default folder is also a drop destination, even when it's empty.
+                    if onlyDefaultFolder {
+                        append(node.children, level: level, parentPath: folder.path)
+                        continue
+                    }
                     result.append(SidebarRow(id: folder.id, level: level, parentPath: parentPath,
                                              folder: folder, connection: nil))
                     // A search expands every folder without touching the saved state.
@@ -897,7 +901,7 @@ package struct ConnectionSidebar: View {
     private func iconButton(_ title: String, _ icon: ChromeIcon, size: CGFloat = 17, box: CGFloat = 28,
                             selected: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) { icon.view(size: size) }
-            .buttonStyle(SidebarIconButtonStyle(colors: colors, box: box, selected: selected))
+            .buttonStyle(ChromeButtonStyle(colors: colors, box: box, selected: selected))
             .accessibilityLabel(title)
             .help(title)
     }
@@ -931,40 +935,6 @@ private struct SidebarDropDelegate: DropDelegate {
 }
 
 // MARK: - Button styles
-
-/// Same metrics and fills as the window chrome's toolbar buttons.
-@MainActor
-private struct SidebarIconButtonStyle: ButtonStyle {
-    let colors: ChromeColors
-    let box: CGFloat
-    let selected: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        SidebarIconButtonBody(label: configuration.label, colors: colors, box: box,
-                              selected: selected, pressed: configuration.isPressed)
-    }
-}
-
-@MainActor
-private struct SidebarIconButtonBody<Label: View>: View {
-    let label: Label
-    let colors: ChromeColors
-    let box: CGFloat
-    let selected: Bool
-    let pressed: Bool
-    @State private var hovering = false
-
-    var body: some View {
-        label
-            .foregroundStyle(pressed || selected ? colors.foreground
-                             : hovering ? colors.foreground.opacity(0.74) : colors.muted)
-            .frame(width: box, height: box)
-            .background(colors.foreground.opacity(pressed ? 0.12 : selected ? 0.10 : hovering ? 0.04 : 0),
-                        in: RoundedRectangle(cornerRadius: 6))
-            .contentShape(Rectangle())
-            .onHover { hovering = $0 }
-    }
-}
 
 /// `--sidebar-row-hover` for the ghost buttons below the search field.
 @MainActor

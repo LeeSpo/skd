@@ -66,6 +66,78 @@ struct ExistingView: NSViewRepresentable {
 }
 
 @MainActor
+private struct TerminalViewport: NSViewRepresentable {
+    let terminal: TerminalContextMenuView
+    let marginColor: NSColor?
+
+    func makeNSView(context: Context) -> TerminalViewportView {
+        TerminalViewportView(terminal: terminal)
+    }
+
+    func updateNSView(_ view: TerminalViewportView, context: Context) {
+        view.marginColor = marginColor
+    }
+}
+
+/// Inset the actual terminal so SwiftTerm sizes the PTY to the text area.
+@MainActor
+private final class TerminalViewportView: NSView {
+    private let terminal: TerminalContextMenuView
+    var marginColor: NSColor? {
+        didSet { if oldValue != marginColor { needsDisplay = true } }
+    }
+
+    init(terminal: TerminalContextMenuView) {
+        self.terminal = terminal
+        super.init(frame: .zero)
+        addSubview(terminal)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        super.layout()
+        let insetX = min(16, bounds.width / 4)
+        let insetY = min(12, bounds.height / 4)
+        let terminalFrame = bounds.insetBy(dx: insetX, dy: insetY)
+        if terminal.frame != terminalFrame {
+            terminal.frame = terminalFrame
+            needsDisplay = true
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let marginColor else { return }
+        // Match the terminal tint over window material without painting it twice.
+        let margin = NSBezierPath(rect: bounds)
+        margin.appendRect(terminal.frame)
+        margin.windingRule = .evenOdd
+        marginColor.setFill()
+        margin.fill()
+    }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(terminal)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        terminal.scrollWheel(with: event)
+    }
+
+    // Finder drops in the margin follow the terminal's existing drop handling.
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { terminal.draggingEntered(sender) }
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { terminal.draggingUpdated(sender) }
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) { terminal.draggingExited(sender) }
+    override func draggingEnded(_ sender: (any NSDraggingInfo)?) { terminal.draggingEnded(sender) }
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool { terminal.prepareForDragOperation(sender) }
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool { terminal.performDragOperation(sender) }
+}
+
+@MainActor
 private struct PaneContent: View {
     @Bindable var pane: Pane
     let appearance: ChromeAppearance
@@ -147,9 +219,12 @@ private struct PaneContent: View {
                                   increaseContrast: contrast == .increased)
         let showsTerminal = pane.connected || isLocal
         let backgroundImage = settings.visibleBackgroundImage
+        let backgroundColor = colors.terminalTheme(override: settings.terminalThemeId).background
+            .withAlphaComponent(containerBackgroundAlpha)
+        let usesTransparentFill = backgroundImage == nil && transparent
         ZStack {
             // Keep the same terminal instance through layout, theme and status updates.
-            ExistingView(view: pane.terminal)
+            TerminalViewport(terminal: pane.terminal, marginColor: usesTransparentFill ? backgroundColor : nil)
                 .opacity(showsTerminal ? 1 : 0)
                 .allowsHitTesting(showsTerminal)
                 .accessibilityHidden(!showsTerminal)
@@ -192,10 +267,7 @@ private struct PaneContent: View {
         }
         // Without an image, transparency leaves the container clear so the
         // window material shows through the terminal's own thinned fill.
-        .background(backgroundImage != nil || !transparent
-                    ? SwiftUI.Color(nsColor: colors.terminalTheme(override: settings.terminalThemeId).background
-                        .withAlphaComponent(containerBackgroundAlpha))
-                    : SwiftUI.Color.clear)
+        .background(usesTransparentFill ? SwiftUI.Color.clear : SwiftUI.Color(nsColor: backgroundColor))
         .onChange(of: snapshot, initial: true) { _, snapshot in
             pane.applyAppearance(colors, settings: settings, backgroundAlpha: snapshot.backgroundAlpha)
         }

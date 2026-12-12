@@ -38,10 +38,8 @@ struct FileBrowserPanel: View {
     let colors: ChromeColors
     var availableHeight: CGFloat = 0
     let title: String
-    /// The bottom panel draws its own tab header, so the browser drops its own.
-    var showsHeader: Bool = true
+    var bottomBar: BottomPanelBar? = nil
     var transferSession: (String) -> NativeSshSession? = { _ in nil }
-    var onClose: (() -> Void)? = nil
     var filePanel: FilePanelActions? = nil
     var onOpenLog: ((String, NativeSshSession) -> Void)? = nil
     var onOpenRemoteFile: ((RemoteEntry, SftpSession, RemoteFileViewMode) -> Void)? = nil
@@ -68,10 +66,23 @@ struct FileBrowserPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if showsHeader { header }
+            if let bottomBar {
+                bottomBar.row {
+                    if model.isAttached && bottomBar.inlineTools {
+                        toolbar
+                    } else {
+                        Spacer(minLength: 0)
+                    }
+                    if model.isLoading { ProgressView().controlSize(.small) }
+                }
+            } else {
+                header
+            }
             if let error = model.error, !error.isEmpty { errorRow(error) }
             if model.isAttached {
-                toolbar
+                if bottomBar?.inlineTools != true {
+                    toolbar.padding(.horizontal, 8).frame(height: 32)
+                }
                 if model.searchVisible { searchRow }
                 content
                 statusBar
@@ -83,7 +94,7 @@ struct FileBrowserPanel: View {
                 unavailable
             }
         }
-        .background(SwiftUI.Color(nsColor: colors.background))
+        .background(SwiftUI.Color(nsColor: colors.panelSurface))
         .task(id: model.capabilities.transfer) {
             if model.capabilities.transfer { await transferQueue?.poll() }
         }
@@ -153,13 +164,6 @@ struct FileBrowserPanel: View {
             Text(title).font(Typography.Token.bodyMedium.font)
             Spacer()
             if model.isLoading { ProgressView().controlSize(.small) }
-            if let onClose {
-                Button(action: onClose) { ChromeIcon.down.view(size: 14) }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(colors.muted)
-                    .accessibilityLabel("Close")
-                    .help("Close")
-            }
         }
         .padding(.horizontal, 10)
         .frame(height: 40)
@@ -168,38 +172,51 @@ struct FileBrowserPanel: View {
     }
 
     private var toolbar: some View {
+        GeometryReader { geometry in
+            toolbarItems(compact: geometry.size.width < 320)
+        }
+        .frame(height: 28)
+    }
+
+    private func toolbarItems(compact: Bool) -> some View {
         HStack(spacing: 4) {
-            iconButton("Back", .arrowLeft, disabled: !model.canGoBack) {
-                Task { await model.goBack() }
-            }
-            iconButton("Forward", .arrowRight, disabled: !model.canGoForward) {
-                Task { await model.goForward() }
+            if !compact {
+                iconButton("Back", .arrowLeft, disabled: !model.canGoBack) {
+                    Task { await model.goBack() }
+                }
+                iconButton("Forward", .arrowRight, disabled: !model.canGoForward) {
+                    Task { await model.goForward() }
+                }
             }
             pathBar
-            if filePanel == nil {
+            if filePanel == nil && !compact {
                 iconButton(model.followTerminalCwd ? "Stop following terminal directory"
                             : "Follow terminal directory", .locateFixed,
                            selected: model.followTerminalCwd) { model.followTerminalCwd.toggle() }
             }
-            iconButton("Refresh", .refresh, disabled: model.isLoading) {
-                Task { await model.refresh() }
+            if !compact {
+                iconButton("Refresh", .refresh, disabled: model.isLoading) {
+                    Task { await model.refresh() }
+                }
             }
             if filePanel?.onUpload != nil || (filePanel == nil && model.capabilities.transfer) {
-                Menu {
+                ChromeIconMenu(title: "Upload", icon: .upload, colors: colors) {
                     Button("Upload files") { chooseUpload(folders: false) }
                     Button("Upload folder") { chooseUpload(folders: true) }
-                } label: { ChromeIcon.upload.menuView(size: 14) }
-                .menuStyle(.button)
-                .buttonStyle(ChromeButtonStyle(colors: colors, box: 28, selected: false))
-                .menuIndicator(.hidden)
-                .accessibilityLabel("Upload")
-                .help("Upload")
+                }
             }
             iconButton("Show or hide filter", .search, selected: model.searchVisible) {
                 model.searchVisible.toggle()
                 if !model.searchVisible { model.searchTerm = "" }
             }
-            Menu {
+            ChromeIconMenu(title: "More file actions", icon: .more, colors: colors) {
+                if compact {
+                    Button("Back") { Task { await model.goBack() } }.disabled(!model.canGoBack)
+                    Button("Forward") { Task { await model.goForward() } }.disabled(!model.canGoForward)
+                    Button("Refresh") { Task { await model.refresh() } }.disabled(model.isLoading)
+                    Divider()
+                }
+                Button("Type a path…") { beginPathEdit() }
                 Button("Parent directory") { Task { await model.goUp() } }
                     .disabled(model.isRootPath)
                 Button("Home") { Task { await model.goHome() } }
@@ -217,17 +234,9 @@ struct FileBrowserPanel: View {
                 }
                 Button("Clear Selection") { model.clearSelection() }
                     .disabled(model.selection.isEmpty)
-            } label: { ChromeIcon.more.menuView(size: 14) }
-            .menuStyle(.button)
-            .buttonStyle(ChromeButtonStyle(colors: colors, box: 28, selected: false))
-            .menuIndicator(.hidden)
-            .accessibilityLabel("More file actions")
-            .help("More file actions")
+            }
         }
-        .padding(.horizontal, 8)
-        .frame(height: 32)
-        .background(colors.panelToolbar)
-        .overlay(alignment: .bottom) { hairline }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var pathBar: some View {
@@ -239,8 +248,11 @@ struct FileBrowserPanel: View {
                     crumbRow(crumbs.map(CrumbItem.segment))
                     crumbRow(tailItems(keeping: 3))
                     crumbRow(tailItems(keeping: 1))
+                    if let last = crumbs.last {
+                        crumbButton(.segment(last), isLast: true)
+                    }
                 }
-                pathFiller
+                pathFiller.frame(minWidth: 12)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -290,9 +302,10 @@ struct FileBrowserPanel: View {
     private func crumbButton(_ item: CrumbItem, isLast: Bool) -> some View {
         Button { Task { await model.navigate(to: item.target) } } label: {
             Text(item.name)
-                .font(isLast ? Typography.Token.denseSemibold.font : Typography.Token.dense.font)
+                .font(isLast ? Typography.Token.denseMedium.font : Typography.Token.dense.font)
                 .foregroundStyle(isLast ? colors.foreground : colors.muted)
                 .lineLimit(1)
+                .truncationMode(.middle)
                 .padding(.horizontal, 4)
                 .padding(.vertical, 2)
                 .contentShape(Rectangle())
@@ -405,9 +418,8 @@ struct FileBrowserPanel: View {
         }
         .font(Typography.Token.secondary.font)
         .foregroundStyle(colors.muted)
-        .padding(.horizontal, 8)
-        .frame(height: 28)
-        .overlay(alignment: .top) { hairline }
+        .padding(.horizontal, 16)
+        .frame(height: 24)
     }
 
     private var hairline: some View { Rectangle().fill(colors.hairline).frame(height: 1) }
@@ -465,18 +477,21 @@ struct FileBrowserPanel: View {
                 .width(min: 140, ideal: 180)
             if showsSize {
                 TableColumn("Size", value: \.size) { entry in
-                    Text(entry.isDirectory ? "-" : FileBrowserFormat.size(entry.size))
+                    Text(entry.isDirectory ? "–" : FileBrowserFormat.size(entry.size))
                         .monospacedDigit()
                         .foregroundStyle(entry.isDirectory ? placeholderCell : secondaryCell)
                 }
-                .width(min: 60, ideal: 80)
+                .width(min: 64, ideal: 88, max: 120)
+                .alignment(.trailing)
             }
             if showsModified {
                 TableColumn("Modified", value: \.sortableModified) { entry in
-                    Text(FileBrowserFormat.modified(entry.modifiedUnix))
+                    Text(FileBrowserFormat.modified(entry.modifiedUnix, time: .shortened))
+                        .monospacedDigit()
                         .foregroundStyle(entry.modifiedUnix == nil ? placeholderCell : secondaryCell)
+                        .help(FileBrowserFormat.modified(entry.modifiedUnix))
                 }
-                .width(min: 100, ideal: 140)
+                .width(min: 108, ideal: 156, max: 210)
             }
             if model.capabilities.permissions && showsPermissions {
                 TableColumn("Permissions", value: \.sortablePermissions) { entry in
@@ -494,9 +509,11 @@ struct FileBrowserPanel: View {
                 .width(min: 80, ideal: 110)
             }
         }
-        .alternatingRowBackgrounds(.disabled)
+        .tableStyle(.inset)
+        .alternatingRowBackgrounds(.enabled)
+        .font(Typography.Token.dense.font)
         .scrollContentBackground(.hidden)
-        .background(SwiftUI.Color(nsColor: colors.background))
+        .background(SwiftUI.Color(nsColor: colors.panelSurface))
         .contextMenu(forSelectionType: String.self) { ids in rowMenu(ids) } primaryAction: { ids in
             open(ids)
         }
@@ -557,9 +574,14 @@ struct FileBrowserPanel: View {
         }
     }
 
+    private var folderColor: SwiftUI.Color {
+        let blue = SwiftUI.Color(nsColor: .systemBlue)
+        return colors.dark && !colors.increaseContrast ? blue.mix(with: .white, by: 0.36) : blue
+    }
+
     private func entryIcon(_ entry: RemoteEntry) -> some View {
         Image(systemName: symbol(for: entry))
-            .foregroundStyle(entry.isDirectory ? SwiftUI.Color(nsColor: .systemBlue) : colors.muted)
+            .foregroundStyle(entry.isDirectory ? folderColor : colors.muted)
             .frame(width: 16, height: 16)
             .overlay(alignment: .bottomTrailing) {
                 if entry.isSymlink {

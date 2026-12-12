@@ -56,7 +56,7 @@ struct ComposePane: View {
             editor
             actions
         }
-        .background(SwiftUI.Color(nsColor: colors.background))
+        .background(SwiftUI.Color(nsColor: colors.panelSurface))
         .onChange(of: draft) { _, text in drafts.save(connectionId, text) }
     }
 

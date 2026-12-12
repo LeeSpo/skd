@@ -21,7 +21,8 @@ package struct WorkspaceChrome: View {
 
     package var body: some View {
         let colors = ChromeColors(palette: workspace.appearance.palette, dark: scheme == .dark,
-                                  reduceTransparency: reduceTransparency, increaseContrast: contrast == .increased)
+                                  reduceTransparency: reduceTransparency, increaseContrast: contrast == .increased,
+                                  workspaceThemeId: workspace.activePane == nil ? nil : workspace.settings.terminalThemeId)
         GeometryReader { geometry in
             let sidebarWidth = resolvedSidebarWidth(available: geometry.size.width,
                                                    translation: sidebarTranslation)
@@ -45,7 +46,7 @@ package struct WorkspaceChrome: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                             if workspace.showsBottomPanel {
                                 BottomPanelFrame(workspace: workspace, colors: colors,
-                                                 available: content.size.height)
+                                                 available: content.size)
                             }
                         }
                     }
@@ -132,7 +133,9 @@ package struct WorkspaceChrome: View {
     }
 
     private func toolbar(_ colors: ChromeColors) -> some View {
-        HStack(spacing: 8) {
+        let settings = workspace.settings
+        let translucent = workspace.activePane != nil && settings.allowTransparency && colors.usesMaterial
+        return HStack(spacing: 8) {
             if !showsSidebar {
                 iconButton("Toggle Connection Manager", .showSidebar, colors: colors) {
                     workspace.zenMode = false
@@ -168,46 +171,49 @@ package struct WorkspaceChrome: View {
                            workspace.rightPanelVisible ? .rightPanelClose : .rightPanelOpen,
                            colors: colors, selected: workspace.rightPanelVisible,
                            disabled: workspace.activePane == nil) { workspace.rightPanelVisible.toggle() }
-                iconButton("Toggle Zen Mode", .maximize, colors: colors, selected: workspace.zenMode) {
+                iconButton("Toggle Zen Mode", workspace.zenMode ? .minimize : .maximize,
+                           colors: colors, size: 14, selected: workspace.zenMode) {
                     workspace.zenMode.toggle()
                 }
-                iconButton("Port Forwarding…", .portForwarding, colors: colors,
-                           selected: workspace.portForwardDialog != nil,
-                           disabled: workspace.activePortForwards == nil) { workspace.openPortForwarding() }
-                iconButton("Options", .settings, colors: colors) { workspace.settingsOpen = true }
+                ChromeIconMenu(title: "More Workspace Actions", icon: .more, colors: colors) {
+                    Button("Port Forwarding…", systemImage: "network") { workspace.openPortForwarding() }
+                        .disabled(workspace.activePortForwards == nil)
+                    Divider()
+                    Button("Settings…", systemImage: "gearshape") { workspace.settingsOpen = true }
+                }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.leading, showsSidebar ? 0 : 80)
+        .padding(.trailing, 12)
+        .padding(.leading, showsSidebar ? 6 : 92)
         .frame(height: 44)
-        .background(colors.toolbarTint)
+        .background(Color(nsColor: colors.toolbarBackground).opacity(translucent ? settings.opacity / 100 : 1))
         .overlay(alignment: .bottom) {
-            Rectangle().fill(colors.hairline).frame(height: 1)
+            if colors.increaseContrast { Rectangle().fill(colors.hairline).frame(height: 1) }
         }
     }
 
     private func workspaceTabs(_ colors: ChromeColors) -> some View {
-        let pages = workspace.pages.compactMap { page -> (page: WorkspacePage, sessions: [PaneSession])? in
+        let pages = workspace.pages.compactMap { page -> PageCapsule? in
             let sessions = workspace.sessions(of: page)
-            return sessions.isEmpty ? nil : (page, sessions)
+            return sessions.isEmpty ? nil : PageCapsule(workspace: workspace, page: page, sessions: sessions, colors: colors)
         }
-        let tabCount = pages.flatMap(\.sessions).reduce(0) { $0 + $1.tabs.count }
-        let paneDividers = pages.reduce(0) { $0 + $1.sessions.count - 1 }
         let spacing: CGFloat = 4
+        let contentWidth = pages.reduce(0) { $0 + $1.contentWidth }
+            + CGFloat(max(0, pages.count - 1)) * spacing
 
-        return GeometryReader { geometry in
-            let available = geometry.size.width - CGFloat(max(0, pages.count - 1)) * spacing - CGFloat(paneDividers)
-            let tabWidth = max(72, available / CGFloat(max(1, tabCount)))
+        return ScrollViewReader { proxy in
             ScrollView(.horizontal) {
                 HStack(spacing: spacing) {
-                    ForEach(pages, id: \.page.id) { page, sessions in
-                        PageCapsule(workspace: workspace, page: page, sessions: sessions, colors: colors, tabWidth: tabWidth)
-                    }
+                    ForEach(pages, id: \.page.id) { $0 }
                 }
             }
             .scrollIndicators(.hidden)
+            .onChange(of: workspace.activeTab?.id, initial: true) { _, id in
+                if let id { proxy.scrollTo(id) }
+            }
         }
-        .frame(height: 28)
+        .frame(minWidth: 0, maxWidth: contentWidth)
+        .frame(height: PageCapsule.height)
     }
 
     private func iconButton(_ title: String, _ icon: ChromeIcon, colors: ChromeColors,
@@ -409,17 +415,51 @@ package struct BottomPanelSizing {
     }
 }
 
+/// Shared by Files and Compose. Keep the picker and close button in the same
+/// positions when changing modes, even if the file session is still attaching.
+@MainActor
+struct BottomPanelBar: View {
+    static let height: CGFloat = 40
+    let fileTitle: String
+    @Binding var selection: Workspace.BottomPanelTab
+    let colors: ChromeColors
+    let inlineTools: Bool
+    let close: () -> Void
+
+    var body: some View { row { Spacer(minLength: 0) } }
+
+    func row<Tools: View>(@ViewBuilder tools: () -> Tools) -> some View {
+        HStack(spacing: 8) {
+            Picker("Bottom Panel", selection: $selection) {
+                Text(fileTitle).tag(Workspace.BottomPanelTab.fileBrowser)
+                Text("Compose").tag(Workspace.BottomPanelTab.compose)
+            }
+            .pickerStyle(.segmented)
+            .controlSize(.small)
+            .labelsHidden()
+            .fixedSize()
+            tools()
+            Button(action: close) { ChromeIcon.down.view(size: 11) }
+                .buttonStyle(ChromeButtonStyle(colors: colors, box: 26, selected: false))
+                .accessibilityLabel("Close Bottom Panel")
+                .help("Close Bottom Panel")
+        }
+        .padding(.horizontal, 12)
+        .frame(height: Self.height)
+    }
+}
+
 @MainActor
 private struct BottomPanelFrame: View {
     @Bindable var workspace: Workspace
     let colors: ChromeColors
-    let available: CGFloat
+    let available: CGSize
     @State private var translation: CGFloat = 0
     @State private var isHoveringHandle = false
 
     private var pane: Pane? { workspace.activePane }
     private var sizing: BottomPanelSizing {
-        BottomPanelSizing(available: available, savedSize: workspace.settings.bottomPanelSize)
+        BottomPanelSizing(available: available.height, savedSize: workspace.settings.bottomPanelSize)
     }
 
     /// Changes whenever the browser has to look at another filesystem.
@@ -428,24 +468,26 @@ private struct BottomPanelFrame: View {
         return "\(pane.id)|\(pane.connected)|\(pane.kind == .local)"
     }
 
-    private static let headerHeight: CGFloat = 40
     /// Centre the hit area on the panel’s top edge without taking layout space.
     private static let hitHeight: CGFloat = 16
 
     var body: some View {
         let panelHeight = sizing.height(translation: translation)
-        let contentHeight = max(0, panelHeight - Self.headerHeight)
+        let bar = BottomPanelBar(fileTitle: pane?.kind == .local ? "Local Files" : "File Browser",
+                                 selection: $workspace.bottomPanelTab, colors: colors,
+                                 inlineTools: available.width >= 560,
+                                 close: { workspace.bottomPanelVisible = false })
         VStack(spacing: 0) {
-            header
-            Group {
-                if workspace.bottomPanelTab == .fileBrowser {
-                    FileBrowserPanel(model: workspace.fileBrowser, transferQueue: workspace.transferQueue,
-                                     colors: colors, availableHeight: contentHeight,
-                                     title: title(of: .fileBrowser), showsHeader: false,
-                                     transferSession: { workspace.transferSession(for: $0) },
-                                     onOpenLog: { workspace.openInLogMonitor($0, from: $1) },
-                                     onOpenRemoteFile: { workspace.openRemoteFile($0, from: $1, mode: $2) })
-                } else if let tab = workspace.activeTab, let pane {
+            if workspace.bottomPanelTab == .fileBrowser {
+                FileBrowserPanel(model: workspace.fileBrowser, transferQueue: workspace.transferQueue,
+                                 colors: colors, availableHeight: max(0, panelHeight - BottomPanelBar.height),
+                                 title: bar.fileTitle, bottomBar: bar,
+                                 transferSession: { workspace.transferSession(for: $0) },
+                                 onOpenLog: { workspace.openInLogMonitor($0, from: $1) },
+                                 onOpenRemoteFile: { workspace.openRemoteFile($0, from: $1, mode: $2) })
+            } else {
+                bar
+                if let tab = workspace.activeTab, let pane {
                     ComposePane(connectionId: tab.id, isConnected: pane.connected,
                                 drafts: workspace.composeDrafts, settings: workspace.settings,
                                 colors: colors, sendToTerminal: { workspace.sendToActiveTerminal($0) })
@@ -457,47 +499,15 @@ private struct BottomPanelFrame: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .frame(height: contentHeight)
         }
         .frame(height: panelHeight, alignment: .top)
+        .background(Color(nsColor: colors.panelSurface))
         .clipped()
         .overlay(alignment: .top) { handle }
         .task(id: sessionKey) { await attach() }
         .onChange(of: pane?.currentDirectory) { _, directory in
             guard let directory else { return }
             Task { await workspace.fileBrowser.follow(directory) }
-        }
-    }
-
-    private var header: some View {
-        HStack(spacing: 6) {
-            Picker("Bottom Panel", selection: $workspace.bottomPanelTab) {
-                ForEach(Workspace.BottomPanelTab.allCases, id: \.self) { tab in
-                    Text(title(of: tab)).tag(tab)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            Spacer(minLength: 0)
-            if workspace.bottomPanelTab == .fileBrowser, workspace.fileBrowser.isLoading {
-                ProgressView().controlSize(.small)
-            }
-            Button { workspace.bottomPanelVisible = false } label: { ChromeIcon.down.view(size: 14) }
-                .buttonStyle(ChromeButtonStyle(colors: colors, box: 28, selected: false))
-                .accessibilityLabel("Close")
-                .help("Close")
-        }
-        .padding(.horizontal, 10)
-        .frame(height: Self.headerHeight)
-        .background(colors.toolbarTint)
-        .overlay(alignment: .bottom) { Rectangle().fill(colors.hairline).frame(height: 1) }
-    }
-
-    private func title(of tab: Workspace.BottomPanelTab) -> String {
-        switch tab {
-        case .fileBrowser: pane?.kind == .local ? "Local Files" : "File Browser"
-        case .compose: "Compose"
         }
     }
 
@@ -508,7 +518,7 @@ private struct BottomPanelFrame: View {
             .overlay {
                 Rectangle()
                     .fill(isHoveringHandle || translation != 0 ? Color(nsColor: colors.primary)
-                          : Color(nsColor: colors.panelBorder))
+                          : colors.hairline)
                     .frame(height: 1)
                     .allowsHitTesting(false)
             }
@@ -613,70 +623,89 @@ private final class BottomPanelResizeHandleView: NSView {
 /// One titlebar capsule per page, with the tabs of each pane kept together.
 @MainActor
 private struct PageCapsule: View {
+    static let height: CGFloat = 28
+    private static let iconSize: CGFloat = 14
+    private static let gap: CGFloat = 6
+    private static let inset: CGFloat = 10
+    private static let statusSize: CGFloat = 8
+
     let workspace: Workspace
     let page: WorkspacePage
     let sessions: [PaneSession]
     let colors: ChromeColors
-    let tabWidth: CGFloat
     @State private var hoveredTabId: String?
 
     private var active: Bool { workspace.activePageId == page.id }
+    private var isSingleTab: Bool {
+        workspace.pages.count == 1 && sessions.count == 1 && sessions.first?.tabs.count == 1
+    }
+
+    var contentWidth: CGFloat {
+        sessions.flatMap(\.tabs).reduce(CGFloat(sessions.count - 1)) { width, tab in
+            width + tabWidth(tab, name: workspace.displayName(of: tab))
+        }
+    }
+
+    private func tabWidth(_ tab: WorkspaceTab, name: String) -> CGFloat {
+        let titleWidth = (name as NSString).size(withAttributes: [.font: Typography.Token.bodyMedium.nsFont]).width
+        let statusWidth = tab.status == .connected ? 0 : Self.statusSize + Self.gap
+        let width = ceil(titleWidth) + Self.iconSize + Self.gap + Self.inset * 2 + statusWidth
+        return min(200, max(72, width))
+    }
 
     var body: some View {
         HStack(spacing: 0) {
             ForEach(Array(sessions.enumerated()), id: \.element.groupId) { index, session in
                 if index > 0 {
-                    Rectangle().fill(SwiftUI.Color(nsColor: colors.border)).frame(width: 1)
+                    Rectangle().fill(colors.hairline).frame(width: 1)
                 }
                 ForEach(session.tabs, id: \.id) { tab in
-                    tabLabel(tab, in: session)
+                    tabLabel(tab, in: session).id(tab.id)
                 }
             }
         }
-        .frame(height: 28)
+        .frame(height: Self.height)
         .background {
-            RoundedRectangle(cornerRadius: 6)
-                .fill(active ? colors.tabFill : (hoveredTabId != nil ? colors.foreground.opacity(0.05) : .clear))
+            if active && !isSingleTab {
+                RoundedRectangle(cornerRadius: 6).fill(colors.tabFill)
+            } else if hoveredTabId != nil {
+                RoundedRectangle(cornerRadius: 6).fill(colors.foreground.opacity(0.05))
+            }
         }
-        .overlay {
-            RoundedRectangle(cornerRadius: 6)
-                .strokeBorder(.white.opacity(colors.dark ? 0.06 : 0.45), lineWidth: 1)
-                .allowsHitTesting(false)
-                .opacity(active ? 1 : 0)
-        }
-        .shadow(color: .black.opacity(colors.dark ? 0.22 : 0.08), radius: 1, y: 1)
     }
 
     private func tabLabel(_ tab: WorkspaceTab, in session: PaneSession) -> some View {
         let selected = session.tab.id == tab.id
         let isOwner = selected && session.groupId == page.activeGroupId
         let hovered = hoveredTabId == tab.id
-        let showIcon = isOwner || (hovered && session.tabs.count > 1)
+        let showClose = hovered && (isOwner || session.tabs.count > 1)
         let name = workspace.displayName(of: tab)
         let select = { workspace.activateTab(groupId: session.groupId, tabId: tab.id) }
         return Button(action: select) {
-            HStack(spacing: 6) {
+            HStack(spacing: Self.gap) {
+                Color.clear.frame(width: Self.iconSize, height: Self.iconSize)
+                    .accessibilityHidden(true)
                 if tab.status != .connected {
                     Circle()
                         .fill(tab.status == .connecting ? SwiftUI.Color(nsColor: .systemOrange)
                               : tab.status == .pending ? SwiftUI.Color(nsColor: colors.primary)
                               : SwiftUI.Color(nsColor: colors.destructive))
-                        .frame(width: 8, height: 8)
+                        .frame(width: Self.statusSize, height: Self.statusSize)
                 }
                 Text(name)
                     .font(active && selected ? Typography.Token.bodyMedium.font : Typography.Token.body.font)
                     .lineLimit(1)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, showIcon ? 28 : 8)
-            .frame(width: tabWidth, height: 28)
+            .padding(.horizontal, Self.inset)
+            .frame(width: tabWidth(tab, name: name), height: Self.height, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(active && isOwner ? .isSelected : [])
         .foregroundStyle(active && selected ? colors.foreground : colors.muted)
         .background {
-            if active && selected && session.tabs.count > 1 {
-                RoundedRectangle(cornerRadius: 5).fill(colors.foreground.opacity(0.08)).padding(2)
+            if active && isOwner && (sessions.count > 1 || session.tabs.count > 1) {
+                RoundedRectangle(cornerRadius: 5).fill(colors.selectedRow).padding(2)
             }
         }
         .overlay {
@@ -685,23 +714,24 @@ private struct PageCapsule: View {
                 .accessibilityHidden(true)
         }
         .overlay(alignment: .leading) {
-            if showIcon {
-                Group {
-                    if hovered {
-                        Button { workspace.closeTab(groupId: session.groupId, tabId: tab.id) } label: {
-                            ChromeIcon.close.view(size: 12).frame(width: 14, height: 14)
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(colors.muted)
-                        .accessibilityLabel("Close \(name)")
-                    } else {
-                        (tab.filePage == nil ? ChromeIcon.terminal : ChromeIcon.folder).view(size: 14)
-                            .foregroundStyle(colors.muted)
-                            .allowsHitTesting(false)
+            Group {
+                if showClose {
+                    Button { workspace.closeTab(groupId: session.groupId, tabId: tab.id) } label: {
+                        ChromeIcon.close.view(size: 12)
+                            .frame(width: Self.iconSize, height: Self.height)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(colors.muted)
+                    .accessibilityLabel("Close \(name)")
+                } else {
+                    (tab.filePage == nil ? ChromeIcon.terminal : ChromeIcon.folder).view(size: Self.iconSize)
+                        .foregroundStyle(colors.muted)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
-                .padding(.leading, 10)
             }
+            .padding(.leading, Self.inset)
         }
         .onHover { inside in
             if inside { hoveredTabId = tab.id }
@@ -916,6 +946,7 @@ struct ChromeButtonStyle: ButtonStyle {
 
 @MainActor
 private struct ChromeButtonBody<Label: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let label: Label
     let colors: ChromeColors
     let box: CGFloat
@@ -925,11 +956,12 @@ private struct ChromeButtonBody<Label: View>: View {
 
     var body: some View {
         label
-            .foregroundStyle(pressed || selected ? colors.foreground
-                             : hovering ? colors.foreground.opacity(0.74) : colors.muted)
+            .foregroundStyle(selected && !colors.increaseContrast ? Color(nsColor: colors.primary)
+                             : pressed || hovering || selected ? colors.foreground : colors.muted)
             .frame(width: box, height: box)
-            .background(colors.foreground.opacity(pressed ? 0.12 : selected ? 0.10 : hovering ? 0.04 : 0),
+            .background(colors.foreground.opacity(pressed ? 0.12 : selected ? 0.10 : hovering ? 0.05 : 0),
                         in: RoundedRectangle(cornerRadius: 6))
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovering)
             .contentShape(Rectangle())
             .onHover { hovering = $0 }
     }
