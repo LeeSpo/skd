@@ -35,8 +35,7 @@ package final class GroupSurface: NSView {
             next = makeEmptyView()
         }
         guard next !== current else { return }
-        NSLayoutConstraint.deactivate(pinnedConstraints)
-        current?.removeFromSuperview()
+        detachCurrent()
         current = next
         next.translatesAutoresizingMaskIntoConstraints = false
         addSubview(next, positioned: .below, relativeTo: dropOverlay)
@@ -49,13 +48,21 @@ package final class GroupSurface: NSView {
         NSLayoutConstraint.activate(pinnedConstraints)
     }
 
+    private func detachCurrent() {
+        NSLayoutConstraint.deactivate(pinnedConstraints)
+        pinnedConstraints.removeAll()
+        current?.removeFromSuperview()
+        current = nil
+    }
+
     func release(_ tabId: String) {
-        hosts.removeValue(forKey: tabId)?.removeFromSuperview()
+        if let host = hosts.removeValue(forKey: tabId), host === current { detachCurrent() }
     }
 
     func transferHost(_ tabId: String, to destination: GroupSurface) {
         guard let host = hosts.removeValue(forKey: tabId) else { return }
-        host.removeFromSuperview()
+        // The source may refresh after the destination has already installed this host.
+        if host === current { detachCurrent() }
         destination.hosts[tabId] = host
     }
 

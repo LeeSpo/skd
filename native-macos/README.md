@@ -22,6 +22,8 @@ For a disposable SSH server, run the fixture in a separate terminal:
 
 Copy its loopback address and port into the separate Host and Port fields. Use the printed username and password. Compare the SHA-256 fingerprint before confirming the host. The fixture generates a new host key and password each run and starts a separate interactive zsh PTY for each SSH connection. Stop the fixture with Control+C.
 
+Drag a background terminal tab to an edge of the visible terminal to show both sessions side by side or stacked. If the current tab is alone on its page, dragging it to its own edge pairs it with the previously viewed single-pane terminal page. Press Escape before dropping to cancel.
+
 Press `Cmd+\` or `Ctrl+\` to split the active terminal to the right. Add Shift to split downward. The new pane gets focus and opens an independent session: a local shell starts in the current directory when the shell reports it, and an SSH pane reuses the original connection settings and follows the usual host-key and authentication prompts. Splitting keeps the original terminal and its running commands. Click a pane or press `Ctrl+1` through `Ctrl+9` to focus it. `Cmd+W` closes the active tab; closing a pane’s last tab collapses that pane.
 
 ## Verification

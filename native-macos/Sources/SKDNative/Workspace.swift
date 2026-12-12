@@ -66,6 +66,7 @@ package final class Workspace {
     package private(set) var pages: [WorkspacePage] = []
     package private(set) var groups: [String: WorkspaceGroup] = [:]
     package private(set) var activePageId = ""
+    @ObservationIgnored private(set) weak var previousPage: WorkspacePage?
     private var nextGroupId = 1
     private var nextPageId = 1
     @ObservationIgnored private var rootConstraints: [NSLayoutConstraint] = []
@@ -176,6 +177,7 @@ package final class Workspace {
 
     package func activatePage(_ id: String) {
         guard let page = pages.first(where: { $0.id == id }) else { return }
+        if id != activePageId { previousPage = pages.first { $0.id == activePageId } }
         activePageId = id
         show(page)
     }

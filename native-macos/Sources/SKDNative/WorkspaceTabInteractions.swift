@@ -12,7 +12,7 @@ final class WorkspaceTabDragState {
 extension Workspace {
     private enum TabDropTarget {
         case titlebar(TabDragSourceView, index: Int, before: Bool)
-        case pane(GroupSurface, TabDropZone)
+        case pane(GroupSurface, TabDropZone, beside: WorkspacePage? = nil)
     }
 
     func registerTitlebarTab(_ label: TabDragSourceView) {
@@ -32,7 +32,7 @@ extension Workspace {
             tabDragState.dropLabel = label
             tabDragState.dropSurface?.showTabDrop(nil)
             tabDragState.dropSurface = nil
-        case let .pane(surface, zone):
+        case let .pane(surface, zone, _):
             if tabDragState.dropSurface !== surface { tabDragState.dropSurface?.showTabDrop(nil) }
             surface.showTabDrop(zone)
             tabDragState.dropSurface = surface
@@ -72,10 +72,11 @@ extension Workspace {
             } else {
                 moveTab(groupId: payload.groupId, tabId: payload.tabId, toGroup: groupId, index: index)
             }
-        case .pane(let surface, let zone):
+        case let .pane(surface, zone, otherPage):
             if let direction = zone.direction {
+                if let otherPage { activatePage(otherPage.id) }
                 moveTabToNewGroup(groupId: payload.groupId, tabId: payload.tabId,
-                                 direction: direction, targetGroupId: surface.groupId)
+                                 direction: direction, targetGroupId: otherPage?.activeGroupId ?? surface.groupId)
             } else {
                 moveTab(groupId: payload.groupId, tabId: payload.tabId, toGroup: surface.groupId, index: nil)
             }
@@ -95,9 +96,20 @@ extension Workspace {
         }
         for groupId in activePage.grid.leafIds {
             guard let surface = groups[groupId]?.surface, let zone = surface.tabDropZone(at: point) else { continue }
-            // A pane's only tab can neither merge into nor split away from it.
-            if groupId == payload.groupId, zone == .center || groups[groupId]?.tabs.count == 1 { return nil }
             if zone != .center, tab.filePage != nil { return nil }
+            if groupId == payload.groupId {
+                guard zone != .center else { return nil }
+                if groups[groupId]?.tabs.count == 1 {
+                    // New terminals open on separate pages. Dragging the foreground
+                    // tab onto its own edge should pair it with the previous terminal.
+                    // Stay on the source page until mouse-up so Escape is a no-op.
+                    guard activePage.grid.leafIds.count == 1,
+                          let other = previousPage ?? (pages.count == 2 ? pages.first { $0.id != activePageId } : nil),
+                          other.grid.leafIds.count == 1, groups[other.activeGroupId]?.activeTab?.pane != nil
+                    else { return nil }
+                    return .pane(surface, zone, beside: other)
+                }
+            }
             return .pane(surface, zone)
         }
         return nil

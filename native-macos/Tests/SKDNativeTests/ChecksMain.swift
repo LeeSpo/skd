@@ -63,6 +63,8 @@ struct Checks {
         print("Passed local split session, current directory inheritance and keyboard focus.")
         try tabMovesAndBulkCloseKeepSessions()
         print("Passed tab reordering, moves between panes, edge splits and bulk close.")
+        try await draggingForegroundTerminalSplitsWithPreviousPage()
+        print("Passed foreground tab edge splits, cancellation, terminal attachment and shell input.")
         try await busyTerminalSessionsRequireConfirmation()
         print("Passed OSC 633 command tracking and busy session close and quit confirmation.")
         try await markedTextOnlySendsCommittedBytesToItsOwnTerminal()

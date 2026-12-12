@@ -108,9 +108,13 @@ func workspacePagesAndSplitsKeepSessions() throws {
                "Moving a pane's only tab out of it must not leave a blank pane")
     workspace.duplicateActiveTab()
     let movedTab = workspace.activeTab?.id
+    let movedTerminal = try unwrap(workspace.activePane?.terminal, "The duplicate needs a terminal")
     workspace.moveActiveTabToNewGroup(right: true, first: false)
     try expect(workspace.activeGroup.id != sourceGroup, "Moving a tab must focus the new group")
     try expect(workspace.activeGroup.tabs.first?.id == movedTab, "The moved tab did not land in the new group")
+    workspace.container.layoutSubtreeIfNeeded()
+    try expect(movedTerminal.isDescendant(of: workspace.activeGroup.surface),
+               "Refreshing the original pane must not detach the moved terminal from its new pane")
     try expect(workspace.groups[sourceGroup]?.tabs.count == 1, "The source group must keep its other tab")
     try expect(workspace.activePage.grid.leafIds.count == panesBeforeMove + 1,
                "Moving a tab must split its own group")
@@ -1191,6 +1195,64 @@ func workspaceSidebarResizesAndPersists() async throws {
                "A stored width outside the range must clamp on load")
     try expect(AppSettings(directory: directory).rightPanelWidth == nil,
                "The sidebar width must not disturb the right panel's own geometry")
+}
+
+@MainActor
+func draggingForegroundTerminalSplitsWithPreviousPage() async throws {
+    let workspace = temporaryWorkspace()
+    let frame = CGRect(x: 0, y: 0, width: 960, height: 600)
+    let window = WorkspaceWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.workspace = workspace
+    workspace.container.frame = frame
+    window.contentView?.addSubview(workspace.container)
+    defer { workspace.closeAll() }
+
+    func drag(_ zone: TabDropZone, cancel: Bool = false) throws {
+        let group = workspace.activeGroup
+        let id = try unwrap(group.activeTabId, "Missing drag source")
+        workspace.container.layoutSubtreeIfNeeded()
+        let bounds = group.surface.bounds
+        let point = CGPoint(x: zone == .right ? bounds.maxX - 5 : bounds.midX, y: bounds.midY)
+        workspace.beginTabDrag(TabDragPayload(groupId: group.id, tabId: id))
+        if cancel { _ = workspace.cancelTabDrag() }
+        workspace.dropDraggedTab(at: group.surface.convert(point, to: nil))
+    }
+
+    workspace.openLocalTerminal()
+    let first = workspace.activeGroup
+    try drag(.right)
+    try expect(workspace.groups.count == 1, "A lone tab must not create an empty split")
+    workspace.openLocalTerminal()
+    let second = workspace.activeGroup
+    workspace.openLocalTerminal()
+    let third = workspace.activeGroup
+    workspace.activatePage(workspace.pages[0].id)
+    let moved = try unwrap(first.activeTab?.pane, "Missing terminal to move")
+    let deadline = ContinuousClock.now + .seconds(5)
+    while first.activeTab?.status != .connected && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    workspace.focus(groupId: first.id)
+    try drag(.center)
+    try drag(.right, cancel: true)
+    try expect(workspace.pages.count == 3 && workspace.activeGroup === first,
+               "A center drop or cancellation must not change pages")
+    try drag(.right)
+    workspace.container.layoutSubtreeIfNeeded()
+    try expect(workspace.pages.count == 2 && workspace.groups[second.id] === second
+               && workspace.activePage.grid.leafIds == [third.id, workspace.activeGroup.id],
+               "The active tab should split beside the previously viewed terminal")
+    try expect(workspace.activePane === moved && window.firstResponder === moved.terminal
+               && moved.terminal.isDescendant(of: workspace.activeGroup.surface)
+               && third.activeTab?.pane?.terminal.isDescendant(of: third.surface) == true,
+               "Both live terminals must stay attached and the dragged one must have focus")
+    try expect(workspace.sendToActiveTerminal("printf 'split-%s\\n' ready"), "Moved shell rejected input")
+    let outputDeadline = ContinuousClock.now + .seconds(5)
+    while !String(decoding: moved.terminal.getBufferAsData(), as: UTF8.self).contains("split-ready") {
+        guard ContinuousClock.now < outputDeadline else { throw TestFailure(message: "Moved shell did not respond") }
+        try await Task.sleep(for: .milliseconds(10))
+    }
 }
 
 @MainActor
