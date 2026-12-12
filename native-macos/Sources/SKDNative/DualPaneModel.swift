@@ -31,6 +31,7 @@ package final class DualPaneModel {
     private(set) var expectedFingerprint: String?
     private(set) var keyboardInteractive: KeyboardInteractiveChallenge?
     var activeSide: Side = .local
+    var fileDrag: FilePanelDrag?
 
     private(set) var ssh: NativeSshSession?
     @ObservationIgnored private var generation = 0
@@ -96,6 +97,7 @@ package final class DualPaneModel {
         fingerprint = nil
         expectedFingerprint = nil
         keyboardInteractive = nil
+        fileDrag = nil
         ftpQueue.disconnect()
         let transport = ssh
         ssh = nil

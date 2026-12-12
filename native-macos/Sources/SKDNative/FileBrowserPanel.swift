@@ -656,10 +656,13 @@ struct FileBrowserPanel: View {
                 .onChange(of: editing) { _, focused in
                     if !focused, model.renaming == entry.path { commitRename(entry) }
                 }
-        } else if let filePanel {
-            fileName(entry).draggable(filePanel.dragPayload(entry))
         } else {
-            fileName(entry)
+            fileName(entry).overlay {
+                FileDragSource(browser: model, entry: entry, page: filePanel?.page) {
+                    listFocused = true
+                    filePanel?.onFocus()
+                }
+            }
         }
     }
 

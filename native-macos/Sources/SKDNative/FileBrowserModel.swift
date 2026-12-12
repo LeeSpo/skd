@@ -635,7 +635,7 @@ package final class FileBrowserModel {
         }
     }
 
-    private func binding(for sftp: SftpSession) async throws -> TransferBinding {
+    func binding(for sftp: SftpSession) async throws -> TransferBinding {
         if let existing = transferBinding { return existing }
         let created = try await TransferBinding(connectionId: sftp.connectionId,
                                                 connectionName: sftp.connectionName, session: sftp.ssh)

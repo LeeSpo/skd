@@ -42,6 +42,7 @@ struct Checks {
         print("Passed file browser folder drops into local and SFTP destinations.")
         try await standaloneFileTabsAgainstFixtures()
         print("Passed standalone SFTP and FTP tabs, dual-pane file operations and transfer round trips.")
+        print("Passed local file URLs, SFTP and FTP file promises, mixed selections and failed Finder downloads.")
         print("Passed recursive folder transfers and directional sync on SFTP and FTP.")
         try await portForwardingAgainstFixture()
         print("Passed port forward bookmarks, auto-start, HTTP forwarding, testing, stop, reconnect and independent SSH splits.")

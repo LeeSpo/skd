@@ -1,16 +1,4 @@
-import CoreTransferable
 import SwiftUI
-import UniformTypeIdentifiers
-
-struct FilePanelDrag: Codable, Transferable {
-    let tab: String
-    let fromLocal: Bool
-    let paths: [String]
-
-    static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: UTType(exportedAs: "com.spo.skd.file-panel-selection"))
-    }
-}
 
 @MainActor
 struct FilePanelActions {
@@ -23,7 +11,7 @@ struct FilePanelActions {
     let switchPanel: (() -> Void)?
     let onTransfer: (([RemoteEntry]) async -> Void)?
     let onUpload: (([URL], NativeTransferSource) async -> Void)?
-    let dragPayload: (RemoteEntry) -> FilePanelDrag
+    let page: DualPaneModel
 }
 
 @MainActor
@@ -31,15 +19,16 @@ struct FilePanel: View {
     let title: String
     let colors: ChromeColors
     let actions: FilePanelActions
-    let drop: (FilePanelDrag) -> Bool
     let onOpenRemoteFile: ((RemoteEntry, SftpSession, RemoteFileViewMode) -> Void)?
 
     var body: some View {
         FileBrowserPanel(model: actions.handle.browser, colors: colors, title: title, filePanel: actions,
                          onOpenRemoteFile: onOpenRemoteFile)
             .simultaneousGesture(TapGesture().onEnded { actions.onFocus() })
-            .dropDestination(for: FilePanelDrag.self) { payloads, _ in
-                payloads.first.map(drop) ?? false
+            .overlay {
+                if let drag = actions.page.fileDrag, drag.browser !== actions.handle.browser {
+                    FilePanelDropTarget(page: actions.page)
+                }
             }
     }
 }
@@ -161,22 +150,9 @@ struct DualPanePage: View {
             } : nil,
             onTransfer: model.status == .connected ? { await model.transfer(from: side, entries: $0) } : nil,
             onUpload: local ? nil : { await model.upload($0, source: $1) },
-            dragPayload: { entry in
-                let selected = handle.getSelectedEntries()
-                let files = selected.contains(entry) ? selected : [entry]
-                return FilePanelDrag(tab: model.id, fromLocal: local, paths: files.map(\.path))
-            })
+            page: model)
         return FilePanel(title: local ? "Local" : "\(model.name) · \(model.request.protocolName)",
-                         colors: colors, actions: actions, drop: { payload in
-            guard model.status == .connected, payload.tab == model.id, payload.fromLocal != local else { return false }
-            let source: DualPaneModel.Side = payload.fromLocal ? .local : .remote
-            let paths = Set(payload.paths)
-            let entries = model.panel(source).browser.entries.filter { paths.contains($0.path) }
-            guard !entries.isEmpty else { return false }
-            model.activeSide = side
-            Task { await model.transfer(from: source, entries: entries) }
-            return true
-        }, onOpenRemoteFile: local || model.isFTP ? nil : onOpenRemoteFile)
+                         colors: colors, actions: actions, onOpenRemoteFile: local || model.isFTP ? nil : onOpenRemoteFile)
     }
 
     @ViewBuilder

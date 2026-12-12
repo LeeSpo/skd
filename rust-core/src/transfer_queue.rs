@@ -173,7 +173,7 @@ struct State {
 }
 pub struct TransferQueue {
     state: Mutex<State>,
-    protect_directory_transfers: bool,
+    stage_native_transfers: bool,
 }
 fn now() -> u64 {
     SystemTime::now()
@@ -193,24 +193,22 @@ impl Default for TransferQueue {
     fn default() -> Self {
         Self {
             state: Mutex::new(State::default()),
-            protect_directory_transfers: false,
+            stage_native_transfers: false,
         }
     }
 }
 impl TransferQueue {
     pub fn native() -> Self {
         Self {
-            protect_directory_transfers: true,
+            stage_native_transfers: true,
             ..Self::default()
         }
     }
 
-    fn stages(&self, source: Source) -> bool {
-        if self.protect_directory_transfers {
-            return matches!(source, Source::Directory | Source::Sync);
-        }
-        let _ = source;
-        false
+    fn stages(&self, source: Source, direction: Direction) -> bool {
+        self.stage_native_transfers
+            && (matches!(source, Source::Directory | Source::Sync)
+                || (source == Source::Finder && direction == Direction::Download))
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -456,7 +454,7 @@ impl TransferQueue {
             source_path: i.source_path,
             destination_path: i.destination_path,
             total_bytes: item.total_bytes,
-            source: if self.stages(i.source) {
+            source: if self.stages(i.source, i.direction) {
                 i.source
             } else {
                 Source::Browser
@@ -558,7 +556,7 @@ impl TransferQueue {
                     connection_id = request.connection_id,
                     "transfer started"
                 );
-                if queue.stages(request.source) {
+                if queue.stages(request.source, request.direction) {
                     let result = match new_id() {
                         Ok(name) => {
                             sftp_transfer::transfer_staged(
@@ -596,7 +594,7 @@ impl TransferQueue {
             return;
         };
         let item = s.items.iter_mut().find(|i| i.input.id == id).unwrap();
-        let committed = self.stages(job.request.source) && result.is_ok();
+        let committed = self.stages(job.request.source, job.request.direction) && result.is_ok();
         let outcome = if job.cancel.is_cancelled() && !committed {
             Outcome {
                 status: Status::Cancelled,

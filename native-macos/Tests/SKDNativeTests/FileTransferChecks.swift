@@ -576,7 +576,8 @@ func standaloneFileTabsAgainstFixtures() async throws {
         await files.local.refresh()
         files.local.selectAll()
         try expect(files.local.getSelectedEntries().count == 2, "The local panel should select both files")
-        await files.transfer(from: .local)
+        let uploadDrag = FilePanelDrag(browser: files.local.browser, entry: files.local.getSelectedEntries()[0])
+        try expect(uploadDrag.drop(on: files), "Local panel drag was rejected")
         try await waitFor("\(protocolName) uploads") {
             (try? Data(contentsOf: work.appending(path: "first.txt"))) == first &&
             (try? Data(contentsOf: work.appending(path: "second.txt"))) == second
@@ -601,13 +602,16 @@ func standaloneFileTabsAgainstFixtures() async throws {
                     && rows.allSatisfy { $0.height == 27 }
             }
         }
+        try await verifyFinderDrag(files, destination: received, first: first, second: second)
         let original = try unwrap(files.remote.browser.entries.first { $0.name == "second.txt" }, "Remote file was not listed")
         await files.remote.browser.rename(original, to: "renamed.txt")
         try expect(files.remote.browser.entries.contains { $0.name == "renamed.txt" },
                    "\(protocolName) could not rename the remote file")
         await files.local.navigateTo(received.path)
         files.remote.selectAll()
-        await files.transfer(from: .remote)
+        let source = try unwrap(files.remote.getSelectedEntries().first, "Missing remote drag source")
+        let downloadDrag = FilePanelDrag(browser: files.remote.browser, entry: source)
+        try expect(downloadDrag.drop(on: files), "Remote panel drag was rejected")
         try await waitFor("\(protocolName) downloads") {
             (try? Data(contentsOf: received.appending(path: "first.txt"))) == first &&
             (try? Data(contentsOf: received.appending(path: "renamed.txt"))) == second

@@ -83,7 +83,8 @@ final class FtpTransferQueue: TransferQueueDisplaying {
             items[index] = item
             do {
                 let bytes: UInt64
-                if item.source == .sync || item.source == .directory {
+                if item.source == .sync || item.source == .directory ||
+                    (item.source == .finder && item.direction == .download) {
                     bytes = try await stage(item, on: bound)
                 } else if item.direction == .upload {
                     bytes = try await bound.upload(localPath: item.sourcePath, remotePath: item.destinationPath)

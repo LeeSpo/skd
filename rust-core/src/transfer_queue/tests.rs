@@ -439,6 +439,26 @@ async fn cancels_every_protocol_wait_and_preserves_partial_files() {
 }
 
 #[tokio::test]
+async fn cancelled_native_finder_download_leaves_destination_intact() {
+    let fixture = Fixture::new(Some(Phase::Read), 16 * 1024);
+    let queue = Arc::new(TransferQueue::native());
+    queue.bind("one".into(), transport(fixture.clone()).await);
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("existing");
+    tokio::fs::write(&target, b"original").await.unwrap();
+    let mut input = download("one", &target);
+    input.source = Source::Finder;
+    let ticket = queue.enqueue(vec![input], None).unwrap().remove(0);
+    fixture.parked().await;
+    assert!(queue.cancel(&ticket.id));
+    assert_eq!(outcome(ticket).await.status, Status::Cancelled);
+    assert_eq!(tokio::fs::read(&target).await.unwrap(), b"original");
+    assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    fixture.release.add_permits(1);
+    queue.unbind("one");
+}
+
+#[tokio::test]
 async fn editor_and_finder_jobs_share_fifo_and_cancelled_cleanup_blocks_next() {
     let fixture = Fixture::new(Some(Phase::Read), 16 * 1024);
     let queue = Arc::new(TransferQueue::default());
