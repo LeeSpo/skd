@@ -255,7 +255,7 @@ private struct WelcomeRowBody<Label: View>: View {
         label
             .background(
                 RoundedRectangle(cornerRadius: cornerRadius)
-                    .fill(hovering || pressed ? colors.selectedRow : Color.clear)
+                    .fill(hovering || pressed ? colors.hoveredRow : Color.clear)
             )
             .onHover { hovering = $0 }
     }

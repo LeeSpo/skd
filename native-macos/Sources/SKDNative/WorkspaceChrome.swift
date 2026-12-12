@@ -19,14 +19,14 @@ struct WorkspaceGlass<Surface: InsettableShape>: ViewModifier {
                 .background(Color(nsColor: colors.sidebar), in: shape)
                 .overlay { shape.strokeBorder(colors.hairline).allowsHitTesting(false) }
         } else if #available(macOS 26, *) {
-            content.glassEffect(.regular, in: shape)
+            content.glassEffect(colors.graphiteDark ? .regular.tint(colors.materialTint) : .regular, in: shape)
         } else {
             content.background {
                 shape.fill(colors.materialTint)
                     .overlay {
                         shape.fill(LinearGradient(
-                            colors: [.white.opacity(colors.dark ? 0.14 : 0.76),
-                                     .white.opacity(colors.dark ? 0.065 : 0.38)],
+                            colors: [.white.opacity(colors.graphiteDark ? 0.075 : (colors.dark ? 0.14 : 0.76)),
+                                     .white.opacity(colors.graphiteDark ? 0.015 : (colors.dark ? 0.065 : 0.38))],
                             startPoint: .topLeading, endPoint: .bottomTrailing))
                     }
                     .overlay { shape.strokeBorder(colors.hairline) }
@@ -56,7 +56,7 @@ package struct WorkspaceChrome: View {
     package var body: some View {
         let colors = ChromeColors(palette: workspace.appearance.palette, dark: scheme == .dark,
                                   reduceTransparency: reduceTransparency, increaseContrast: contrast == .increased,
-                                  workspaceThemeId: workspace.activePane == nil ? nil : workspace.settings.terminalThemeId)
+                                  workspaceThemeId: workspace.activePane == nil ? nil : workspace.appearance.terminalThemeId(workspace.settings))
         let opacity = workspace.activePane == nil ? 1 : colors.terminalOpacity(workspace.settings, appearance: workspace.appearance)
         let tint = Color(nsColor: colors.toolbarBackground).opacity(opacity)
         GeometryReader { geometry in
@@ -74,7 +74,8 @@ package struct WorkspaceChrome: View {
                                       onToggleSidebar: { workspace.sidebarVisible = false })
                         .padding([.vertical, .leading], WorkspaceMetrics.sidebarInset)
                         .frame(width: sidebarWidth)
-                        .background(tint)
+                        // Keep the terminal's tint out of the Graphite sidebar material.
+                        .background(colors.graphiteDark && colors.usesMaterial ? Color.clear : tint)
                 }
                 VStack(spacing: 0) {
                     toolbar(colors).background(tint)
@@ -489,7 +490,7 @@ private struct PanelShortcuts: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 26)
-            .background(hovered == tab ? colors.selectedRow : .clear, in: Capsule())
+            .background(hovered == tab ? colors.hoveredRow : .clear, in: Capsule())
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -799,7 +800,7 @@ private struct PageCapsule: View {
             if active && !isSingleTab {
                 RoundedRectangle(cornerRadius: 6).fill(colors.tabFill)
             } else if hoveredTabId != nil {
-                RoundedRectangle(cornerRadius: 6).fill(colors.foreground.opacity(0.05))
+                RoundedRectangle(cornerRadius: 6).fill(colors.hoveredRow)
             }
         }
     }
@@ -856,7 +857,7 @@ private struct PageCapsule: View {
                     .accessibilityLabel("Close \(name)")
                 } else {
                     (tab.filePage == nil ? ChromeIcon.terminal : ChromeIcon.folder).view(size: Self.iconSize)
-                        .foregroundStyle(colors.muted)
+                        .foregroundStyle(active && isOwner && colors.graphiteDark ? Color(nsColor: colors.primary) : colors.muted)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
@@ -1089,7 +1090,7 @@ private struct ChromeButtonBody<Label: View>: View {
             .foregroundStyle(selected && !colors.increaseContrast ? Color(nsColor: colors.primary)
                              : pressed || hovering || selected ? colors.foreground : colors.muted)
             .frame(width: box, height: box)
-            .background(colors.foreground.opacity(pressed ? 0.12 : selected ? 0.10 : hovering ? 0.05 : 0),
+            .background(pressed ? colors.foreground.opacity(0.12) : selected ? colors.selectedRow : hovering ? colors.hoveredRow : .clear,
                         in: RoundedRectangle(cornerRadius: 6))
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovering)
             .contentShape(Rectangle())

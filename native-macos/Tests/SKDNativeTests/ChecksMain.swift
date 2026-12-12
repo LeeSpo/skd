@@ -80,6 +80,8 @@ struct Checks {
         print("Passed live terminal background updates and saved transparency preferences.")
         try palettesDecodeEveryVariant()
         print("Passed palette decoding for the five palettes.")
+        try graphiteFollowsWorkspaceAndKeepsOverrides()
+        print("Passed Graphite colors, glass, palette following and manual overrides.")
         try menuBarCommandsAndShortcuts()
         print("Passed menu titles, accelerators and enablement.")
         try workspaceShortcutsRouteByFocus()

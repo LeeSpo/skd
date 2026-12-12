@@ -4,11 +4,11 @@ import ImageIO
 import Observation
 import SKDCodeEditor
 
-/// Defaults shared by `AppSettings` and `SettingsDialog`. Mirrors
+/// Defaults shared by `AppSettings` and `SettingsDialog`.
 enum AppSettingsDefaults {
     static let theme: ChromeTheme = .dark
-    static let palette: ChromePalette = .system
-    static let terminalThemeId = "vs-code-dark"
+    static let palette: ChromePalette = .graphite
+    static let terminalThemeId = ChromeColors.followPalette
     static let fontSize: Double = 14
     static let lineHeight: Double = 1.2
     static let cursorStyle = "block"
@@ -16,7 +16,7 @@ enum AppSettingsDefaults {
     static let scrollback = 10_000
     // This tint sits over AppKit's already blurred, shaded material.
     static let allowTransparency = true
-    static let opacity: Double = 45
+    static let opacity: Double = 60
     static let backgroundImageOpacity: Double = 30
     static let backgroundImageBlur: Double = 0
     static let backgroundImagePosition = "cover"
@@ -370,10 +370,19 @@ package final class AppSettings {
 
     // MARK: - Terminal themes
 
-    /// The ten themes offered by the original select; `vs-code-light` is
-    /// reachable only through the light variant of `vs-code-dark`.
+    /// Only change the draft's color and material preferences.
+    func applyGraphitePreset() {
+        theme = .dark
+        palette = .graphite
+        terminalThemeId = ChromeColors.followPalette
+        allowTransparency = true
+        opacity = AppSettingsDefaults.opacity
+    }
+
     package static var terminalThemeOptions: [(id: String, name: String)] {
         [
+            (ChromeColors.followPalette, "Follow Workspace Palette"),
+            ("graphite", "Graphite"),
             ("vs-code-dark", "VS Code Dark"),
             ("monokai", "Monokai"),
             ("solarized-dark", "Solarized Dark"),

@@ -75,6 +75,7 @@ package struct ConnectionSidebar: View {
 
     @State private var search = ""
     @State private var selectedConnectionId: String?
+    @FocusState private var searchFocused: Bool
     @State private var collapsedFolderIds: Set<String> = []
     @State private var hoveredRowId: String?
     @State private var detailsExpanded = false
@@ -175,6 +176,7 @@ package struct ConnectionSidebar: View {
                 }
                 TextField("", text: $search)
                     .textFieldStyle(.plain)
+                    .focused($searchFocused)
                     .accessibilityLabel("Search connections")
                     .onKeyPress(.escape) {
                         search = ""
@@ -189,6 +191,12 @@ package struct ConnectionSidebar: View {
         .padding(.horizontal, 10)
         .frame(height: 26)
         .background(colors.foreground.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+        .overlay {
+            if searchFocused {
+                RoundedRectangle(cornerRadius: 7).strokeBorder(primaryColor, lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+        }
         .padding(.horizontal, 12)
         .padding(.top, 8)
     }
@@ -436,13 +444,14 @@ package struct ConnectionSidebar: View {
             icon = .monitor
             muted = false
         }
-        return icon.view(size: 16).foregroundStyle(muted ? colors.muted : colors.foreground)
+        let active = colors.graphiteDark && record.id == activeConnectionId
+        return icon.view(size: 16).foregroundStyle(active ? primaryColor : muted ? colors.muted : colors.foreground)
     }
 
     private func rowBackground(selected: Bool, hovered: Bool) -> some View {
         RoundedRectangle(cornerRadius: 6)
             .fill(selected ? (appearance.isKey ? colors.selectedRow : colors.foreground.opacity(0.07))
-                  : hovered ? colors.foreground.opacity(0.05)
+                  : hovered ? colors.hoveredRow
                   : Color.clear)
     }
 

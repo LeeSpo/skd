@@ -509,6 +509,7 @@ struct FileBrowserPanel: View {
             }
         }
         .tableStyle(.inset)
+        .tint(colors.graphiteDark ? Color(nsColor: colors.primary) : nil)
         // The macOS inset style paints every other row solid over a clear table.
         .alternatingRowBackgrounds(bottomBar != nil && colors.usesMaterial ? .disabled : .enabled)
         .font(Typography.Token.dense.font)

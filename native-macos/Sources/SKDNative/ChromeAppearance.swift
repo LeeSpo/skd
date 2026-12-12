@@ -124,9 +124,13 @@ package final class ChromeAppearance {
     package var theme = ChromeTheme.dark {
         didSet { applyTheme() }
     }
-    package var palette = ChromePalette.system
+    package var palette = AppSettingsDefaults.palette
     var isKey = true
     var previewTerminalOpacity: Double?
+    var previewTerminalThemeId: String?
+    func terminalThemeId(_ settings: AppSettings) -> String {
+        previewTerminalThemeId ?? settings.terminalThemeId
+    }
     @ObservationIgnored private weak var window: WorkspaceWindow?
 
     package func attach(to window: WorkspaceWindow) {
@@ -160,7 +164,11 @@ package struct ChromeColors: Equatable {
     }
 
     package var usesMaterial: Bool { !reduceTransparency && !increaseContrast }
-    package var sidebarOpacity: Double { usesMaterial ? (dark ? 0.16 : 0.24) : 1 }
+    var graphiteDark: Bool { dark && palette == .graphite }
+    package var sidebarOpacity: Double {
+        guard usesMaterial else { return 1 }
+        return graphiteDark ? 0.25 : (dark ? 0.16 : 0.24)
+    }
     @MainActor
     func terminalOpacity(_ settings: AppSettings, appearance: ChromeAppearance) -> Double {
         usesMaterial ? (appearance.previewTerminalOpacity ?? settings.terminalOpacity) : 1
@@ -170,15 +178,15 @@ package struct ChromeColors: Equatable {
     package var terminalBackground: NSColor { color("terminal-bg") }
     package var workspaceBackground: NSColor { color("workspace-bg") }
     package var card: NSColor { color("card") }
-    package var border: NSColor { color("border") }
-    package var panelBorder: NSColor { color("panel-border") }
+    package var border: NSColor { increaseContrast ? color("muted-foreground") : color("border") }
+    package var panelBorder: NSColor { increaseContrast ? border : color("panel-border") }
     package var primary: NSColor { color("primary") }
     package var destructive: NSColor { color("destructive") }
     package var foreground: Color { Color(nsColor: color("foreground")) }
     package var muted: Color { Color(nsColor: color("muted-foreground")) }
     package var toolbarBackground: NSColor { workspaceToolbarBackground(terminalThemeId: workspaceThemeId) }
     package var materialTint: Color {
-        let tint = dark && workspaceThemeId != nil
+        let tint = dark && !graphiteDark && workspaceThemeId != nil
             ? sidebar.blended(withFraction: 0.6, of: toolbarBackground) ?? sidebar
             : sidebar
         return Color(nsColor: tint).opacity(sidebarOpacity)
@@ -188,14 +196,23 @@ package struct ChromeColors: Equatable {
     package var panelSurface: NSColor {
         guard workspaceThemeId != nil, usesMaterial else { return background }
         let tint = dark ? toolbarBackground.blended(withFraction: 0.06, of: .white) ?? background : background
-        return tint.withAlphaComponent(dark ? 0.34 : 0.48)
+        return tint.withAlphaComponent(graphiteDark ? 0.45 : (dark ? 0.34 : 0.48))
     }
     package var toolbarTint: Color {
         usesMaterial ? Color(nsColor: sidebar).opacity(dark ? 0.46 : 0.58) : Color(nsColor: color("panel-header-bg"))
     }
     package var panelToolbar: Color { Color(nsColor: color("panel-toolbar-bg")) }
-    package var hairline: Color { increaseContrast ? muted : foreground.opacity(dark ? 0.08 : 0.12) }
-    package var selectedRow: Color { foreground.opacity(dark ? 0.13 : 0.11) }
+    package var hairline: Color {
+        if graphiteDark { return Color(nsColor: border) }
+        return increaseContrast ? muted : foreground.opacity(dark ? 0.08 : 0.12)
+    }
+    var hoveredRow: Color { graphiteDark ? Color(nsColor: color("surface-hover")) : foreground.opacity(0.05) }
+    package var selectedRow: Color {
+        if graphiteDark {
+            return increaseContrast ? Color(nsColor: primary).opacity(0.32) : Color(nsColor: color("surface-selected"))
+        }
+        return foreground.opacity(dark ? 0.13 : 0.11)
+    }
     package var tabFill: Color { .white.opacity(dark ? 0.1 : 0.85) }
 
     private func color(_ token: String) -> NSColor {
@@ -212,7 +229,9 @@ package struct ChromeColors: Equatable {
         return dark ? variant.dark : variant.light
     }
 
-    /// The terminal theme this palette recommends, from `PALETTE_TERMINAL_THEMES`.
+    /// Persist the choice to follow, so switching palettes never overwrites a manual choice.
+    package static let followPalette = "follow-palette"
+
     package var paletteTerminalThemeId: String {
         guard let variant = ChromeResources.appearance.palettes[palette.rawValue] else {
             fatalError("Appearance.json has no palette named \(palette.rawValue)")
@@ -220,24 +239,24 @@ package struct ChromeColors: Equatable {
         return variant.terminal
     }
 
-    /// The theme comes from the settings (default `vs-code-dark`). The palette only
-    /// harmonises the background in dark mode.
+    package func resolvedTerminalThemeId(_ choice: String) -> String {
+        if choice == Self.followPalette {
+            return dark ? paletteTerminalThemeId : "vs-code-light"
+        }
+        // Preserve the light counterparts used by existing settings.
+        let light = choice.replacingOccurrences(of: "-dark", with: "-light")
+        if !dark, ChromeResources.appearance.terminalThemes[light] != nil { return light }
+        return choice
+    }
+
     private func terminalThemeValues(override: String?) -> [String: String] {
         let themes = ChromeResources.appearance.terminalThemes
-        let id = override ?? "vs-code-dark"
-        var name = id
-        if !dark {
-            if id == "vs-code-dark" {
-                name = "vs-code-light"
-            } else {
-                let light = id.replacingOccurrences(of: "-dark", with: "-light")
-                if themes[light] != nil { name = light }
-            }
-        }
+        let name = resolvedTerminalThemeId(override ?? Self.followPalette)
         guard var theme = themes[name] else {
             fatalError("Appearance.json has no terminal theme named \(name)")
         }
-        if dark, id == "vs-code-dark" || id == paletteTerminalThemeId {
+        // Graphite used to pair with One Dark. Keep its saved background intact.
+        if dark, name == "vs-code-dark" || name == paletteTerminalThemeId || (graphiteDark && name == "one-dark") {
             theme["background"] = tokens["terminal-bg"]
         }
         return theme

@@ -108,6 +108,10 @@ package final class GroupSurface: NSView {
                                settings: workspace?.settings ?? AppSettings(),
                                isLocal: tab.isLocal,
                                name: tab.name,
+                               isActiveSplit: { [weak workspace, weak pane] in
+                                   guard let workspace, let pane, !workspace.pages.isEmpty else { return false }
+                                   return workspace.activePage.grid.leafIds.count > 1 && workspace.activePane === pane
+                               },
                                onRetry: { [weak workspace] in workspace?.reconnectTab(id: tab.id) },
                                onEdit: { [weak workspace] in
                                    guard let workspace else { return }

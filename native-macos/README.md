@@ -30,7 +30,9 @@ Press `Cmd+\` or `Ctrl+\` to split the active terminal to the right. Add Shift t
 
 New workspaces start with compact Files and Compose shortcuts below the terminal. The path follows the focused shell when it reports a directory. Choose either shortcut to expand the panel, or use the chevron to reopen the last tool. The app remembers panel visibility and height. Zen mode temporarily hides the connection sidebar and bottom controls without changing those preferences.
 
-The terminal defaults to 45% background opacity over the macOS blur. Existing preferences are preserved. In Settings → Appearance, enable Allow Transparency and adjust Opacity to preview it in the window. Text and cursor colors stay opaque. Reduce Transparency and Increase Contrast use solid backgrounds.
+New installations use dark Graphite with 60% terminal background opacity over the macOS blur. Existing preferences are preserved. To try these defaults without resetting fonts or other settings, choose Settings → Appearance → Use Graphite Preset. Save to keep the preview or cancel to restore your previous colors.
+
+Under Color Theme, Follow Workspace Palette selects the matching dark terminal theme or VS Code Light in light mode. Choose a named theme to set the terminal colors independently. Allow Transparency and Opacity control the terminal background only. Text and cursor colors stay opaque. Reduce Transparency and Increase Contrast use solid backgrounds.
 
 ## Verification
 

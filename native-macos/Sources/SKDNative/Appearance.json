@@ -85,22 +85,22 @@
         "muted-foreground": "#ababab",
         "primary": "#8ab4f8",
         "primary-foreground": "#152033",
-        "border": "#353535",
+        "border": "rgba(255, 255, 255, 0.08)",
         "input": "#353535",
         "input-background": "#1c1c1c",
         "sidebar": "#212121",
         "panel-header-bg": "#212121",
         "panel-toolbar-bg": "#212121",
-        "panel-border": "#303030",
+        "panel-border": "rgba(255, 255, 255, 0.08)",
         "workspace-bg": "#181818",
-        "surface-hover": "#2a2a2a",
-        "surface-selected": "#343434",
+        "surface-hover": "rgba(255, 255, 255, 0.06)",
+        "surface-selected": "rgba(138, 180, 248, 0.16)",
         "terminal-bg": "#181818",
         "destructive": "#ff7b91",
         "success": "#89c49a",
         "warning": "#f1b467"
       },
-      "terminal": "one-dark"
+      "terminal": "graphite"
     },
     "midnight": {
       "light": {
@@ -257,6 +257,28 @@
     }
   },
   "terminalThemes": {
+    "graphite": {
+      "foreground": "#d6d9df",
+      "background": "#181818",
+      "cursor": "#b4d3ff",
+      "selectionBackground": "#344960",
+      "black": "#212121",
+      "red": "#f28b91",
+      "green": "#9ecb91",
+      "yellow": "#e5c07b",
+      "blue": "#8ab4f8",
+      "magenta": "#c9a0dc",
+      "cyan": "#79c6cc",
+      "white": "#d6d9df",
+      "brightBlack": "#a3aab5",
+      "brightRed": "#ffa6ab",
+      "brightGreen": "#b9dfa9",
+      "brightYellow": "#f6d79e",
+      "brightBlue": "#b4d3ff",
+      "brightMagenta": "#dfb9ef",
+      "brightCyan": "#9edce0",
+      "brightWhite": "#f4f5f7"
+    },
     "vs-code-dark": {
       "foreground": "#d4d4d4",
       "background": "#1e1e1e",

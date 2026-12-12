@@ -8,12 +8,14 @@ final class PaneSurface: NSView {
     override var acceptsFirstResponder: Bool { true }
 
     init(pane: Pane, appearance: ChromeAppearance, settings: AppSettings, isLocal: Bool,
-         name: String, onRetry: @escaping () -> Void, onEdit: @escaping () -> Void) {
+         name: String, isActiveSplit: @escaping () -> Bool,
+         onRetry: @escaping () -> Void, onEdit: @escaping () -> Void) {
         self.pane = pane
         super.init(frame: .zero)
         let hosting = NSHostingView(rootView: PaneContent(pane: pane, appearance: appearance,
                                                           settings: settings, isLocal: isLocal,
-                                                          name: name, onRetry: onRetry, onEdit: onEdit))
+                                                          name: name, isActiveSplit: isActiveSplit,
+                                                          onRetry: onRetry, onEdit: onEdit))
         hosting.frame = bounds
         hosting.autoresizingMask = [.width, .height]
         addSubview(hosting)
@@ -27,8 +29,7 @@ private extension Pane {
     /// `backgroundAlpha` is 0 when a background image sits under the
     /// terminal (its fill must be fully clear for the image to show), the
     /// opacity slider's fraction over the native material, or 1 normally.
-    func applyAppearance(_ colors: ChromeColors, settings: AppSettings, backgroundAlpha: CGFloat) {
-        let theme = colors.terminalTheme(override: settings.terminalThemeId)
+    func applyAppearance(_ theme: ChromeTerminalTheme, settings: AppSettings, backgroundAlpha: CGFloat) {
         terminal.nativeBackgroundColor = theme.background.withAlphaComponent(backgroundAlpha)
         terminal.nativeForegroundColor = theme.foreground
         terminal.caretColor = theme.cursor
@@ -144,6 +145,7 @@ private struct PaneContent: View {
     let settings: AppSettings
     let isLocal: Bool
     let name: String
+    let isActiveSplit: () -> Bool
     let onRetry: () -> Void
     let onEdit: () -> Void
     @Environment(\.colorScheme) private var scheme
@@ -169,7 +171,7 @@ private struct PaneContent: View {
     private var snapshot: Snapshot {
         Snapshot(palette: appearance.palette, dark: scheme == .dark,
                  reduceTransparency: reduceTransparency, increaseContrast: contrast == .increased,
-                 terminalThemeId: settings.terminalThemeId, fontFamily: settings.fontFamily,
+                 terminalThemeId: appearance.terminalThemeId(settings), fontFamily: settings.fontFamily,
                  fontSize: settings.fontSize, lineHeight: settings.lineHeight,
                  cursorStyle: settings.cursorStyle, cursorBlink: settings.cursorBlink,
                  scrollback: settings.scrollback)
@@ -203,8 +205,8 @@ private struct PaneContent: View {
         let backgroundImage = settings.visibleBackgroundImage
         let opacity = colors.terminalOpacity(settings, appearance: appearance)
         let terminalAlpha = backgroundImage == nil ? opacity : 0
-        let backgroundColor = colors.terminalTheme(override: settings.terminalThemeId).background
-            .withAlphaComponent(opacity)
+        let theme = colors.terminalTheme(override: appearance.terminalThemeId(settings))
+        let backgroundColor = theme.background.withAlphaComponent(opacity)
         let usesTransparentFill = backgroundImage == nil && opacity < 1
         ZStack {
             // Keep the same terminal instance through layout, theme and status updates.
@@ -212,6 +214,12 @@ private struct PaneContent: View {
                 .opacity(showsTerminal ? 1 : 0)
                 .allowsHitTesting(showsTerminal)
                 .accessibilityHidden(!showsTerminal)
+            if colors.graphiteDark && appearance.isKey && isActiveSplit() && !pane.isFileDragOver {
+                Rectangle()
+                    .strokeBorder(SwiftUI.Color(nsColor: colors.primary).opacity(colors.increaseContrast ? 1 : 0.6), lineWidth: 1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             if pane.isFileDragOver {
                 // `ring-1 ring-inset ring-primary/40` while an OS file drag hovers.
                 Rectangle()
@@ -253,7 +261,7 @@ private struct PaneContent: View {
         // window material shows through the terminal's own thinned fill.
         .background(usesTransparentFill ? SwiftUI.Color.clear : SwiftUI.Color(nsColor: backgroundColor))
         .onChange(of: snapshot, initial: true) { _, _ in
-            pane.applyAppearance(colors, settings: settings, backgroundAlpha: terminalAlpha)
+            pane.applyAppearance(theme, settings: settings, backgroundAlpha: terminalAlpha)
         }
         // Dragging the opacity slider must not reset the font, cursor or scrollback.
         .onChange(of: terminalAlpha) { _, alpha in

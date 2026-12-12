@@ -125,7 +125,13 @@ package struct SettingsDialog: View {
         .onChange(of: draft.terminalOpacity) { _, opacity in
             appearance.previewTerminalOpacity = opacity
         }
-        .onDisappear { appearance.previewTerminalOpacity = nil }
+        .onChange(of: draft.terminalThemeId) { _, id in
+            appearance.previewTerminalThemeId = id
+        }
+        .onDisappear {
+            appearance.previewTerminalOpacity = nil
+            appearance.previewTerminalThemeId = nil
+        }
         .onExitCommand { cancel() }
         .confirmationDialog("Are you sure you want to reset all settings to defaults?",
                             isPresented: $showingResetConfirmation, titleVisibility: .visible) {
@@ -261,8 +267,18 @@ package struct SettingsDialog: View {
                     .fixedSize()
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    fieldLabel("Workspace Color Palette")
-                    Text("Choose a workspace palette for light and dark appearances. Select terminal and editor themes in the sections below.")
+                    HStack {
+                        fieldLabel("Workspace Color Palette")
+                        Spacer()
+                        Button("Use Graphite Preset") {
+                            draft.applyGraphitePreset()
+                            appearance.theme = draft.theme
+                            appearance.palette = draft.palette
+                        }
+                        .controlSize(.small)
+                        .help("Dark Graphite, matching terminal colors and 60% opacity")
+                    }
+                    Text("The Graphite preset uses dark mode, matching terminal colors and 60% opacity. Pick a palette below to change just the workspace.")
                         .font(Typography.Token.dense.font)
                         .foregroundStyle(colors.muted)
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
@@ -280,8 +296,9 @@ package struct SettingsDialog: View {
                     colors, tokens) {
                 VStack(alignment: .leading, spacing: 8) {
                     fieldLabel("Color Theme")
-                    DialogMenu(title: terminalThemeName, colors: colors, tokens: tokens) {
+                    DialogMenu(title: terminalThemeName(colors), colors: colors, tokens: tokens) {
                         ForEach(AppSettings.terminalThemeOptions.map { Choice(id: $0.id, name: $0.name) }) { choice in
+                            if choice.id == "graphite" { Divider() }
                             Button(choice.name) { draft.terminalThemeId = choice.id }
                         }
                     }
@@ -426,10 +443,26 @@ package struct SettingsDialog: View {
     private func terminalPreview(_ colors: ChromeColors, _ tokens: DialogTokens) -> some View {
         let theme = colors.terminalTheme(override: draft.terminalThemeId)
         return VStack(alignment: .leading, spacing: 0) {
-            Text("user@host").foregroundStyle(Color(nsColor: theme.ansi[2]))
-            Text("$ ls -la")
-            Text("drwxr-xr-x").foregroundStyle(Color(nsColor: theme.ansi[4]))
-            Text("-rw-r--r--").foregroundStyle(Color(nsColor: theme.ansi[3]))
+            HStack(spacing: 0) {
+                Text("user@host ").foregroundStyle(Color(nsColor: theme.ansi[2]))
+                Text("~/api ").foregroundStyle(Color(nsColor: theme.ansi[4]))
+                Text("$ tail server.log")
+            }
+            HStack(spacing: 0) {
+                Text("14:21:03  ").foregroundStyle(Color(nsColor: theme.ansi[8]))
+                Text("INFO  ").foregroundStyle(Color(nsColor: theme.ansi[6]))
+                Text("Listening on ")
+                Text("127.0.0.1:8080").background(Color(nsColor: theme.selection))
+            }
+            HStack(spacing: 0) {
+                Text("14:22:16  ").foregroundStyle(Color(nsColor: theme.ansi[8]))
+                Text("WARN  ").foregroundStyle(Color(nsColor: theme.ansi[3]))
+                Text("Slow query")
+            }
+            HStack(spacing: 0) {
+                Text("$ ")
+                Text(" ").background(Color(nsColor: theme.cursor))
+            }
         }
         .font(previewFont)
         .foregroundStyle(Color(nsColor: theme.foreground))
@@ -730,9 +763,14 @@ package struct SettingsDialog: View {
 
     private var transparencyBlocked: Bool { reduceTransparency || contrast == .increased }
 
-    private var terminalThemeName: String {
-        AppSettings.terminalThemeOptions.first { $0.id == draft.terminalThemeId }?.name
-            ?? draft.terminalThemeId
+    private func terminalThemeName(_ colors: ChromeColors) -> String {
+        let options = AppSettings.terminalThemeOptions
+        let id = draft.terminalThemeId
+        let title = options.first { $0.id == id }?.name ?? id
+        let resolved = colors.resolvedTerminalThemeId(id)
+        guard resolved != id else { return title }
+        let name = options.first { $0.id == resolved }?.name ?? "VS Code Light"
+        return "\(title) · \(name)"
     }
 
     private var cursorStyleName: String {

@@ -423,7 +423,8 @@ func terminalMaterialTracksPreferences() async throws {
     let directory = workspace.connections.directory
     defer { try? FileManager.default.removeItem(at: directory) }
     let settings = workspace.settings
-    try expect(settings.allowTransparency && settings.opacity < 100, "New terminals should show the backdrop")
+    try expect(settings.allowTransparency && settings.opacity == 60 && settings.terminalThemeId == ChromeColors.followPalette,
+               "New terminals should follow the palette at 60% opacity")
     let pane = Pane()
     workspace.addTab(WorkspaceTab(id: "glass", name: "Local", isLocal: true, host: "localhost",
                                   username: "", status: .pending, pane: pane))
@@ -443,6 +444,9 @@ func terminalMaterialTracksPreferences() async throws {
     let accessible = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ||
         NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
     try await expectOpacity(accessible ? 1 : settings.opacity / 100)
+    try expect(pane.terminal.nativeForegroundColor == rgb(0xd6d9df) &&
+               pane.terminal.selectedTextBackgroundColor == rgb(0x344960),
+               "SwiftTerm should receive Graphite text and selection colors")
     settings.opacity = 85
     settings.allowTransparency = false
     settings.save()
@@ -457,19 +461,26 @@ func terminalMaterialTracksPreferences() async throws {
 @MainActor
 func palettesDecodeEveryVariant() throws {
     let appearance = temporaryWorkspace().appearance
-    try expect(appearance.theme == .dark && appearance.palette == .system, "Appearance defaults differ")
+    try expect(appearance.theme == .dark && appearance.palette == .graphite, "Appearance defaults differ")
 
     let palettes = ChromeResources.appearance.palettes
     try expect(Set(palettes.keys) == Set(ChromePalette.allCases.map(\.rawValue)),
                "Appearance.json does not cover the five palettes")
-    try expect(palettes["system"]?.terminal == "vs-code-dark" && palettes["graphite"]?.terminal == "one-dark"
+    try expect(palettes["system"]?.terminal == "vs-code-dark" && palettes["graphite"]?.terminal == "graphite"
                && palettes["midnight"]?.terminal == "tokyo-night" && palettes["nordic"]?.terminal == "nord"
                && palettes["cupertino"]?.terminal == "vs-code-dark",
-               "Palette terminal themes differ from PALETTE_TERMINAL_THEMES")
+               "Unexpected terminal theme recommendations")
 
     for palette in ChromePalette.allCases {
         for dark in [true, false] {
             let colors = ChromeColors(palette: palette, dark: dark)
+            let following = colors.resolvedTerminalThemeId(ChromeColors.followPalette)
+            try expect(following == (dark ? colors.paletteTerminalThemeId : "vs-code-light"),
+                       "Following the workspace should respect its effective appearance")
+            for choice in AppSettings.terminalThemeOptions {
+                try expect(colors.terminalTheme(override: choice.id).ansi.count == 16,
+                           "Incomplete ANSI palette for \(choice.name)")
+            }
             try expect(colors.sidebar.alphaComponent == 1 && colors.terminalBackground.alphaComponent == 1,
                        "\(palette.rawValue) \(dark ? "dark" : "light") tokens did not decode")
         }
@@ -499,6 +510,38 @@ func palettesDecodeEveryVariant() throws {
     try expect(translucent.redComponent == 1 && translucent.alphaComponent == 0.85, "rgb() parsing differs")
     try expect(ChromeColorValue.color("var(--system-accent, #0a84ff)") == NSColor.controlAccentColor,
                "The system accent token must follow macOS")
+}
+
+@MainActor
+func graphiteFollowsWorkspaceAndKeepsOverrides() throws {
+    let workspace = temporaryWorkspace()
+    let directory = workspace.connections.directory
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let settings = workspace.settings
+    settings.save()
+    let saved = AppSettings(directory: directory)
+    try expect(saved.terminalThemeId == ChromeColors.followPalette && saved.palette == .graphite,
+               "Following the palette should round-trip")
+    let graphite = ChromeColors(palette: .graphite, dark: true, workspaceThemeId: saved.terminalThemeId)
+    let theme = graphite.terminalTheme(override: saved.terminalThemeId)
+    try expect(theme.ansi[8] == rgb(0xa3aab5) && theme.ansi[4] == graphite.primary &&
+               theme.cursor == rgb(0xb4d3ff) && theme.background == rgb(0x181818) &&
+               graphite.toolbarBackground == theme.background, "Graphite colors should agree across surfaces")
+    try expect(graphite.sidebarOpacity == 0.25 && abs(graphite.panelSurface.alphaComponent - 0.45) < 0.001,
+               "Graphite should use independent sidebar and panel tints")
+    let nordic = ChromeColors(palette: .nordic, dark: true)
+    try expect(nordic.terminalTheme(override: saved.terminalThemeId).foreground == rgb(0xd8dee9),
+               "Following should switch terminals when the palette changes")
+    saved.terminalThemeId = "one-dark"
+    saved.allowTransparency = false
+    saved.opacity = 85
+    saved.save()
+    let manual = AppSettings(directory: directory)
+    try expect(manual.terminalThemeId == "one-dark" && !manual.allowTransparency && manual.opacity == 85,
+               "An existing manual choice must not migrate to the new preset")
+    try expect(graphite.terminalTheme(override: manual.terminalThemeId).background == rgb(0x181818) &&
+               nordic.terminalTheme(override: manual.terminalThemeId).ansi[8] == rgb(0x5c6370),
+               "Preserve One Dark's previous Graphite background and ANSI colors")
 }
 
 @MainActor
