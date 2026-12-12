@@ -147,12 +147,22 @@ func legacyConnectionsImportOnlyIntoANewLibrary() throws {
     let folders = """
     [{"id":"old-folder","name":"Servers","path":"Servers"}]
     """
+    let bookmarks = """
+    [{"id":"old-forward","connectionProfileId":"old-ssh","name":"Fixture HTTP","localBindHost":"127.0.0.1",
+      "localPort":8080,"remoteHost":"localhost","remotePort":80,"autoStart":true,
+      "createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"},
+     {"id":"orphan-forward","connectionProfileId":"deleted-connection","name":"Orphan","localBindHost":"127.0.0.1",
+      "localPort":9090,"remoteHost":"localhost","remotePort":90,"autoStart":false},
+     {"id":"broken-forward","connectionProfileId":"old-ssh","name":"Broken","localBindHost":"127.0.0.1",
+      "localPort":8080,"remoteHost":"localhost","remotePort":70000,"autoStart":false}]
+    """
     func addLegacyRows() throws {
         var handle: OpaquePointer?
         let status = sqlite3_open(legacy.path, &handle)
         defer { sqlite3_close(handle) }
         try expect(status == SQLITE_OK, "Could not open the legacy test database")
-        let rows = [("skd-connections", records), ("skd-connection-folders", folders)]
+        let rows = [("skd-connections", records), ("skd-connection-folders", folders),
+                    ("skd-port-forward-bookmarks", bookmarks)]
         let inserts = rows.map { key, value in
             let bytes = Data(value.utf16.flatMap { [UInt8(truncatingIfNeeded: $0), UInt8($0 >> 8)] })
             let hex = bytes.map { String(format: "%02x", $0) }.joined()
@@ -171,12 +181,61 @@ func legacyConnectionsImportOnlyIntoANewLibrary() throws {
                "The import must keep UTF-16 names, connection IDs and Keychain references")
     try expect(saved.folders.contains { $0.id == "old-folder" && $0.path == "Servers" },
                "The legacy folder should keep its identity")
+    try expect(saved.portForwardBookmarks == [PortForwardBookmark(id: "old-forward", connectionProfileId: "old-ssh",
+                                                                  name: "Fixture HTTP", localBindHost: "127.0.0.1",
+                                                                  localPort: 8080, remoteHost: "localhost",
+                                                                  remotePort: 80, autoStart: true)],
+               "Only the bookmark of an imported connection with valid ports should survive")
     try expect(saved.importFromInstalledApp(databases: [legacy]) == 0, "Existing profiles should take precedence")
     try Data("[]".utf8).write(to: native.appendingPathComponent("connections.json"), options: .atomic)
     let emptied = ConnectionStore(directory: native)
     try expect(emptied.importFromInstalledApp(databases: [legacy]) == 0 && emptied.connections.isEmpty,
                "An intentionally empty native library should stay empty")
     try expect(try Data(contentsOf: legacy) == original, "The legacy database must remain read-only")
+}
+
+@MainActor
+func legacyHostKeysImportKeepsNativeTrust() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let legacy = root.appendingPathComponent("legacy-known_hosts")
+    let native = root.appendingPathComponent("native")
+    try Data("""
+    # installed app
+    example.com ssh-ed25519 AAA
+    [db.example.com]:2222 ssh-rsa BBB
+    stale.example.com,alias.example.com ecdsa-sha2-nistp256 CCC
+    broken
+    """.utf8).write(to: legacy)
+    let original = try Data(contentsOf: legacy)
+
+    try expect(KnownHostsMigration.importFromInstalledApp(into: native, from: legacy) == 3,
+               "Every parseable entry of a missing native file should be copied")
+    let merged = try String(contentsOf: native.appendingPathComponent("known_hosts"), encoding: .utf8)
+    try expect(merged == """
+    example.com ssh-ed25519 AAA
+    [db.example.com]:2222 ssh-rsa BBB
+    stale.example.com,alias.example.com ecdsa-sha2-nistp256 CCC
+
+    """, "The merged file must keep the Rust core's line format")
+    try expect(KnownHostsMigration.importFromInstalledApp(into: native, from: legacy) == 0,
+               "Importing twice must copy nothing")
+
+    try Data("example.com ssh-ed25519 NATIVE\n".utf8)
+        .write(to: native.appendingPathComponent("known_hosts"), options: .atomic)
+    try expect(KnownHostsMigration.importFromInstalledApp(into: native, from: legacy) == 2,
+               "A host the native library already trusts must not be imported again")
+    let preserved = try String(contentsOf: native.appendingPathComponent("known_hosts"), encoding: .utf8)
+    try expect(preserved.contains("example.com ssh-ed25519 NATIVE") && !preserved.contains("AAA"),
+               "A key trusted or replaced in the native app must win over the installed app's entry")
+    try expect(preserved.contains("[db.example.com]:2222 ssh-rsa BBB") &&
+               preserved.contains("stale.example.com,alias.example.com ecdsa-sha2-nistp256 CCC"),
+               "The hosts the native library lacks must be kept")
+    try expect(KnownHostsMigration.importFromInstalledApp(into: native,
+                                                          from: root.appendingPathComponent("missing")) == 0,
+               "A missing installed file must import nothing")
+    try expect(try Data(contentsOf: legacy) == original, "The legacy known_hosts must remain read-only")
 }
 
 @MainActor

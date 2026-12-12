@@ -7,6 +7,7 @@ import SQLite3
 enum InstalledAppStorage {
     static let connectionsKey = "skd-connections"
     static let foldersKey = "skd-connection-folders"
+    static let portForwardBookmarksKey = "skd-port-forward-bookmarks"
 
     /// `~/Library/WebKit/com.spo.skd/WebsiteData/Default/*/*/LocalStorage/localstorage.sqlite3`
     static func databases() -> [URL] {
@@ -93,6 +94,28 @@ enum InstalledAppStorage {
         }
     }
 
+    /// `localPort` 0 means an automatically assigned port; `remotePort` must be
+    /// a real one. A row missing either is dropped, like `isBookmark` did.
+    static func portForwardBookmarks(from text: String) -> [PortForwardBookmark] {
+        guard let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)),
+              let array = object as? [Any] else { return [] }
+        return array.compactMap { element in
+            guard let fields = element as? [String: Any],
+                  let id = nonEmpty(string(fields["id"])),
+                  let connectionProfileId = nonEmpty(string(fields["connectionProfileId"])),
+                  let name = string(fields["name"]),
+                  let localBindHost = nonEmpty(string(fields["localBindHost"])),
+                  let localPort = port(fields["localPort"], in: 0...65535),
+                  let remoteHost = nonEmpty(string(fields["remoteHost"])),
+                  let remotePort = port(fields["remotePort"], in: 1...65535)
+            else { return nil }
+            return PortForwardBookmark(id: id, connectionProfileId: connectionProfileId, name: name,
+                                       localBindHost: localBindHost, localPort: localPort,
+                                       remoteHost: remoteHost, remotePort: remotePort,
+                                       autoStart: bool(fields["autoStart"]))
+        }
+    }
+
     // MARK: Reading
 
     private static func open(_ database: URL) -> OpaquePointer? {
@@ -145,6 +168,11 @@ enum InstalledAppStorage {
         if let number = value as? NSNumber { return number.intValue }
         if let text = value as? String { return Int(text) }
         return nil
+    }
+
+    private static func port(_ value: Any?, in range: ClosedRange<Int>) -> UInt16? {
+        guard let number = int(value), range.contains(number) else { return nil }
+        return UInt16(number)
     }
 
     private static func bool(_ value: Any?) -> Bool {

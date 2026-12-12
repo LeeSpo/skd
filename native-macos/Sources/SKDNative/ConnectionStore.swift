@@ -376,10 +376,12 @@ package final class ConnectionStore {
 
     // MARK: - Import from the installed app
 
-    /// Copies `skd-connections` and `skd-connection-folders` out of the installed
-    /// app's WebKit localStorage, read-only, keeping every `id` and `createdAt`
-    /// so the shared Keychain entries still resolve. Returns the number of
-    /// connections copied; a missing database or key returns 0.
+    /// Copies `skd-connections`, `skd-connection-folders` and
+    /// `skd-port-forward-bookmarks` out of the installed app's WebKit
+    /// localStorage, read-only, keeping every `id` and `createdAt` so the shared
+    /// Keychain entries still resolve. A bookmark is kept only when its
+    /// connection was imported too. Returns the number of connections copied; a
+    /// missing database or key returns 0.
     @discardableResult
     package func importFromInstalledApp(databases: [URL]? = nil) -> Int {
         // An existing empty file is also an established library. Importing on
@@ -392,6 +394,9 @@ package final class ConnectionStore {
 
             let importedConnections = connectionsText.map(InstalledAppStorage.records(from:)) ?? []
             let importedFolders = foldersText.map(InstalledAppStorage.folders(from:)) ?? []
+            let importedBookmarks = InstalledAppStorage
+                .value(InstalledAppStorage.portForwardBookmarksKey, in: database)
+                .map(InstalledAppStorage.portForwardBookmarks(from:)) ?? []
             guard !importedConnections.isEmpty || !importedFolders.isEmpty else { continue }
 
             var updatedFolders = folders
@@ -402,10 +407,19 @@ package final class ConnectionStore {
             for record in importedConnections where !updatedConnections.contains(where: { $0.id == record.id }) {
                 updatedConnections.append(record)
             }
+            let profileIds = Set(updatedConnections.map(\.id))
+            var updatedBookmarks = portForwardBookmarks
+            for bookmark in importedBookmarks
+            where profileIds.contains(bookmark.connectionProfileId)
+                && !updatedBookmarks.contains(where: { $0.id == bookmark.id }) {
+                updatedBookmarks.append(bookmark)
+            }
             do {
                 // Write the connections file last so an interrupted import can retry.
                 try write(updatedFolders, to: foldersFileURL)
                 folders = updatedFolders
+                try write(updatedBookmarks, to: portForwardBookmarksFileURL)
+                portForwardBookmarks = updatedBookmarks
                 try write(updatedConnections, to: connectionsFileURL)
                 connections = updatedConnections
             } catch {

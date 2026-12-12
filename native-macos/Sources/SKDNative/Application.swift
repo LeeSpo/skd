@@ -57,6 +57,7 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         window.makeKeyAndOrderFront(nil)
         window.positionTrafficLights()
         workspace.connections.importFromInstalledApp()
+        KnownHostsMigration.importFromInstalledApp(into: workspace.connections.directory)
         // Open one terminal per queued folder. With no folders or tabs, open a local shell.
         let folders = openFolders.takePending()
         for path in folders { workspace.openLocalTerminal(initialDirectory: path) }

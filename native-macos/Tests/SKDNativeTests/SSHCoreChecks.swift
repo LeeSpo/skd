@@ -83,6 +83,35 @@ func sshBridgeAgainstLocalPTY() async throws {
     changed.stop()
 }
 
+/// The merged file has to be the format the Rust core reads, so a trusted entry
+/// moved from the installed app's file must connect without a trust prompt.
+func importedHostKeysAreTrustedByTheRustCore() async throws {
+    guard let executable = ProcessInfo.processInfo.environment["SKD_FIXTURE"] else {
+        throw TestFailure(message: "SSH fixture executable is missing")
+    }
+    let fixture = try Fixture(executable: executable)
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let legacy = root.appendingPathComponent("legacy")
+    let native = root.appendingPathComponent("native")
+
+    let seeding = try NativeSshSession(knownHostsDirectory: legacy.path)
+    guard case .unknownHost = try await seeding.connect(request: fixture.request, columns: 80, rows: 24) else {
+        throw TestFailure(message: "New SSH host must require confirmation")
+    }
+    try await seeding.trustHost()
+    await seeding.close()
+
+    try expect(KnownHostsMigration.importFromInstalledApp(into: native,
+                                                          from: legacy.appendingPathComponent("known_hosts")) == 1,
+               "The installed app's trusted entry should import once")
+    let session = try NativeSshSession(knownHostsDirectory: native.path)
+    try expect(try await session.connect(request: fixture.request, columns: 80, rows: 24) == .connected,
+               "An imported host key must connect without a trust prompt")
+    await session.close()
+    fixture.stop()
+}
+
 private final class StageRecorder: NativeConnectObserver, @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [String] = []

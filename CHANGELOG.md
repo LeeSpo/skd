@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The macOS app now uses SwiftUI, AppKit and SwiftTerm. Download the DMG for Apple Silicon or Intel on macOS 15 or later.
-- A new Swift connection library imports saved connections and folders from the previous release and reuses their Keychain credentials. Existing Swift libraries take precedence. Reconfirm SSH host keys and recreate any port-forward bookmarks and preferences from the previous release.
+- A new Swift connection library imports saved connections, folders, port-forward bookmarks and trusted SSH host keys from the previous release and reuses their Keychain credentials. Existing Swift libraries take precedence, and a host key already confirmed in skd is kept. Recreate the preferences you used in the previous release.
 - **Check for Updates** opens the GitHub Releases page.
 
 ## [1.3.0] - 2026-12-09

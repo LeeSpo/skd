@@ -71,7 +71,7 @@ Download the appropriate DMG from the [latest GitHub Release](https://github.com
 
 ### Upgrading from the Tauri release
 
-On an initial launch with a new Swift connection library, skd imports connection profiles and folders from the old app and uses their existing Keychain credentials. Existing Swift libraries take precedence, including empty ones. Confirm SSH host keys again after verifying their fingerprints, and recreate any port-forward bookmarks and preferences you used in the old app.
+On an initial launch with a new Swift connection library, skd imports connection profiles, folders and port-forward bookmarks from the old app and uses their existing Keychain credentials. Existing Swift libraries take precedence, including empty ones. Trusted SSH host keys are imported too, and a key you already confirmed or replaced in skd is never overwritten. Recreate the preferences you used in the old app.
 
 ## Security and data handling
 
