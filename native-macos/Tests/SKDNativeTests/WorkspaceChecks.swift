@@ -1211,7 +1211,7 @@ func workspaceFileToolbarAdaptsToWidth() async throws {
         return nil
     }
 
-    // Measure the bar between the terminal and the native table, excluding column headers.
+    // The shared column header sits above the scrolling list, below the 42 pt tabs.
     func expectBar(height: CGFloat) async throws {
         var actual: CGFloat?
         let deadline = ContinuousClock.now + .seconds(3)
@@ -1229,12 +1229,12 @@ func workspaceFileToolbarAdaptsToWidth() async throws {
         throw TestFailure(message: "Expected a \(height) pt file toolbar, measured \(String(describing: actual))")
     }
 
-    try await expectBar(height: 40)
+    try await expectBar(height: 42 + 28)
     let pane = workspace.activePane
     workspace.rightPanelVisible = true
-    try await expectBar(height: 72)
+    try await expectBar(height: 42 + 32 + 28)
     workspace.rightPanelVisible = false
-    try await expectBar(height: 40)
+    try await expectBar(height: 42 + 28)
     try expect(workspace.activePane === pane, "Adapting file controls must preserve the terminal")
 }
 

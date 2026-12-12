@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SKDNative
 
@@ -507,6 +508,10 @@ func standaloneFileTabsAgainstFixtures() async throws {
     workspace.settings.hostKeyVerification = false
     workspace.settings.bottomPanelVisible = true
     workspace.settings.rightPanelVisible = true
+    workspace.settings.enableNotifications = false
+    let window = WorkspaceWindow(contentRect: CGRect(x: 0, y: 0, width: 1400, height: 510),
+                                 styleMask: [.borderless], backing: .buffered, defer: false)
+    window.installContent(WorkspaceChrome(workspace: workspace))
     workspace.openLocalTerminal()
     let terminalPage = workspace.activePageId
 
@@ -578,6 +583,24 @@ func standaloneFileTabsAgainstFixtures() async throws {
         }
 
         await files.remote.refresh()
+        // With two files on each side, both lists should start on the same baseline
+        // even when one side is too narrow for its path and title to fit together.
+        let root = try unwrap(window.contentView, "Missing transfer page")
+        func firstRows(in view: NSView) -> [NSRect] {
+            if let table = view as? NSTableView, table.numberOfRows == 2 {
+                return [table.convert(table.rect(ofRow: 0), to: root)]
+            }
+            return view.subviews.flatMap { firstRows(in: $0) }
+        }
+        for width in [1400, 1000] {
+            window.setContentSize(NSSize(width: width, height: 510))
+            try await waitFor("\(protocolName) aligned file rows at \(width) pt") {
+                root.layoutSubtreeIfNeeded()
+                let rows = firstRows(in: root)
+                return rows.count == 2 && abs(rows[0].midY - rows[1].midY) < 1
+                    && rows.allSatisfy { $0.height == 27 }
+            }
+        }
         let original = try unwrap(files.remote.browser.entries.first { $0.name == "second.txt" }, "Remote file was not listed")
         await files.remote.browser.rename(original, to: "renamed.txt")
         try expect(files.remote.browser.entries.contains { $0.name == "renamed.txt" },

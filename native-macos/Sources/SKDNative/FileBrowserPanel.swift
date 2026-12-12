@@ -30,7 +30,7 @@ private enum CrumbItem: Identifiable, Hashable {
     }
 }
 
-/// The bottom panel’s file browser.
+/// Shared by the terminal drawer and both sides of a transfer tab.
 @MainActor
 struct FileBrowserPanel: View {
     @Bindable var model: FileBrowserModel
@@ -49,7 +49,8 @@ struct FileBrowserPanel: View {
     @AppStorage("fileBrowser.columns.permissions") private var showsPermissions = false
     @AppStorage("fileBrowser.columns.owner") private var showsOwner = false
 
-    @State private var sortOrder: [KeyPathComparator<RemoteEntry>] = []
+    @State private var columnWidths: [FileColumn: CGFloat] = [:]
+    @State private var scrollerInset: CGFloat = 0
     @State private var pathDraft = ""
     @State private var pathEditing = false
     @State private var deleteTargets: [RemoteEntry] = []
@@ -80,7 +81,7 @@ struct FileBrowserPanel: View {
             }
             if let error = model.error, !error.isEmpty { errorRow(error) }
             if model.isAttached {
-                if bottomBar?.inlineTools != true {
+                if !inlineTools {
                     toolbar.padding(.horizontal, 8).frame(height: 32)
                 }
                 if model.searchVisible { searchRow }
@@ -100,7 +101,6 @@ struct FileBrowserPanel: View {
         .onAppear {
             pathDraft = model.currentPath
             pathEditing = false
-            if sortOrder.isEmpty { sortOrder = comparator(for: model.sortField) }
         }
         .onChange(of: model.currentPath) { _, path in pathDraft = path }
         .onChange(of: model.isAttached) { _, _ in closePathEditor() }
@@ -157,17 +157,26 @@ struct FileBrowserPanel: View {
 
     // MARK: - Chrome
 
+    private var inlineTools: Bool { bottomBar?.inlineTools ?? filePanel?.inlineTools ?? false }
+
     private var header: some View {
-        HStack(spacing: 6) {
-            ChromeIcon.folder.view(size: 14).foregroundStyle(colors.muted)
-            Text(title).font(Typography.Token.bodyMedium.font)
-            Spacer()
+        let active = filePanel?.active == true
+        return HStack(spacing: 12) {
+            FilePanelTitle(title: title, active: active, colors: colors)
+                .frame(maxWidth: inlineTools ? 130 : nil, alignment: .leading)
+                .fixedSize(horizontal: inlineTools, vertical: false)
+                .help(title)
+                .accessibilityAddTraits(active ? .isSelected : [])
+            if inlineTools && model.isAttached {
+                toolbar
+            } else {
+                Spacer()
+            }
             if model.isLoading { ProgressView().controlSize(.small) }
         }
-        .padding(.horizontal, 10)
-        .frame(height: 40)
-        .background(colors.toolbarTint)
-        .overlay(alignment: .bottom) { hairline }
+        .padding(.leading, 16)
+        .padding(.trailing, 12)
+        .frame(height: inlineTools ? BottomPanelBar.height : 34)
     }
 
     private var toolbar: some View {
@@ -178,12 +187,15 @@ struct FileBrowserPanel: View {
     }
 
     private func toolbarItems(compact: Bool) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
+            if inlineTools {
+                Rectangle().fill(colors.hairline).frame(width: 1, height: 14).padding(.horizontal, 6)
+            }
             if !compact {
-                iconButton("Back", .arrowLeft, disabled: !model.canGoBack) {
+                iconButton("Back", .chevronRight, flipped: true, disabled: !model.canGoBack) {
                     Task { await model.goBack() }
                 }
-                iconButton("Forward", .arrowRight, disabled: !model.canGoForward) {
+                iconButton("Forward", .chevronRight, disabled: !model.canGoForward) {
                     Task { await model.goForward() }
                 }
             }
@@ -300,14 +312,20 @@ struct FileBrowserPanel: View {
 
     private func crumbButton(_ item: CrumbItem, isLast: Bool) -> some View {
         Button { Task { await model.navigate(to: item.target) } } label: {
-            Text(item.name)
-                .font(isLast ? Typography.Token.denseMedium.font : Typography.Token.dense.font)
-                .foregroundStyle(isLast ? colors.foreground : colors.muted)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 2)
-                .contentShape(Rectangle())
+            Group {
+                if item.target == "/" && item.name == "/" {
+                    Image(systemName: "internaldrive")
+                } else {
+                    Text(item.name)
+                }
+            }
+            .font(isLast ? Typography.Token.denseMedium.font : Typography.Token.dense.font)
+            .foregroundStyle(isLast ? colors.foreground : colors.muted)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(item.name)
@@ -467,59 +485,54 @@ struct FileBrowserPanel: View {
             }
             .padding(.vertical, 4)
         }
-        .background(SwiftUI.Color(nsColor: colors.card))
+        .overlay(alignment: .trailing) { Rectangle().fill(colors.hairline).frame(width: 1) }
+    }
+
+    private typealias FileColumn = FileBrowserModel.SortField
+
+    private var metadataColumns: [FileColumn] {
+        var columns: [FileColumn] = []
+        if showsSize { columns.append(.size) }
+        if showsModified { columns.append(.modified) }
+        if model.capabilities.permissions && showsPermissions { columns.append(.permissions) }
+        if model.capabilities.owner && showsOwner { columns.append(.owner) }
+        return columns
     }
 
     private var list: some View {
-        Table(model.visibleEntries, selection: $model.selection, sortOrder: $sortOrder) {
-            TableColumn("Name", value: \.name) { entry in nameCell(entry) }
-                .width(min: 140, ideal: 180)
-            if showsSize {
-                TableColumn("Size", value: \.size) { entry in
-                    Text(entry.isDirectory ? "–" : FileBrowserFormat.size(entry.size))
-                        .monospacedDigit()
-                        .foregroundStyle(entry.isDirectory ? placeholderCell : secondaryCell)
+        let columns = metadataColumns
+        let minimumWidth = columns.reduce(FileColumn.name.defaultWidth) { $0 + columnWidth($1) + 18 }
+        let entries = model.visibleEntries
+        return GeometryReader { geometry in
+            let listWidth = max(geometry.size.width, minimumWidth)
+            // Keep the column labels pinned vertically and scroll them with the rows horizontally.
+            ScrollView(.horizontal) {
+                VStack(spacing: 0) {
+                    columnHeader(columns)
+                    List(entries, selection: $model.selection) { entry in
+                        fileRow(entry, columns: columns)
+                            // The native list can add or remove its scrollbar as the directory changes.
+                            .onGeometryChange(for: CGFloat.self) { row in
+                                max(0, listWidth - row.size.width - 32)
+                            } action: { inset in
+                                if scrollerInset != inset { scrollerInset = inset }
+                            }
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                    }
+                    .listStyle(.inset)
+                    .tint(colors.graphiteDark ? Color(nsColor: colors.primary) : nil)
+                    .font(Typography.Token.body.font)
+                    .scrollContentBackground(.hidden)
+                    .contextMenu(forSelectionType: String.self) { ids in rowMenu(ids) } primaryAction: { ids in
+                        open(ids)
+                    }
+                    .focused($listFocused)
+                    .overlay { emptyState }
                 }
-                .width(min: 64, ideal: 88, max: 120)
-                .alignment(.trailing)
-            }
-            if showsModified {
-                TableColumn("Modified", value: \.sortableModified) { entry in
-                    Text(FileBrowserFormat.modified(entry.modifiedUnix, time: .shortened))
-                        .monospacedDigit()
-                        .foregroundStyle(entry.modifiedUnix == nil ? placeholderCell : secondaryCell)
-                        .help(FileBrowserFormat.modified(entry.modifiedUnix))
-                }
-                .width(min: 108, ideal: 156, max: 210)
-            }
-            if model.capabilities.permissions && showsPermissions {
-                TableColumn("Permissions", value: \.sortablePermissions) { entry in
-                    Text(entry.permissions ?? "-")
-                        .monospaced()
-                        .foregroundStyle(entry.permissions == nil ? placeholderCell : secondaryCell)
-                }
-                .width(min: 80, ideal: 100)
-            }
-            if model.capabilities.owner && showsOwner {
-                TableColumn("Owner", value: \.sortableOwner) { entry in
-                    Text(entry.owner ?? "-")
-                        .foregroundStyle(entry.owner == nil ? placeholderCell : secondaryCell)
-                }
-                .width(min: 80, ideal: 110)
+                .frame(width: listWidth, height: geometry.size.height)
             }
         }
-        .tableStyle(.inset)
-        .tint(colors.graphiteDark ? Color(nsColor: colors.primary) : nil)
-        // The macOS inset style paints every other row solid over a clear table.
-        .alternatingRowBackgrounds(bottomBar != nil && colors.usesMaterial ? .disabled : .enabled)
-        .font(Typography.Token.dense.font)
-        .scrollContentBackground(.hidden)
-        .contextMenu(forSelectionType: String.self) { ids in rowMenu(ids) } primaryAction: { ids in
-            open(ids)
-        }
-        .onChange(of: sortOrder) { _, order in apply(order) }
-        .focused($listFocused)
-        .overlay { emptyState }
         .dropDestination(for: DroppedFile.self) { files, _ in
             guard !files.isEmpty else { return false }
             let urls = files.map(\.url)
@@ -531,6 +544,89 @@ struct FileBrowserPanel: View {
             }
             return true
         }
+    }
+
+    private func columnWidth(_ field: FileColumn) -> CGFloat {
+        columnWidths[field] ?? field.defaultWidth
+    }
+
+    private func columnHeader(_ columns: [FileColumn]) -> some View {
+        HStack(spacing: 18) {
+            sortButton(.name)
+            ForEach(columns, id: \.self) { field in
+                let width = columnWidth(field)
+                sortButton(field)
+                    .frame(width: width)
+                    .overlay(alignment: .leading) {
+                        FileColumnDivider(field: field, width: width, colors: colors) {
+                            columnWidths[field] = $0
+                        }
+                        .offset(x: -14)
+                    }
+            }
+        }
+        // Match the inset list's content rect, including macOS's always-visible scrollbar.
+        .padding(.horizontal, 16)
+        .padding(.trailing, scrollerInset)
+        .frame(height: 28)
+        .overlay(alignment: .bottom) { hairline.padding(.horizontal, 8) }
+    }
+
+    private func fileRow(_ entry: RemoteEntry, columns: [FileColumn]) -> some View {
+        HStack(spacing: 18) {
+            nameCell(entry)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(columns, id: \.self) { field in
+                metadata(field, entry)
+                    .frame(width: columnWidth(field), alignment: .trailing)
+            }
+        }
+        .lineLimit(1)
+        .frame(height: 27)
+        .contentShape(Rectangle())
+        .modifier(FileRowHover(colors: colors, selected: model.selection.contains(entry.id)))
+    }
+
+    private func sortButton(_ field: FileColumn) -> some View {
+        let sorted = model.sortField == field
+        return Button { model.sort(by: field) } label: {
+            HStack(spacing: 5) {
+                Text(field.rawValue.capitalized)
+                if sorted {
+                    ChromeIcon.down.view(size: 9)
+                        .rotationEffect(.degrees(model.sortDirection == .ascending ? 180 : 0))
+                }
+            }
+            .font(Typography.Token.secondaryMedium.font)
+            .foregroundStyle(sorted ? colors.foreground : colors.muted)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: field == .name ? .leading : .trailing)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(sorted ? (model.sortDirection == .ascending ? "Ascending" : "Descending") : "")
+    }
+
+    @ViewBuilder
+    private func metadata(_ field: FileColumn, _ entry: RemoteEntry) -> some View {
+        Group {
+            switch field {
+            case .name: EmptyView()
+            case .size:
+                Text(entry.isDirectory ? "" : FileBrowserFormat.size(entry.size))
+                    .monospacedDigit().foregroundStyle(secondaryCell)
+            case .modified:
+                Text(FileBrowserFormat.modified(entry.modifiedUnix, time: .shortened))
+                    .monospacedDigit()
+                    .foregroundStyle(entry.modifiedUnix == nil ? placeholderCell : secondaryCell)
+                    .help(FileBrowserFormat.modified(entry.modifiedUnix))
+            case .permissions:
+                Text(entry.permissions ?? "-").monospaced()
+                    .foregroundStyle(entry.permissions == nil ? placeholderCell : secondaryCell)
+            case .owner:
+                Text(entry.owner ?? "-").foregroundStyle(entry.owner == nil ? placeholderCell : secondaryCell)
+            }
+        }
+        .font(Typography.Token.dense.font)
     }
 
     @ViewBuilder
@@ -568,7 +664,7 @@ struct FileBrowserPanel: View {
     }
 
     private func fileName(_ entry: RemoteEntry) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             entryIcon(entry)
             Text(entry.name).lineLimit(1).foregroundStyle(colors.foreground)
         }
@@ -576,11 +672,13 @@ struct FileBrowserPanel: View {
 
     private var folderColor: SwiftUI.Color {
         let blue = SwiftUI.Color(nsColor: .systemBlue)
-        return colors.dark && !colors.increaseContrast ? blue.mix(with: .white, by: 0.36) : blue
+        guard !colors.increaseContrast else { return blue }
+        return blue.mix(with: colors.foreground, by: colors.dark ? 0.42 : 0.15)
     }
 
     private func entryIcon(_ entry: RemoteEntry) -> some View {
         Image(systemName: symbol(for: entry))
+            .font(Typography.Token.subhead.font)
             .foregroundStyle(entry.isDirectory ? folderColor : colors.muted)
             .frame(width: 16, height: 16)
             .overlay(alignment: .bottomTrailing) {
@@ -694,35 +792,6 @@ struct FileBrowserPanel: View {
         Task { await model.rename(entry, to: name) }
     }
 
-    private func apply(_ order: [KeyPathComparator<RemoteEntry>]) {
-        guard let first = order.first, let field = field(for: first.keyPath) else { return }
-        model.sortField = field
-        model.sortDirection = first.order == .forward ? .ascending : .descending
-    }
-
-    private func field(for keyPath: AnyKeyPath) -> FileBrowserModel.SortField? {
-        if keyPath == \RemoteEntry.name { return .name }
-        if keyPath == \RemoteEntry.size { return .size }
-        if keyPath == \RemoteEntry.sortableModified { return .modified }
-        if keyPath == \RemoteEntry.sortablePermissions { return .permissions }
-        if keyPath == \RemoteEntry.sortableOwner { return .owner }
-        return nil
-    }
-
-    /// `sortOrder` only drives the header indicator and click channel — `visibleEntries`
-    /// sorts by the model. Seeding it from the model puts the indicator on the header
-    /// that is already sorting the list.
-    private func comparator(for field: FileBrowserModel.SortField) -> [KeyPathComparator<RemoteEntry>] {
-        let order: SortOrder = model.sortDirection == .ascending ? .forward : .reverse
-        switch field {
-        case .name: return [KeyPathComparator(\RemoteEntry.name, order: order)]
-        case .size: return [KeyPathComparator(\RemoteEntry.size, order: order)]
-        case .modified: return [KeyPathComparator(\RemoteEntry.sortableModified, order: order)]
-        case .permissions: return [KeyPathComparator(\RemoteEntry.sortablePermissions, order: order)]
-        case .owner: return [KeyPathComparator(\RemoteEntry.sortableOwner, order: order)]
-        }
-    }
-
     private func handle(_ press: KeyPress) -> KeyPress.Result {
         // The rename and path fields own every key while one of them has focus.
         guard model.renaming == nil, !editing, !pathFieldFocused else { return .ignored }
@@ -800,13 +869,72 @@ struct FileBrowserPanel: View {
     }
 
     private func iconButton(_ title: String, _ icon: ChromeIcon, selected: Bool = false,
-                            disabled: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) { icon.view(size: 14) }
-            .buttonStyle(ChromeButtonStyle(colors: colors, box: 28, selected: selected))
-            .disabled(disabled)
-            .opacity(disabled ? 0.4 : 1)
-            .accessibilityLabel(title)
-            .help(title)
+                            flipped: Bool = false, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            icon.view(size: icon == .chevronRight ? 12 : 14)
+                .rotationEffect(.degrees(flipped ? 180 : 0))
+        }
+        .buttonStyle(ChromeButtonStyle(colors: colors, box: 28, selected: selected,
+                                       fillsSelection: colors.increaseContrast))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .disabled(disabled)
+        .opacity(disabled ? 0.4 : 1)
+        .accessibilityLabel(title)
+        .help(title)
+    }
+}
+
+private extension FileBrowserModel.SortField {
+    var defaultWidth: CGFloat {
+        switch self {
+        case .name: 140
+        case .size: 76
+        case .modified: 146
+        case .permissions: 100
+        case .owner: 110
+        }
+    }
+}
+
+private struct FileColumnDivider: View {
+    let field: FileBrowserModel.SortField
+    let width: CGFloat
+    let colors: ChromeColors
+    let resize: (CGFloat) -> Void
+    @State private var initialWidth: CGFloat?
+    @State private var hovering = false
+
+    var body: some View {
+        HorizontalResizeHandle(identifier: "skd-column-" + field.rawValue) { delta in
+            if initialWidth == nil { initialWidth = width }
+            let minimum: CGFloat = field == .modified ? 108 : field == .size ? 64 : 80
+            resize(max(minimum, (initialWidth ?? width) - delta))
+        } onEnd: { _ in
+            initialWidth = nil
+        }
+        .frame(width: 10, height: 26)
+        .overlay {
+            if hovering || initialWidth != nil {
+                Rectangle().fill(colors.muted).frame(width: 1, height: 14).allowsHitTesting(false)
+            }
+        }
+        .onHover { hovering = $0 }
+    }
+}
+
+private struct FileRowHover: ViewModifier {
+    let colors: ChromeColors
+    let selected: Bool
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if hovering && !selected {
+                    RoundedRectangle(cornerRadius: 5).fill(colors.hoveredRow).padding(.horizontal, -8)
+                }
+            }
+            .onHover { hovering = $0 }
     }
 }
 

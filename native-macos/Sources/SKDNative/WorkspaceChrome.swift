@@ -86,6 +86,7 @@ package struct WorkspaceChrome: View {
                             if workspace.showsBottomPanel {
                                 BottomPanelFrame(workspace: workspace, colors: colors,
                                                  available: content.size)
+                                    .background(tint)
                             } else if workspace.showsPanelShortcuts, let pane = workspace.activePane {
                                 PanelShortcuts(workspace: workspace, pane: pane, colors: colors,
                                                width: content.size.width)
@@ -290,7 +291,7 @@ private struct SidebarDivider: View {
     private static let hitWidth: CGFloat = 8
 
     var body: some View {
-        SidebarResizeHandle(onDrag: onDrag, onEnd: onEnd)
+        HorizontalResizeHandle(identifier: "skd-sidebar-divider", onDrag: onDrag, onEnd: onEnd)
             .frame(width: Self.hitWidth)
             .frame(maxHeight: .infinity)
             .overlay(alignment: .trailing) {
@@ -306,24 +307,25 @@ private struct SidebarDivider: View {
 }
 
 @MainActor
-private struct SidebarResizeHandle: NSViewRepresentable {
+struct HorizontalResizeHandle: NSViewRepresentable {
+    let identifier: String
     let onDrag: (CGFloat) -> Void
     let onEnd: (CGFloat) -> Void
 
-    func makeNSView(context: Context) -> SidebarResizeHandleView {
-        let view = SidebarResizeHandleView()
-        view.identifier = NSUserInterfaceItemIdentifier("skd-sidebar-divider")
+    func makeNSView(context: Context) -> HorizontalResizeHandleView {
+        let view = HorizontalResizeHandleView()
+        view.identifier = NSUserInterfaceItemIdentifier(identifier)
         return view
     }
 
-    func updateNSView(_ view: SidebarResizeHandleView, context: Context) {
+    func updateNSView(_ view: HorizontalResizeHandleView, context: Context) {
         view.onDrag = onDrag
         view.onEnd = onEnd
     }
 }
 
 @MainActor
-private final class SidebarResizeHandleView: NSView {
+final class HorizontalResizeHandleView: NSView {
     var onDrag: ((CGFloat) -> Void)?
     var onEnd: ((CGFloat) -> Void)?
     private var startX: CGFloat?
@@ -542,11 +544,34 @@ package struct BottomPanelSizing {
     }
 }
 
-/// Shared by Files and Compose. Keep the picker and close button in the same
+/// A short underline marks the current tool or the focused side of a transfer tab.
+struct FilePanelTitle: View {
+    let title: String
+    let active: Bool
+    let colors: ChromeColors
+
+    var body: some View {
+        Text(title)
+            .font(Typography.Token.denseMedium.font)
+            .foregroundStyle(active ? colors.foreground : colors.muted)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .overlay(alignment: .bottom) {
+                if active {
+                    Capsule().fill(colors.increaseContrast ? colors.foreground : Color(nsColor: colors.primary))
+                        .frame(height: 2)
+                }
+            }
+    }
+}
+
+/// Shared by Files and Compose. Keep the tabs and close button in the same
 /// positions when changing modes, even if the file session is still attaching.
 @MainActor
 struct BottomPanelBar: View {
-    static let height: CGFloat = 40
+    static let height: CGFloat = 42
     let fileTitle: String
     @Binding var selection: Workspace.BottomPanelTab
     let colors: ChromeColors
@@ -555,16 +580,23 @@ struct BottomPanelBar: View {
 
     var body: some View { row { Spacer(minLength: 0) } }
 
+    private func tab(_ title: String, _ item: Workspace.BottomPanelTab) -> some View {
+        let active = selection == item
+        return Button { selection = item } label: {
+            FilePanelTitle(title: title, active: active, colors: colors)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
     func row<Tools: View>(@ViewBuilder tools: () -> Tools) -> some View {
         HStack(spacing: 8) {
-            Picker("Bottom Panel", selection: $selection) {
-                Text(fileTitle).tag(Workspace.BottomPanelTab.fileBrowser)
-                Text("Compose").tag(Workspace.BottomPanelTab.compose)
+            HStack(spacing: 16) {
+                tab(fileTitle, .fileBrowser)
+                tab("Compose", .compose)
             }
-            .pickerStyle(.segmented)
-            .controlSize(.small)
-            .labelsHidden()
-            .fixedSize()
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.leading, 4)
             tools()
             Button(action: close) { ChromeIcon.down.view(size: 11) }
                 .buttonStyle(ChromeButtonStyle(colors: colors, box: 26, selected: false))
@@ -1068,10 +1100,11 @@ struct ChromeButtonStyle: ButtonStyle {
     let colors: ChromeColors
     let box: CGFloat
     let selected: Bool
+    var fillsSelection = true
 
     func makeBody(configuration: Configuration) -> some View {
         ChromeButtonBody(label: configuration.label, colors: colors, box: box,
-                         selected: selected, pressed: configuration.isPressed)
+                         selected: selected, fillsSelection: fillsSelection, pressed: configuration.isPressed)
     }
 }
 
@@ -1082,6 +1115,7 @@ private struct ChromeButtonBody<Label: View>: View {
     let colors: ChromeColors
     let box: CGFloat
     let selected: Bool
+    let fillsSelection: Bool
     let pressed: Bool
     @State private var hovering = false
 
@@ -1090,7 +1124,7 @@ private struct ChromeButtonBody<Label: View>: View {
             .foregroundStyle(selected && !colors.increaseContrast ? Color(nsColor: colors.primary)
                              : pressed || hovering || selected ? colors.foreground : colors.muted)
             .frame(width: box, height: box)
-            .background(pressed ? colors.foreground.opacity(0.12) : selected ? colors.selectedRow : hovering ? colors.hoveredRow : .clear,
+            .background(pressed ? colors.foreground.opacity(0.12) : selected && fillsSelection ? colors.selectedRow : hovering ? colors.hoveredRow : .clear,
                         in: RoundedRectangle(cornerRadius: 6))
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovering)
             .contentShape(Rectangle())

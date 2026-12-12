@@ -15,6 +15,8 @@ struct FilePanelDrag: Codable, Transferable {
 @MainActor
 struct FilePanelActions {
     let handle: FilePanelHandle
+    let active: Bool
+    let inlineTools: Bool
     let transferLabel: String
     let openLocalFiles: Bool
     let onFocus: () -> Void
@@ -28,7 +30,6 @@ struct FilePanelActions {
 struct FilePanel: View {
     let title: String
     let colors: ChromeColors
-    let active: Bool
     let actions: FilePanelActions
     let drop: (FilePanelDrag) -> Bool
     let onOpenRemoteFile: ((RemoteEntry, SftpSession, RemoteFileViewMode) -> Void)?
@@ -36,11 +37,6 @@ struct FilePanel: View {
     var body: some View {
         FileBrowserPanel(model: actions.handle.browser, colors: colors, title: title, filePanel: actions,
                          onOpenRemoteFile: onOpenRemoteFile)
-            .overlay(alignment: .top) {
-                if active {
-                    Rectangle().fill(Color(nsColor: colors.primary)).frame(height: 2).allowsHitTesting(false)
-                }
-            }
             .simultaneousGesture(TapGesture().onEnded { actions.onFocus() })
             .dropDestination(for: FilePanelDrag.self) { payloads, _ in
                 payloads.first.map(drop) ?? false
@@ -58,6 +54,9 @@ struct DualPanePage: View {
     let editConnection: (() -> Void)?
     let onOpenRemoteFile: (RemoteEntry, SftpSession, RemoteFileViewMode) -> Void
 
+    // Wrap the two toolbars together so the rows stay level across the divider.
+    @State private var wideLocal = false
+    @State private var wideRemote = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -69,13 +68,16 @@ struct DualPanePage: View {
             VStack(spacing: 0) {
                 toolbar(colors)
                 HSplitView {
-                    panel(.local, colors: colors).frame(minWidth: 300, idealWidth: geometry.size.width / 2)
+                    panel(.local, colors: colors)
+                        .frame(minWidth: 300, idealWidth: geometry.size.width / 2, maxWidth: .infinity)
+                        .onGeometryChange(for: Bool.self) { $0.size.width >= 460 } action: { wideLocal = $0 }
                     Group {
                         if model.status == .connected { panel(.remote, colors: colors) }
                         else { remotePlaceholder(colors) }
                     }
                     .frame(minWidth: 300, idealWidth: geometry.size.width / 2, maxWidth: .infinity,
                            maxHeight: .infinity)
+                    .onGeometryChange(for: Bool.self) { $0.size.width >= 460 } action: { wideRemote = $0 }
                 }
                 if model.isFTP {
                     TransferQueueView(model: model.ftpQueue, colors: colors, availableHeight: geometry.size.height,
@@ -135,9 +137,9 @@ struct DualPanePage: View {
             }
         }
         .buttonStyle(.borderless)
-        .padding(.horizontal, 12)
-        .frame(height: 35)
-        .background(colors.panelToolbar)
+        .font(Typography.Token.denseMedium.font)
+        .padding(.horizontal, 16)
+        .frame(height: 40)
         .overlay(alignment: .bottom) { Rectangle().fill(colors.hairline).frame(height: 1) }
     }
 
@@ -149,7 +151,8 @@ struct DualPanePage: View {
         let local = side == .local
         let handle = model.panel(side)
         let actions = FilePanelActions(
-            handle: handle, transferLabel: local ? "Upload to Remote" : "Download to Local",
+            handle: handle, active: model.activeSide == side, inlineTools: wideLocal && wideRemote,
+            transferLabel: local ? "Upload to Remote" : "Download to Local",
             openLocalFiles: local, onFocus: { model.activeSide = side },
             switchPanel: model.status == .connected ? {
                 let other: DualPaneModel.Side = local ? .remote : .local
@@ -164,7 +167,7 @@ struct DualPanePage: View {
                 return FilePanelDrag(tab: model.id, fromLocal: local, paths: files.map(\.path))
             })
         return FilePanel(title: local ? "Local" : "\(model.name) · \(model.request.protocolName)",
-                         colors: colors, active: model.activeSide == side, actions: actions, drop: { payload in
+                         colors: colors, actions: actions, drop: { payload in
             guard model.status == .connected, payload.tab == model.id, payload.fromLocal != local else { return false }
             let source: DualPaneModel.Side = payload.fromLocal ? .local : .remote
             let paths = Set(payload.paths)

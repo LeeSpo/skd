@@ -771,14 +771,6 @@ package final class FileTreeModel {
 
 // MARK: - Formatting
 
-/// `TableColumn(value:)` needs a `Comparable` key path, and these three columns
-/// carry optional text or numbers.
-extension RemoteEntry {
-    var sortableModified: Int64 { modifiedUnix ?? .min }
-    var sortablePermissions: String { permissions ?? "" }
-    var sortableOwner: String { owner ?? "" }
-}
-
 enum FileBrowserFormat {
     /// `formatFileSize` in the web version: two decimals with the trailing
     /// zeros dropped, and no unit past GB.
