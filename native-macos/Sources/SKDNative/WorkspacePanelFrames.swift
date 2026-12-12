@@ -1,33 +1,30 @@
 import AppKit
 import SwiftUI
 
-/// Shows a 1pt divider line while hovered or dragged.
+/// Keep the 8pt resize target on the panel side of the line, clear of terminal text.
 @MainActor
 struct SidebarDivider: View {
     let colors: ChromeColors
-    /// The sidebar's trailing edge, where the line sits.
-    let edge: CGFloat
+    var rightPanel = false
     let isDragging: Bool
     let onDrag: (CGFloat) -> Void
     let onEnd: (CGFloat) -> Void
     @State private var isHovering = false
 
-    /// Keep the hit area inside the sidebar so text selection works along the terminal’s left edge.
-    private static let hitWidth: CGFloat = 8
-
     var body: some View {
-        HorizontalResizeHandle(identifier: "skd-sidebar-divider", onDrag: onDrag, onEnd: onEnd)
-            .frame(width: Self.hitWidth)
+        HorizontalResizeHandle(identifier: rightPanel ? "skd-right-panel-divider" : "skd-sidebar-divider",
+                               onDrag: onDrag, onEnd: onEnd)
+            .frame(width: 8)
             .frame(maxHeight: .infinity)
-            .overlay(alignment: .trailing) {
+            .overlay(alignment: rightPanel ? .leading : .trailing) {
                 Rectangle()
-                    .fill(isHovering || isDragging ? Color(nsColor: colors.primary) : Color.clear)
+                    .fill(isHovering || isDragging ? Color(nsColor: colors.primary)
+                          : rightPanel ? colors.hairline : Color.clear)
                     .frame(width: 1)
                     .allowsHitTesting(false)
             }
             .animation(.easeOut(duration: 0.15), value: isHovering)
             .onHover { isHovering = $0 }
-            .padding(.leading, max(0, edge - Self.hitWidth))
     }
 }
 
@@ -81,12 +78,101 @@ final class HorizontalResizeHandleView: NSView {
     }
 }
 
+/// A short underline marks the current tool or the focused side of a transfer tab.
+struct PanelTitle: View {
+    let title: String
+    let active: Bool
+    let colors: ChromeColors
+
+    var body: some View {
+        Text(title)
+            .font(Typography.Token.denseMedium.font)
+            .foregroundStyle(active ? colors.foreground : colors.muted)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .overlay(alignment: .bottom) {
+                if active {
+                    Capsule().fill(colors.increaseContrast ? colors.foreground : Color(nsColor: colors.primary))
+                        .frame(height: 2)
+                }
+            }
+    }
+}
+
+struct PanelTab<Item: Equatable>: View {
+    let title: String
+    let item: Item
+    @Binding var selection: Item
+    let colors: ChromeColors
+
+    var body: some View {
+        let active = selection == item
+        Button { selection = item } label: {
+            PanelTitle(title: title, active: active, colors: colors)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+/// Compact native menus for values in the right panel's headings and toolbar.
+struct PanelValueMenu<Content: View>: View {
+    let label: String
+    let value: String
+    let colors: ChromeColors
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        Menu {
+            content
+        } label: {
+            HStack(spacing: 4) {
+                Text(value).lineLimit(1).truncationMode(.middle)
+                    .font(Typography.Token.secondaryMedium.font)
+                    .monospacedDigit()
+                ChromeIcon.down.view(size: 9)
+            }
+            .foregroundStyle(colors.muted)
+            .frame(height: 24)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .accessibilityLabel(label)
+        .accessibilityValue(value)
+        .help(label)
+    }
+}
+
+struct RightPanelPlaceholder: View {
+    let symbol: String
+    let text: String
+    let colors: ChromeColors
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(Typography.Token.pageTitle.font)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(Typography.Token.dense.font)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 200)
+        }
+        .foregroundStyle(colors.muted)
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
 @MainActor
 struct RightPanelFrame: View {
     @Bindable var workspace: Workspace
     let colors: ChromeColors
     let available: CGFloat
-    @GestureState private var translation: CGFloat = 0
+    @State private var translation: CGFloat = 0
 
     private var restingWidth: Double { width(workspace.settings.rightPanelWidth ?? available * 0.24) }
 
@@ -96,75 +182,65 @@ struct RightPanelFrame: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            Rectangle()
-                .fill(colors.hairline)
-                .frame(width: 4)
-                .onHover { inside in
-                    if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-                }
-                .gesture(
-                    DragGesture(coordinateSpace: .global)
-                        .updating($translation) { value, translation, _ in
-                            translation = value.translation.width
-                        }
-                        .onEnded { value in
-                            workspace.settings.rightPanelWidth = width(restingWidth - value.translation.width)
-                            workspace.settings.save()
-                        }
-                )
-            VStack(spacing: 0) {
-                HStack(spacing: 6) {
-                    Picker("Right Panel", selection: $workspace.rightPanelTab) {
-                        ForEach(Workspace.RightPanelTab.allCases, id: \.self) { tab in
-                            Text(tab.rawValue).tag(tab)
-                        }
+        VStack(spacing: 0) {
+            header
+            if let ssh = workspace.activeMonitorSSH, let pane = workspace.activePane {
+                Group {
+                    if workspace.rightPanelTab == .monitor {
+                        SystemMonitor(session: ssh, panels: workspace.settings.monitorPanels, colors: colors)
+                    } else {
+                        LogMonitor(model: pane.logMonitor, session: ssh, colors: colors)
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
-                    Spacer(minLength: 0)
-                    if workspace.rightPanelTab == .monitor, workspace.activeMonitorSSH != nil {
-                        MonitorPanelPicker(settings: workspace.settings)
-                    }
-                    Button {
-                        workspace.rightPanelVisible = false
-                    } label: {
-                        ChromeIcon.rightPanelClose.view(size: 14)
-                    }
-                    .buttonStyle(ChromeButtonStyle(colors: colors, box: 28, selected: false))
-                    .accessibilityLabel("Close Right Panel")
                 }
-                .padding(.horizontal, 10)
-                .frame(height: WorkspaceMetrics.toolbarHeight)
-                .background(colors.toolbarTint)
-                .overlay(alignment: .bottom) {
-                    Rectangle().fill(colors.hairline).frame(height: 1)
-                }
-                if let ssh = workspace.activeMonitorSSH, let pane = workspace.activePane {
-                    Group {
-                        if workspace.rightPanelTab == .monitor {
-                            SystemMonitor(session: ssh, panels: workspace.settings.monitorPanels, colors: colors)
-                        } else {
-                            LogMonitor(model: pane.logMonitor, session: ssh, colors: colors)
-                        }
-                    }
-                    .id(ObjectIdentifier(ssh))
-                } else {
-                    Text(workspace.rightPanelTab == .monitor ? "Connect to an SSH host to view system metrics."
-                         : "Connect to an SSH host to view logs.")
-                        .font(.callout)
-                        .foregroundStyle(colors.muted)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .padding(16)
-                }
+                .id(ObjectIdentifier(ssh))
+            } else {
+                let monitor = workspace.rightPanelTab == .monitor
+                RightPanelPlaceholder(symbol: monitor ? "waveform.path.ecg" : "doc.text",
+                                      text: monitor ? "Connect to an SSH host to view system metrics."
+                                                    : "Connect to an SSH host to view logs.",
+                                      colors: colors)
             }
-            .frame(maxWidth: .infinity)
-            .background(SwiftUI.Color(nsColor: colors.background))
         }
         .frame(width: width(restingWidth - translation))
         .frame(maxHeight: .infinity)
+        .background(Color(nsColor: colors.panelSurface))
+        .overlay(alignment: .leading) {
+            SidebarDivider(colors: colors, rightPanel: true, isDragging: translation != 0,
+                           onDrag: { translation = $0 }, onEnd: finishResize)
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 4) {
+            HStack(spacing: 16) {
+                ForEach(Workspace.RightPanelTab.allCases, id: \.self) { tab in
+                    PanelTab(title: tab.rawValue, item: tab, selection: $workspace.rightPanelTab, colors: colors)
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            Spacer(minLength: 0)
+            if workspace.rightPanelTab == .monitor, workspace.activeMonitorSSH != nil {
+                MonitorPanelPicker(settings: workspace.settings, colors: colors)
+            }
+            Button { workspace.rightPanelVisible = false } label: {
+                ChromeIcon.chevronRight.view(size: 11)
+            }
+            .buttonStyle(ChromeButtonStyle(colors: colors, box: 26, selected: false))
+            .accessibilityLabel("Close Right Panel")
+            .help("Close Right Panel")
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 12)
+        .frame(height: WorkspaceMetrics.toolbarHeight)
+        .background(alignment: .bottom) { Rectangle().fill(colors.hairline).frame(height: 1) }
+    }
+
+    private func finishResize(_ translation: CGFloat) {
+        defer { self.translation = 0 }
+        let resized = width(restingWidth - translation)
+        guard resized != restingWidth else { return }
+        workspace.settings.rightPanelWidth = resized
+        workspace.settings.save()
     }
 }
 

@@ -162,7 +162,7 @@ struct FileBrowserPanel: View {
     private var header: some View {
         let active = filePanel?.active == true
         return HStack(spacing: 12) {
-            FilePanelTitle(title: title, active: active, colors: colors)
+            PanelTitle(title: title, active: active, colors: colors)
                 .frame(maxWidth: inlineTools ? 130 : nil, alignment: .leading)
                 .fixedSize(horizontal: inlineTools, vertical: false)
                 .help(title)

@@ -10,6 +10,7 @@ struct LogMonitor: View {
     @State private var isAddingPath = false
     @State private var customPath = ""
     @FocusState private var pathFocused: Bool
+    @FocusState private var searchFocused: Bool
     @State private var exporting = false
     @State private var exportDocument: LogTextDocument?
     @State private var exportName = "log"
@@ -24,15 +25,16 @@ struct LogMonitor: View {
         let counts = Dictionary(grouping: allLines, by: \.level).mapValues(\.count)
 
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
-                sourceMenu
+            VStack(alignment: .leading, spacing: 7) {
+                sourceBar
                 if isAddingPath { pathEntry }
-                controls
-                searchField
-                filters(counts)
-                if query.invalidRegex {
-                    Text("Invalid regex. Using literal search.")
-                        .foregroundStyle(colors.muted)
+                if model.selectedSource != nil {
+                    searchField
+                    filters(counts)
+                    if query.invalidRegex {
+                        Text("Invalid regex. Using literal search.")
+                            .foregroundStyle(colors.muted)
+                    }
                 }
                 if let error = exportError ?? model.readError ?? model.discoveryError {
                     Text(error)
@@ -42,23 +44,16 @@ struct LogMonitor: View {
                         .help(error)
                 }
             }
-            .padding(8)
-            .background(colors.panelToolbar)
-            Divider()
-            logContent(lines, query: query)
-            Divider()
-            HStack {
-                Text(lines.count == allLines.count
-                     ? "\(allLines.count) lines"
-                     : "\(lines.count) of \(allLines.count) lines")
-                    .monospacedDigit()
-                Spacer(minLength: 0)
-                if model.liveTail { Label("Live", systemImage: "circle.fill").labelStyle(.titleAndIcon) }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            if model.selectedSource == nil {
+                sourceList
+            } else {
+                hairline
+                logContent(lines, query: query)
+                hairline
+                controls(visible: lines.count, total: allLines.count)
             }
-            .foregroundStyle(colors.muted)
-            .padding(.horizontal, 8)
-            .frame(height: 25)
-            .background(colors.panelToolbar)
         }
         .font(Typography.Token.secondary.font)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -78,52 +73,148 @@ struct LogMonitor: View {
         }
     }
 
-    private var sourceMenu: some View {
+    private var hairline: some View {
+        Rectangle().fill(colors.hairline).frame(height: 1)
+    }
+
+    private struct SourceGroup: Identifiable {
+        let title: String
+        let symbol: String
+        let sources: [LogSource]
+        var id: String { title }
+    }
+
+    private var sourceGroups: [SourceGroup] {
         let sources = model.sources
-        return HStack(spacing: 5) {
-            Menu {
-                sourceSection("Log Files", sources.filter { $0.kind == .file && $0.category != "custom" })
-                sourceSection("Services (journalctl)", sources.filter { $0.kind == .journal })
-                sourceSection("Docker Containers", sources.filter { $0.kind == .docker })
-                sourceSection("Custom Paths", sources.filter { $0.category == "custom" })
-                if !sources.isEmpty { Divider() }
-                Button("Add Log Path…") {
-                    isAddingPath = true
-                    pathFocused = true
-                }
-                Button("Discover Sources", action: model.rediscover).disabled(model.isDiscovering)
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "doc.text")
-                    Text(model.selectedSource?.name ?? "Choose Log Source")
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+        return [
+            SourceGroup(title: "Log Files", symbol: "doc.text",
+                        sources: sources.filter { $0.kind == .file && $0.category != "custom" }),
+            SourceGroup(title: "Services (journalctl)", symbol: "gearshape",
+                        sources: sources.filter { $0.kind == .journal }),
+            SourceGroup(title: "Docker Containers", symbol: "shippingbox",
+                        sources: sources.filter { $0.kind == .docker }),
+            SourceGroup(title: "Custom Paths", symbol: "doc.text",
+                        sources: sources.filter { $0.category == "custom" })
+        ].filter { !$0.sources.isEmpty }
+    }
+
+    private var sourceBar: some View {
+        HStack(spacing: 2) {
+            if let source = model.selectedSource {
+                sourceMenu(source)
+                Spacer(minLength: 0)
+                if model.isReading || model.isDiscovering { ProgressView().controlSize(.small) }
+                iconButton("Refresh Log", "arrow.clockwise", action: model.refresh)
+                    .disabled(model.isReading)
+                iconButton("Export Log", "square.and.arrow.down", action: beginExport)
+                    .disabled(model.snapshot?.output.isEmpty != false)
+                    .opacity(model.snapshot?.output.isEmpty == false ? 1 : 0.45)
+            } else {
+                Text("Log Sources")
+                    .font(Typography.Token.bodySemibold.font)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.leading, 2)
+                Spacer(minLength: 0)
+                if model.isDiscovering { ProgressView().controlSize(.small) }
+                iconButton("Discover Sources", "arrow.clockwise", action: model.rediscover)
+                    .disabled(model.isDiscovering)
+                iconButton("Add Log Path", "plus", selected: isAddingPath) { isAddingPath.toggle() }
             }
-            .accessibilityLabel("Log Source")
-            .accessibilityValue(model.selectedSource?.name ?? "None")
-            .help(model.selectedSource?.path ?? "Choose Log Source")
-            if model.isDiscovering || model.isReading { ProgressView().controlSize(.small) }
         }
+        .frame(height: 26)
     }
 
     @ViewBuilder
-    private func sourceSection(_ title: String, _ sources: [LogSource]) -> some View {
-        if !sources.isEmpty {
-            Section(title) {
-                ForEach(sources, id: \.id) { source in
-                    Button {
-                        model.select(source)
-                    } label: {
-                        let label = source.sizeHuman.map { "\(source.name) · \($0)" } ?? source.name
-                        if model.selectedSource?.id == source.id {
-                            Label(label, systemImage: "checkmark")
-                        } else {
-                            Text(label)
+    private var sourceList: some View {
+        let groups = sourceGroups
+        if groups.isEmpty {
+            RightPanelPlaceholder(symbol: "doc.text.magnifyingglass",
+                                  text: model.isDiscovering ? "Discovering log sources…"
+                                       : "No log sources found. Use + to add a log path.", colors: colors)
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(groups) { group in
+                        Text(group.title)
+                            .font(Typography.Token.secondarySemibold.font)
+                            .foregroundStyle(colors.muted)
+                            .accessibilityAddTraits(.isHeader)
+                            .padding(.horizontal, 8)
+                            .frame(height: 28)
+                        ForEach(group.sources, id: \.id) { source in
+                            Button { select(source) } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: group.symbol)
+                                        .foregroundStyle(colors.muted)
+                                        .frame(width: 14)
+                                    Text(source.name)
+                                        .font(Typography.Token.dense.font)
+                                        .truncationMode(.middle)
+                                    Spacer(minLength: 0)
+                                    if let size = source.sizeHuman {
+                                        Text(size).foregroundStyle(colors.muted)
+                                    }
+                                }
+                                .lineLimit(1)
+                                .padding(.horizontal, 8)
+                                .frame(height: 28)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(SidebarGhostButtonStyle(colors: colors))
+                            .help(source.path)
                         }
+                        Color.clear.frame(height: 8)
                     }
-                    .help(source.path)
                 }
+                .padding(.horizontal, 8)
+            }
+        }
+    }
+
+    private func select(_ source: LogSource) {
+        isAddingPath = false
+        model.select(source)
+    }
+
+    private func sourceMenu(_ source: LogSource) -> some View {
+        Menu {
+            ForEach(sourceGroups) { group in
+                sourceSection(group.title, group.sources)
+            }
+            Divider()
+            Button("Add Log Path…") { isAddingPath = true }
+            Button("Discover Sources", action: model.rediscover).disabled(model.isDiscovering)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "doc.text").foregroundStyle(colors.muted)
+                Text(source.name)
+                    .font(Typography.Token.bodyMedium.font)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                ChromeIcon.down.view(size: 10).foregroundStyle(colors.muted)
+            }
+            .frame(height: 26)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .accessibilityLabel("Log Source")
+        .accessibilityValue(source.name)
+        .help(source.path)
+    }
+
+    private func sourceSection(_ title: String, _ sources: [LogSource]) -> some View {
+        Section(title) {
+            ForEach(sources, id: \.id) { source in
+                Button { select(source) } label: {
+                    let label = source.sizeHuman.map { "\(source.name) · \($0)" } ?? source.name
+                    if model.selectedSource?.id == source.id {
+                        Label(label, systemImage: "checkmark")
+                    } else {
+                        Text(label)
+                    }
+                }
+                .help(source.path)
             }
         }
     }
@@ -131,18 +222,32 @@ struct LogMonitor: View {
     private var pathEntry: some View {
         HStack(spacing: 5) {
             TextField("Remote log path", text: $customPath)
+                .textFieldStyle(.plain)
+                .font(Typography.Token.denseMono.font)
                 .focused($pathFocused)
+                .onAppear { pathFocused = true }
                 .onSubmit(addCustomPath)
+                .onExitCommand { isAddingPath = false }
             Button("Open", action: addCustomPath)
+                .buttonStyle(.plain)
+                .foregroundStyle(normalizedPath.isEmpty ? colors.muted : Color(nsColor: colors.primary))
                 .disabled(normalizedPath.isEmpty)
-            Button {
-                isAddingPath = false
-            } label: {
-                Image(systemName: "xmark")
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Cancel Adding Log Path")
+            iconButton("Cancel Adding Log Path", "xmark") { isAddingPath = false }
         }
+        .padding(.leading, 8)
+        .padding(.trailing, 2)
+        .background(fieldBackground(focused: pathFocused))
+    }
+
+    private func fieldBackground(focused: Bool) -> some View {
+        RoundedRectangle(cornerRadius: 7)
+            .fill(colors.foreground.opacity(0.06))
+            .overlay {
+                if focused || colors.increaseContrast {
+                    RoundedRectangle(cornerRadius: 7)
+                        .strokeBorder(focused ? Color(nsColor: colors.primary) : colors.hairline)
+                }
+            }
     }
 
     private var normalizedPath: String { customPath.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -154,16 +259,13 @@ struct LogMonitor: View {
         isAddingPath = false
     }
 
-    private var controls: some View {
-        HStack(spacing: 4) {
-            iconButton("Refresh Log", "arrow.clockwise", action: model.refresh)
-                .disabled(model.selectedSource == nil || model.isReading)
+    private func controls(visible: Int, total: Int) -> some View {
+        HStack(spacing: 5) {
             iconButton(model.liveTail ? "Pause Live Tail" : "Start Live Tail",
                        model.liveTail ? "pause.fill" : "play.fill", selected: model.liveTail) {
                 model.liveTail.toggle()
             }
-            .disabled(model.selectedSource == nil)
-            Menu("\(model.refreshSeconds)s") {
+            PanelValueMenu(label: "Live Tail Interval", value: "\(model.refreshSeconds)s", colors: colors) {
                 Picker("Live Tail Interval", selection: $model.refreshSeconds) {
                     ForEach(LogMonitorModel.refreshIntervals, id: \.self) { value in
                         Text("\(value)s").tag(value)
@@ -171,52 +273,20 @@ struct LogMonitor: View {
                 }
             }
             .fixedSize()
-            .accessibilityLabel("Live Tail Interval")
-            .help("Live Tail Interval")
-            Spacer(minLength: 0)
             iconButton("Follow Latest", "arrow.down.to.line", selected: model.followLatest) {
                 model.followLatest.toggle()
             }
-            iconButton("Export Log", "square.and.arrow.down", action: beginExport)
-                .disabled(model.snapshot?.output.isEmpty != false)
-        }
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 4) {
-            TextField("Search logs", text: $model.search)
-                .accessibilityLabel("Search Logs")
-            Button {
-                model.useRegex.toggle()
-            } label: {
-                Text(".*").font(Typography.Token.bodyMonoSemibold.font)
-            }
-            .buttonStyle(ChromeButtonStyle(colors: colors, box: 23, selected: model.useRegex))
-            .accessibilityLabel("Regular Expression")
-            .accessibilityAddTraits(model.useRegex ? .isSelected : [])
-            .help("Regular Expression")
-        }
-    }
-
-    private func filters(_ counts: [LogLevel: Int]) -> some View {
-        HStack(spacing: 3) {
-            ForEach(LogMonitorModel.levels, id: \.self) { level in
-                let selected = model.levels.contains(level)
-                let count = counts[level, default: 0]
-                Button {
-                    if selected { model.levels.remove(level) } else { model.levels.insert(level) }
-                } label: {
-                    Text(String(level.label.prefix(1)))
-                        .font(Typography.Token.secondarySemibold.font)
-                        .foregroundStyle(tint(for: level))
-                }
-                .buttonStyle(ChromeButtonStyle(colors: colors, box: 20, selected: selected))
-                .accessibilityLabel("\(level.label), \(count) lines")
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .help("\(level.label) (\(count))")
-            }
             Spacer(minLength: 0)
-            Menu("\(model.lineCount) lines") {
+            let count = visible == total ? "\(total)" : "\(visible) of \(total)"
+            ViewThatFits(in: .horizontal) {
+                Text("\(count) lines")
+                Text(visible == total ? count : "\(visible)/\(total)")
+            }
+            .monospacedDigit()
+            .foregroundStyle(colors.muted)
+            .accessibilityLabel("\(count) lines")
+            Rectangle().fill(colors.hairline).frame(width: 1, height: 12).padding(.horizontal, 3)
+            PanelValueMenu(label: "Tail Lines", value: "Tail \(model.lineCount)", colors: colors) {
                 Picker("Tail Lines", selection: $model.lineCount) {
                     ForEach(LogMonitorModel.lineCounts, id: \.self) { value in
                         Text("\(value) lines").tag(value)
@@ -224,7 +294,66 @@ struct LogMonitor: View {
                 }
             }
             .fixedSize()
-            .accessibilityLabel("Tail Lines")
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 14)
+        .frame(height: 36)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 6) {
+            ChromeIcon.search.view(size: 13).foregroundStyle(colors.muted)
+            TextField("Search logs", text: $model.search)
+                .textFieldStyle(.plain)
+                .font(Typography.Token.dense.font)
+                .focused($searchFocused)
+                .accessibilityLabel("Search Logs")
+                .onExitCommand { model.search = "" }
+            if !model.search.isEmpty {
+                Button { model.search = "" } label: { ChromeIcon.close.view(size: 10) }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(colors.muted)
+                    .accessibilityLabel("Clear Log Search")
+            }
+            Button { model.useRegex.toggle() } label: {
+                Text(".*").font(Typography.Token.bodyMonoSemibold.font)
+            }
+            .buttonStyle(ChromeButtonStyle(colors: colors, box: 24, selected: model.useRegex))
+            .accessibilityLabel("Regular Expression")
+            .accessibilityAddTraits(model.useRegex ? .isSelected : [])
+            .help("Regular Expression")
+        }
+        .padding(.leading, 9)
+        .padding(.trailing, 2)
+        .frame(height: 28)
+        .background(fieldBackground(focused: searchFocused))
+    }
+
+    private func filters(_ counts: [LogLevel: Int]) -> some View {
+        HStack(spacing: 2) {
+            ForEach(LogMonitorModel.levels, id: \.self) { level in
+                let selected = model.levels.contains(level)
+                let count = counts[level, default: 0]
+                Button {
+                    if selected { model.levels.remove(level) } else { model.levels.insert(level) }
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle().fill(tint(for: level)).frame(width: 5, height: 5)
+                        Text(level == .warn ? "Warn" : level.label)
+                            .font(Typography.Token.secondaryMedium.font)
+                            .foregroundStyle(selected ? colors.foreground : colors.muted)
+                    }
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 23)
+                    .background(selected ? colors.selectedRow : .clear, in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(SidebarGhostButtonStyle(colors: colors))
+                .accessibilityLabel("\(level.label), \(count) lines")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .help("\(level.label) (\(count))")
+            }
         }
     }
 
@@ -233,9 +362,7 @@ struct LogMonitor: View {
     @ViewBuilder
     private func logContent(_ lines: [LogLine], query: LogSearch) -> some View {
         if lines.isEmpty {
-            let message = if model.selectedSource == nil {
-                model.isDiscovering ? "Discovering log sources…" : "Choose a source or add a log path."
-            } else if model.isReading && model.snapshot == nil {
+            let message = if model.isReading && model.snapshot == nil {
                 "Loading log…"
             } else if model.snapshot?.lines.isEmpty == false {
                 "No matching log lines."
@@ -244,11 +371,8 @@ struct LogMonitor: View {
             } else {
                 "Log unavailable."
             }
-            Text(message)
-                .foregroundStyle(colors.muted)
-                .multilineTextAlignment(.center)
-                .padding(12)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            RightPanelPlaceholder(symbol: model.snapshot?.lines.isEmpty == false ? "magnifyingglass" : "doc.text",
+                                  text: message, colors: colors)
         } else {
             ScrollViewReader { scroll in
                 ScrollView {
@@ -301,9 +425,9 @@ struct LogMonitor: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .font(Typography.Token.secondaryMono.font)
-        .padding(.horizontal, 5)
-        .padding(.vertical, 2)
-        .background(line.lineNumber.isMultiple(of: 2) ? colors.hairline.opacity(0.35) : .clear)
+        .padding(.leading, 8)
+        .padding(.trailing, 12)
+        .padding(.vertical, 4)
     }
 
     private func styled(_ line: LogLine, query: LogSearch) -> AttributedString {
@@ -333,8 +457,9 @@ struct LogMonitor: View {
 
     private func iconButton(_ title: String, _ symbol: String, selected: Bool = false,
                             action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: symbol) }
-            .buttonStyle(ChromeButtonStyle(colors: colors, box: 23, selected: selected))
+        Button(action: action) { Image(systemName: symbol).font(Typography.Token.dense.font) }
+            .buttonStyle(ChromeButtonStyle(colors: colors, box: 26, selected: selected,
+                                           fillsSelection: colors.increaseContrast))
             .accessibilityLabel(title)
             .accessibilityAddTraits(selected ? .isSelected : [])
             .help(title)

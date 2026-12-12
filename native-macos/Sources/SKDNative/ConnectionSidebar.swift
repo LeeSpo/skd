@@ -948,7 +948,7 @@ private struct SidebarDropDelegate: DropDelegate {
 
 /// `--sidebar-row-hover` for the ghost buttons below the search field.
 @MainActor
-private struct SidebarGhostButtonStyle: ButtonStyle {
+struct SidebarGhostButtonStyle: ButtonStyle {
     let colors: ChromeColors
 
     func makeBody(configuration: Configuration) -> some View {

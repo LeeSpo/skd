@@ -102,29 +102,6 @@ package struct BottomPanelSizing {
     }
 }
 
-/// A short underline marks the current tool or the focused side of a transfer tab.
-struct FilePanelTitle: View {
-    let title: String
-    let active: Bool
-    let colors: ChromeColors
-
-    var body: some View {
-        Text(title)
-            .font(Typography.Token.denseMedium.font)
-            .foregroundStyle(active ? colors.foreground : colors.muted)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .overlay(alignment: .bottom) {
-                if active {
-                    Capsule().fill(colors.increaseContrast ? colors.foreground : Color(nsColor: colors.primary))
-                        .frame(height: 2)
-                }
-            }
-    }
-}
-
 /// Shared by Files and Compose. Keep the tabs and close button in the same
 /// positions when changing modes, even if the file session is still attaching.
 @MainActor
@@ -138,20 +115,11 @@ struct BottomPanelBar: View {
 
     var body: some View { row { Spacer(minLength: 0) } }
 
-    private func tab(_ title: String, _ item: Workspace.BottomPanelTab) -> some View {
-        let active = selection == item
-        return Button { selection = item } label: {
-            FilePanelTitle(title: title, active: active, colors: colors)
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(active ? .isSelected : [])
-    }
-
     func row<Tools: View>(@ViewBuilder tools: () -> Tools) -> some View {
         HStack(spacing: 8) {
             HStack(spacing: 16) {
-                tab(fileTitle, .fileBrowser)
-                tab("Compose", .compose)
+                PanelTab(title: fileTitle, item: .fileBrowser, selection: $selection, colors: colors)
+                PanelTab(title: "Compose", item: .compose, selection: $selection, colors: colors)
             }
             .fixedSize(horizontal: true, vertical: false)
             .padding(.leading, 4)

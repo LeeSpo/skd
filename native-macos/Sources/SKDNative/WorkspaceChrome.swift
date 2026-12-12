@@ -97,13 +97,15 @@ package struct WorkspaceChrome: View {
                 }
                 if workspace.showsRightPanel {
                     RightPanelFrame(workspace: workspace, colors: colors, available: geometry.size.width)
+                        .background(tint)
                 }
             }
             .overlay(alignment: .topLeading) {
                 if showsSidebar {
-                    SidebarDivider(colors: colors, edge: sidebarWidth, isDragging: sidebarTranslation != 0,
+                    SidebarDivider(colors: colors, isDragging: sidebarTranslation != 0,
                                    onDrag: { sidebarTranslation = $0 },
                                    onEnd: { finishSidebarResize($0, available: geometry.size.width) })
+                        .frame(width: sidebarWidth, alignment: .trailing)
                 }
             }
             .overlay { overlays(colors) }

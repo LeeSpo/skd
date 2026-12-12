@@ -4,9 +4,10 @@ import SwiftUI
 @MainActor
 struct MonitorPanelPicker: View {
     @Bindable var settings: AppSettings
+    let colors: ChromeColors
 
     var body: some View {
-        Menu {
+        ChromeIconMenu(title: "Choose Monitor Panels", icon: .settings2, colors: colors) {
             ForEach(MonitorPanel.allCases, id: \.self) { panel in
                 Toggle(panel.title, isOn: Binding(
                     get: { settings.monitorPanels.contains(panel) },
@@ -20,15 +21,7 @@ struct MonitorPanelPicker: View {
                     }
                 ))
             }
-        } label: {
-            Image(systemName: "line.3.horizontal.decrease.circle")
-                .font(Typography.Token.glyphLarge.font)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .accessibilityLabel("Choose Monitor Panels")
-        .help("Choose Monitor Panels")
     }
 }
 
@@ -55,22 +48,22 @@ struct SystemMonitor: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if panels.isEmpty {
-                    Text("Choose a panel to view system metrics.")
-                        .foregroundStyle(colors.muted)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, 12)
-                }
+            VStack(alignment: .leading, spacing: 0) {
                 overviewPanel
                 processesPanel
-                gpuPanel
                 diskPanel
+                gpuPanel
                 networkPanel
                 latencyPanel
             }
             .font(Typography.Token.secondary.font)
-            .padding(10)
+            .padding(.horizontal, 16)
+        }
+        .overlay {
+            if panels.isEmpty {
+                RightPanelPlaceholder(symbol: "slider.horizontal.3", text: "Choose a panel to view system metrics.",
+                                      colors: colors)
+            }
         }
     }
 
@@ -102,17 +95,12 @@ struct SystemMonitor: View {
         return Group {
             if active {
                 section(.processes, poll: processes) {
-                    Picker("Sort by", selection: $processSort) {
-                        Text("CPU").tag(MonitorProcessSort.cpu)
-                        Text("Memory").tag(MonitorProcessSort.memory)
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityLabel("Sort processes by")
                     if processes.value.isEmpty {
                         message("No processes reported.")
                     } else {
-                        processRow(Text("PID"), Text("CPU"), Text("Mem"), command: Text("Command"))
-                        .foregroundStyle(colors.muted)
+                        processRow(Text("PID"), sortButton("CPU", .cpu), sortButton("Mem", .memory),
+                                   command: Text("Command"))
+                            .foregroundStyle(colors.muted)
                         ForEach(processes.value, id: \.pid) { process in
                             processRow(Text(process.pid.formatted(.number.grouping(.never))),
                                        reading(process.cpuPercent), reading(process.memoryPercent),
@@ -136,11 +124,29 @@ struct SystemMonitor: View {
         let sort: MonitorProcessSort
     }
 
-    private func processRow(_ pid: Text, _ cpu: Text, _ memory: Text, command: some View) -> some View {
-        HStack(spacing: 5) {
+    private func sortButton(_ label: String, _ sort: MonitorProcessSort) -> some View {
+        let active = processSort == sort
+        let title = "Sort processes by " + (sort == .cpu ? "CPU" : "memory")
+        return Button { processSort = sort } label: {
+            HStack(spacing: 3) {
+                Text(label)
+                if active { ChromeIcon.down.view(size: 8) }
+            }
+            .foregroundStyle(active ? colors.foreground : colors.muted)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .help(title)
+    }
+
+    private func processRow(_ pid: Text, _ cpu: some View, _ memory: some View, command: some View) -> some View {
+        HStack(spacing: 6) {
             pid.frame(width: 42, alignment: .leading)
-            cpu.frame(width: 36, alignment: .trailing)
-            memory.frame(width: 36, alignment: .trailing)
+            cpu.frame(width: 40, alignment: .trailing)
+            memory.frame(width: 38, alignment: .trailing)
             command.frame(maxWidth: .infinity, alignment: .leading)
         }
         .lineLimit(1)
@@ -169,9 +175,10 @@ struct SystemMonitor: View {
         let active = panels.contains(.gpu)
         return Group {
             if active {
-                section(.gpu, poll: gpu) {
-                    if let detection = gpu.value.detection, detection.available {
-                        if detection.gpus.count > 1 {
+                section(.gpu, poll: gpu, tools: {
+                    if let detection = gpu.value.detection, detection.gpus.count > 1 {
+                        PanelValueMenu(label: "GPU", value: selectedGPU.map { "GPU \($0)" } ?? "All GPUs",
+                                       colors: colors) {
                             Picker("GPU", selection: $selectedGPU) {
                                 Text("All GPUs").tag(nil as UInt32?)
                                 ForEach(detection.gpus, id: \.index) { info in
@@ -179,6 +186,9 @@ struct SystemMonitor: View {
                                 }
                             }
                         }
+                    }
+                }) {
+                    if let detection = gpu.value.detection, detection.available {
                         gpuReadings(detection)
                     } else {
                         message("No supported GPU detected.")
@@ -265,7 +275,19 @@ struct SystemMonitor: View {
         let active = panels.contains(.network)
         return Group {
             if active {
-                section(.network, poll: network) { networkReadings }
+                let interfaces = (network.value.samples.last?.value ?? []).map(\.interface).sorted()
+                section(.network, poll: network, tools: {
+                    if !interfaces.isEmpty {
+                        PanelValueMenu(label: "Interface", value: selectedInterface ?? "All Interfaces", colors: colors) {
+                            Picker("Interface", selection: $selectedInterface) {
+                                Text("All Interfaces").tag(nil as String?)
+                                ForEach(interfaces, id: \.self) { name in
+                                    Text(name).tag(Optional(name))
+                                }
+                            }
+                        }
+                    }
+                }) { networkReadings(interfaces) }
             }
         }
         .task(id: active) {
@@ -278,9 +300,7 @@ struct SystemMonitor: View {
         }
     }
 
-    private var networkReadings: some View {
-        let history = network.value.samples
-        let interfaces = (history.last?.value ?? []).map(\.interface).sorted()
+    private func networkReadings(_ interfaces: [String]) -> some View {
         let selection = interfaces.first { $0 == selectedInterface }
         let download = networkSeries("Download", tint: primary, interface: selection, metric: \.rxBytesPerSec)
         let upload = networkSeries("Upload", tint: .teal, interface: selection, metric: \.txBytesPerSec)
@@ -288,12 +308,6 @@ struct SystemMonitor: View {
             if interfaces.isEmpty {
                 message("No network interfaces reported.")
             } else {
-                Picker("Interface", selection: $selectedInterface) {
-                    Text("All Interfaces").tag(nil as String?)
-                    ForEach(interfaces, id: \.self) { name in
-                        Text(name).tag(Optional(name))
-                    }
-                }
                 metric(download.label, rate(download.points.last?.value), tint: download.tint)
                 metric(upload.label, rate(upload.points.last?.value), tint: upload.tint)
                 MonitorTrend(series: [download, upload], unit: "B/s", colors: colors)
@@ -338,13 +352,27 @@ struct SystemMonitor: View {
         }
     }
 
-    private func section<Value, Content: View>(_ panel: MonitorPanel, poll: MonitorPoll<Value>,
-                                                @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(panel.title)
-                .font(Typography.Token.denseSemibold.font)
-                .accessibilityAddTraits(.isHeader)
-            VStack(alignment: .leading, spacing: 8) {
+    private func section<Value, Tools: View, Content: View>(
+        _ panel: MonitorPanel, poll: MonitorPoll<Value>,
+        @ViewBuilder tools: () -> Tools = { EmptyView() },
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 7) {
+                Image(systemName: panel.symbol)
+                    .foregroundStyle(colors.muted)
+                    .frame(width: 15)
+                    .accessibilityHidden(true)
+                Text(panel.title)
+                    .font(Typography.Token.bodySemibold.font)
+                    .fixedSize()
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                tools()
+            }
+            .font(Typography.Token.body.font)
+            .frame(height: 24)
+            VStack(alignment: .leading, spacing: panel == .processes ? 7 : 12) {
                 if poll.hasSample {
                     content()
                 } else if poll.error == nil {
@@ -359,11 +387,13 @@ struct SystemMonitor: View {
                         .textSelection(.enabled)
                 }
             }
-            .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(nsColor: colors.card), in: RoundedRectangle(cornerRadius: 6))
-            .overlay {
-                RoundedRectangle(cornerRadius: 6).strokeBorder(colors.hairline)
+        }
+        .padding(.top, 12)
+        .padding(.bottom, 18)
+        .background(alignment: .top) {
+            if panel != MonitorPanel.allCases.first(where: panels.contains) {
+                Rectangle().fill(colors.hairline).frame(height: 1)
             }
         }
     }
@@ -385,20 +415,31 @@ struct SystemMonitor: View {
 
     private func usage(_ label: String, _ value: Double, detail: String? = nil) -> some View {
         let severity = MonitorSeverity(value)
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Text(label).lineLimit(1).help(label)
+        let fraction = value.isFinite ? min(100, max(0, value)) / 100 : 0
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(label).font(Typography.Token.dense.font).lineLimit(1).truncationMode(.middle).help(label)
                 Spacer(minLength: 4)
                 if let detail {
-                    Text(detail).foregroundStyle(colors.muted).lineLimit(1).help(detail)
+                    Text(detail).monospacedDigit().foregroundStyle(colors.muted).lineLimit(1).help(detail)
                 }
-                reading(value, digits: 1)
+                Text(percentText(value, digits: 1))
+                    .font(Typography.Token.bodyMedium.font)
+                    .monospacedDigit()
+                    .foregroundStyle(color(severity))
+                    .fixedSize()
             }
-            ProgressView(value: value.isFinite ? min(100, max(0, value)) : 0, total: 100)
-                .controlSize(.small)
-                .tint(severity == .normal ? primary : color(severity))
-                .accessibilityLabel(label)
+            GeometryReader { geometry in
+                Capsule().fill(colors.increaseContrast ? colors.hairline : colors.foreground.opacity(0.10))
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(severity == .normal ? primary : color(severity))
+                            .frame(width: geometry.size.width * fraction)
+                    }
+            }
+            .frame(height: 4)
+            .accessibilityHidden(true)
         }
+        .accessibilityElement(children: .combine)
     }
 
     private func reading(_ value: Double, digits: Int = 0) -> Text {
@@ -435,6 +476,19 @@ struct SystemMonitor: View {
         guard let value, value.isFinite else { return "—" }
         let bytes = value >= Double(Int64.max) ? Int64.max : Int64(max(0, value))
         return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .binary) + "/s"
+    }
+}
+
+private extension MonitorPanel {
+    var symbol: String {
+        switch self {
+        case .overview: "waveform.path.ecg"
+        case .processes: "list.bullet"
+        case .disk: "internaldrive"
+        case .gpu: "cpu"
+        case .network: "network"
+        case .latency: "timer"
+        }
     }
 }
 

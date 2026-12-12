@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SKDNative
 
@@ -217,6 +218,69 @@ func logMonitoringAgainstFixture() async throws {
     let pane = try unwrap(workspace.activePane, "Missing log monitor pane")
     let session = try unwrap(pane.sshSession, "Missing log monitor SSH transport")
     let model = pane.logMonitor
+    // BEGIN RIGHT PANEL CAPTURES
+    do {
+        let window = WorkspaceWindow(contentRect: CGRect(x: 0, y: 0, width: 1240, height: 600),
+                                     styleMask: [.borderless], backing: .buffered, defer: false)
+        workspace.appearance.palette = .cupertino
+        workspace.settings.terminalThemeId = "tokyo-night"
+        workspace.appearance.attach(to: window)
+        workspace.settings.enableNotifications = false
+        workspace.rightPanelTab = .logs
+        workspace.settings.rightPanelWidth = 308
+        workspace.rightPanelVisible = true
+        window.workspace = workspace
+        window.installContent(WorkspaceChrome(workspace: workspace))
+        let content = try unwrap(window.contentView, "Missing test window")
+        func capture(_ tag: String, width: CGFloat = 308, wait: Int = 500) async throws {
+            workspace.settings.rightPanelWidth = width
+            for _ in 0 ..< wait / 25 {
+                content.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            let rect = CGRect(x: content.bounds.maxX - width, y: 0, width: width, height: content.bounds.height)
+            let rep = try unwrap(content.bitmapImageRepForCachingDisplay(in: rect), "Missing bitmap")
+            content.cacheDisplay(in: rect, to: rep)
+            try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "/private/tmp/skd-panel-\(tag).png"))
+        }
+        try await capture("sources", wait: 1400)
+        workspace.settings.monitorPanels = [.overview, .processes, .gpu, .network]
+        workspace.rightPanelTab = .monitor
+        try await capture("multiple", width: 240, wait: 2400)
+        workspace.settings.monitorPanels = [.overview, .network, .latency]
+        try await capture("overview", wait: 3800)
+        try await capture("compact", width: 240)
+        workspace.rightPanelTab = .logs
+        let demo = tools.appending(path: "gateway.log")
+        try """
+        15:36:09 INFO gateway started
+        15:36:09 INFO listening on port 8080
+        15:36:11 DEBUG cache ready
+        15:36:12 INFO GET /status 200
+        15:36:17 WARN slow response (840 ms)
+        15:36:18 INFO GET /health 200
+        15:36:21 ERROR upstream timeout
+        15:36:22 INFO retry succeeded
+        15:36:25 DEBUG worker connected
+        15:36:27 INFO GET /status 200
+        """.write(to: demo, atomically: true, encoding: .utf8)
+        model.openFile(demo.path)
+        try await capture("logs")
+        model.liveTail = true
+        model.lineCount = 1000
+        model.refreshSeconds = 10
+        try await capture("smalllogs", width: 240)
+        workspace.appearance.theme = .light
+        model.levels = [.warn, .error]
+        try await capture("filtered", width: 240)
+        workspace.rightPanelVisible = false
+        try await Task.sleep(for: .milliseconds(100))
+        model.liveTail = false
+        model.lineCount = 200
+        model.refreshSeconds = 3
+        model.levels = []
+    }
+    // END RIGHT PANEL CAPTURES
     let sftp = try await SftpSession(connectionId: "log-fixture", ssh: session)
     await workspace.fileBrowser.attach(sftp, path: tools.path)
     let selected = try unwrap(workspace.fileBrowser.entries.first { $0.name == file.lastPathComponent },
