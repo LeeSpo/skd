@@ -1,15 +1,6 @@
 {
-  "originHash" : "a6de553158eeb649b49d633325fc0fc5b9fccd6af3878ea6cbc9d50ca4242ddb",
+  "originHash" : "12aef224e34f15a0c33388a27214278dbb5cd9d9c74dec274b05e0c137832c66",
   "pins" : [
-    {
-      "identity" : "codeeditlanguages",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/CodeEditApp/CodeEditLanguages.git",
-      "state" : {
-        "revision" : "331d5dbc5fc8513be5848fce8a2a312908f36a11",
-        "version" : "0.1.20"
-      }
-    },
     {
       "identity" : "codeeditsourceeditor",
       "kind" : "remoteSourceControl",

@@ -76,6 +76,9 @@ swift_args=(--package-path "$native_dir" --disable-sandbox --disable-automatic-r
 if "$clt"; then
     swift_args+=(-Xswiftc -DSKD_CODEEDIT_CLT)
 fi
+if [[ "$mode" == --release ]]; then
+    swift_args+=(-Xlinker -dead_strip)
+fi
 if [[ "$mode" == --test ]]; then
     swift build "${swift_args[@]}" --product SKDNativeChecks
     bin_dir="$(swift build "${swift_args[@]}" --show-bin-path)"
@@ -113,6 +116,7 @@ if [[ "$mode" == --release ]]; then
     plutil -replace CFBundleName -string skd "$app/Contents/Info.plist"
     plutil -replace CFBundleShortVersionString -string "$bundle_version" "$app/Contents/Info.plist"
     plutil -replace CFBundleVersion -string "$bundle_version" "$app/Contents/Info.plist"
+    strip -S -x "$app/Contents/MacOS/SKDNative"
 fi
 if [[ -n "${SKD_MACOS_SIGN_IDENTITY:-}" ]]; then
     codesign --force --sign "$SKD_MACOS_SIGN_IDENTITY" "$app"

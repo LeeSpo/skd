@@ -28,14 +28,17 @@ package struct CodeEditor: View {
     @Binding private var text: String
     @Binding private var findVisible: Bool
     @State private var state = SourceEditorState()
+    @State private var highlightProvider: TextMateHighlightProvider?
     private let language: CodeLanguage
     private let options: EditorOptions
     private let editable: Bool
 
     package init(text: Binding<String>, filename: String, options: EditorOptions, editable: Bool,
-                 findVisible: Binding<Bool>) {
+                 findVisible: Binding<Bool>,
+                 makeTextMateSession: (@Sendable () -> any TextMateDocumentSession)? = nil) {
         _text = text
         _findVisible = findVisible
+        _highlightProvider = State(initialValue: makeTextMateSession.map { TextMateHighlightProvider(makeSession: $0) })
         language = .detectLanguageFrom(url: URL(fileURLWithPath: filename),
                                        prefixBuffer: String(text.wrappedValue.prefix(512)))
         self.options = options
@@ -53,7 +56,8 @@ package struct CodeEditor: View {
                         behavior: .init(isEditable: editable, indentOption: .spaces(count: options.tabSize)),
                         peripherals: .init(showGutter: options.lineNumbers, showMinimap: false,
                                            showFoldingRibbon: options.foldGutter)),
-                     state: $state)
+                     state: $state,
+                     highlightProviders: highlightProvider.map { [$0] })
         .preferredColorScheme(options.theme == .oneDark ? .dark : .light)
         .onChange(of: findVisible, initial: true) { _, visible in state.findPanelVisible = visible }
         .onChange(of: state.findPanelVisible) { _, visible in
@@ -71,9 +75,10 @@ package struct CodeEditor: View {
         let symbol = EditorTheme.Attribute(color: dark ? color(0x61afef) : color(0x0550ae))
         let muted = EditorTheme.Attribute(color: dark ? color(0x828997) : color(0x57606a))
         return EditorTheme(text: text, insertionPoint: foreground, invisibles: muted,
-                           background: dark ? color(0x282c34) : .white,
+                           background: dark ? color(0x282c34) : color(0xffffff),
                            lineHighlight: options.highlightActiveLine
-                               ? (dark ? color(0x2f333d) : color(0xf6f8fa)) : .clear,
+                               ? (dark ? color(0x2f333d) : color(0xf6f8fa))
+                               : color(0x000000).withAlphaComponent(0),
                            selection: dark ? color(0x3e526e) : color(0xb6d7fe),
                            keywords: accent, commands: symbol, types: type, attributes: type,
                            variables: symbol, values: type, numbers: accent, strings: literal,

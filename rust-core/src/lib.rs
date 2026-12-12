@@ -16,4 +16,5 @@ mod sftp_client;
 mod sftp_transfer;
 mod shell_integration;
 mod ssh;
+mod textmate;
 mod transfer_queue;

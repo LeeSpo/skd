@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SKDCodeEditor
 import SKDNative
 
 @MainActor
@@ -107,7 +109,28 @@ func remoteEditorAgainstFixture() async throws {
     try expect(AppSettings(directory: directory).editorOptions == settings.editorOptions,
                "Remote editor preferences did not round-trip")
 
-    for document in [readOnly, editor, image, opaque] { document.close() }
+    let tm = RemoteTextMateSession(filename: "deploy.sh")
+    tm.setText("# deploy 😀\necho \"ok\"\n")
+    try expect(tm.syntaxName.contains("Shell"), "Unexpected TextMate syntax: \(tm.syntaxName)")
+    let initialTokens = tm.queryHighlights(location: 0, length: 64)
+    try expect(initialTokens.contains(where: { $0.kind == .comment })
+               && initialTokens.contains(where: { $0.kind == .string }),
+               "TextMate highlighter did not produce comment and string tokens")
+    _ = tm.applyEdit(location: 0, oldLength: 0, newText: "# ")
+    let editedTokens = tm.queryHighlights(location: 0, length: 64)
+    try expect(editedTokens.contains(where: { $0.kind == .string }),
+               "Incremental TextMate edit dropped string token")
+
+    let script = directory.appending(path: "deploy.sh")
+    try Data("#!/usr/bin/env bash\necho \"hello\"\n".utf8).write(to: script)
+    let scriptModel = try await model(script, mode: .preview)
+    await scriptModel.load()
+    let editorWindow = RemoteEditorWindow(model: scriptModel, settings: settings)
+    editorWindow.layoutIfNeeded()
+    try await Task.sleep(for: .milliseconds(150))
+    editorWindow.close()
+
+    for document in [readOnly, editor, image, opaque, scriptModel] { document.close() }
     await browser.close()
     await session.close()
 }

@@ -33,12 +33,12 @@ final class RemoteEditorWindows {
 }
 
 @MainActor
-final class RemoteEditorWindow: NSWindow, NSWindowDelegate {
-    let model: RemoteFileEditorModel
+package final class RemoteEditorWindow: NSWindow, NSWindowDelegate {
+    package let model: RemoteFileEditorModel
     var onClose: (() -> Void)?
     private var confirming = false
 
-    init(model: RemoteFileEditorModel, settings: AppSettings) {
+    package init(model: RemoteFileEditorModel, settings: AppSettings) {
         self.model = model
         super.init(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
                    styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -55,7 +55,7 @@ final class RemoteEditorWindow: NSWindow, NSWindowDelegate {
 
     func save() { Task { await model.save() } }
 
-    func windowShouldClose(_ sender: NSWindow) -> Bool {
+    package func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard !model.isSaving, !confirming else { return false }
         guard model.isDirty else { return true }
 
@@ -82,7 +82,7 @@ final class RemoteEditorWindow: NSWindow, NSWindowDelegate {
         return false
     }
 
-    func windowWillClose(_ notification: Notification) {
+    package func windowWillClose(_ notification: Notification) {
         model.close()
         onClose?()
     }
@@ -103,6 +103,67 @@ final class RemoteEditorWindow: NSWindow, NSWindowDelegate {
             guard let self else { return }
             self.confirming = false
             if choice == .alertSecondButtonReturn { Task { await self.model.load(discardChanges: true) } }
+        }
+    }
+}
+
+private extension NativeTextMateCapture {
+    var tokenKind: TextMateTokenKind {
+        switch self {
+        case .include: .include
+        case .keyword: .keyword
+        case .boolean: .boolean
+        case .repeat: .repeat
+        case .conditional: .conditional
+        case .tag: .tag
+        case .comment: .comment
+        case .variable: .variable
+        case .property: .property
+        case .function: .function
+        case .number: .number
+        case .string: .string
+        case .type: .type
+        case .parameter: .parameter
+        case .typeAlternate: .typeAlternate
+        case .variableBuiltin: .variableBuiltin
+        case .keywordReturn: .keywordReturn
+        case .keywordFunction: .keywordFunction
+        }
+    }
+}
+
+package final class RemoteTextMateSession: TextMateDocumentSession, @unchecked Sendable {
+    private let document: NativeTextMateDocument
+
+    package init(filename: String, text: String = "") {
+        self.document = NativeTextMateDocument(filename: filename, text: text)
+    }
+
+    package var syntaxName: String { document.syntaxName() }
+
+    package func setText(_ text: String) {
+        document.setText(text: text)
+    }
+
+    package func applyEdit(location: Int, oldLength: Int, newText: String) -> NSRange {
+        let range = document.applyEdit(
+            location: UInt64(max(0, location)),
+            oldLength: UInt64(max(0, oldLength)),
+            newText: newText
+        )
+        return NSRange(location: Int(range.location), length: Int(range.length))
+    }
+
+    package func queryHighlights(location: Int, length: Int) -> [TextMateHighlightToken] {
+        document.queryHighlights(
+            location: UInt64(max(0, location)),
+            length: UInt64(max(0, length))
+        ).map {
+            TextMateHighlightToken(
+                location: Int($0.location),
+                length: Int($0.length),
+                kind: $0.capture.tokenKind
+            )
         }
     }
 }
@@ -166,8 +227,10 @@ private struct RemoteFileEditor: View {
     @ViewBuilder
     private var content: some View {
         if model.kind == .text && model.hasText {
-            CodeEditor(text: $model.text, filename: model.entry.name, options: settings.editorOptions,
-                       editable: model.mode == .edit && !model.isLoading, findVisible: $model.findVisible)
+            let filename = model.entry.name
+            CodeEditor(text: $model.text, filename: filename, options: settings.editorOptions,
+                       editable: model.mode == .edit && !model.isLoading, findVisible: $model.findVisible,
+                       makeTextMateSession: { RemoteTextMateSession(filename: filename) })
                 .id(model.loadRevision)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if model.isLoading {
