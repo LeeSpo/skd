@@ -4,7 +4,7 @@ import SwiftUI
 /// The same capsule heads the collapsed drawer, the file list and Compose.
 @MainActor
 struct BottomPanelBar: View {
-    static let height: CGFloat = 42
+    static let height: CGFloat = 46
     let workspace: Workspace
     let colors: ChromeColors
     let width: CGFloat
@@ -43,9 +43,8 @@ struct BottomPanelBar: View {
             .accessibilityLabel(toggleTitle)
             .help(toggleTitle)
         }
-        .padding(.leading, 14)
+        .padding(.leading, WorkspaceMetrics.contentInset)
         .padding(.trailing, 12)
-        .padding(.bottom, expanded ? 0 : 8)
         .frame(height: Self.height)
     }
 

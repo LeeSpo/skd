@@ -433,6 +433,7 @@ func workspacePanelsKeepIndependentPreferences() throws {
 @MainActor
 func workspaceBottomPanelResizesBelowTerminal() async throws {
     let available: CGFloat = 746
+    let shortcutHeight: CGFloat = 32 + 2 * 7
     let sizing = BottomPanelSizing(available: available, savedSize: 30)
     try expect(abs(sizing.height() - 223.8) < 0.01, "Opening the panel must use its saved percentage")
     try expect(abs(sizing.height(translation: -60) - 283.8) < 0.01, "Dragging up must enlarge the bottom panel")
@@ -493,17 +494,17 @@ func workspaceBottomPanelResizesBelowTerminal() async throws {
         try expect(workspace.bottomPanelVisible, "The divider must stay visible until the mouse is released")
         try expect(workspace.settings.bottomPanelSize == initialPercent, "The height must be saved on release")
         handle.mouseUp(with: try event(.leftMouseUp, at: end))
-        try await expectTerminalFrame(bottom: closes ? 42 : draggedBottom)
+        try await expectTerminalFrame(bottom: closes ? shortcutHeight : draggedBottom)
         try expect(window.frame == initialWindowFrame, "Dragging the divider should leave the window frame in place")
     }
 
     try expect(workspace.showsPanelShortcuts && !workspace.showsBottomPanel,
                "A new terminal should expose only the compact shortcuts")
-    try await expectTerminalFrame(bottom: 42)
+    try await expectTerminalFrame(bottom: shortcutHeight)
     workspace.zenMode = true
     try await expectTerminalFrame(bottom: 0)
     workspace.zenMode = false
-    try await expectTerminalFrame(bottom: 42)
+    try await expectTerminalFrame(bottom: shortcutHeight)
     workspace.bottomPanelVisible = true
     let initialHeight = sizing.height()
     try await expectTerminalFrame(bottom: initialHeight)
@@ -600,7 +601,7 @@ func workspaceFileToolbarAdaptsToWidth() async throws {
         return nil
     }
 
-    // The shared column header sits above the scrolling list, below the 42 pt tabs.
+    // The shared column header sits below the tabs and any wrapped file controls.
     func expectBar(height: CGFloat) async throws {
         var actual: CGFloat?
         let deadline = ContinuousClock.now + .seconds(3)
@@ -618,12 +619,12 @@ func workspaceFileToolbarAdaptsToWidth() async throws {
         throw TestFailure(message: "Expected a \(height) pt file toolbar, measured \(String(describing: actual))")
     }
 
-    try await expectBar(height: 42 + 28)
+    try await expectBar(height: 46 + 28)
     let pane = workspace.activePane
     workspace.rightPanelVisible = true
-    try await expectBar(height: 42 + 32 + 28)
+    try await expectBar(height: 46 + 32 + 28)
     workspace.rightPanelVisible = false
-    try await expectBar(height: 42 + 28)
+    try await expectBar(height: 46 + 28)
     try expect(workspace.activePane === pane, "Adapting file controls must preserve the terminal")
 }
 
@@ -697,8 +698,9 @@ func workspaceSidebarResizesAndPersists() async throws {
     let contentEdge = workspace.container.convert(workspace.container.bounds, to: content).minX
     try expect(abs(contentEdge - initialWidth) < 1,
                "The divider must not take layout width away from the workspace")
-    try expect(divider(at: -6)?.identifier?.rawValue == "skd-sidebar-divider",
-               "The hit area must cover the sidebar's last 8pt, without reaching into the terminal")
+    try expect(divider(at: -7)?.identifier?.rawValue == "skd-sidebar-divider" &&
+               divider(at: -9)?.identifier?.rawValue != "skd-sidebar-divider",
+               "The resize target must stay inside the 8pt gap beside the sidebar card")
     try expect(divider(at: 2)?.identifier?.rawValue != "skd-sidebar-divider",
                "The hit area must not take presses from the terminal's left edge")
     try await dragDivider(by: 60, to: initialWidth + 60)

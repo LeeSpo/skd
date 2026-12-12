@@ -3,7 +3,8 @@ import SwiftUI
 
 enum WorkspaceMetrics {
     static let toolbarHeight: CGFloat = 54
-    static let sidebarInset: CGFloat = 7
+    static let sidebarInset: CGFloat = 8
+    static let contentInset: CGFloat = 16
 }
 
 /// Glass is reserved for navigation and grouped controls. On older systems
@@ -72,10 +73,19 @@ package struct WorkspaceChrome: View {
                                       onNewConnection: { workspace.newConnection() },
                                       onNewLocalTerminal: { workspace.openLocalTerminal() },
                                       onToggleSidebar: { workspace.sidebarVisible = false })
-                        .padding([.vertical, .leading], WorkspaceMetrics.sidebarInset)
+                        .padding(WorkspaceMetrics.sidebarInset)
                         .frame(width: sidebarWidth)
-                        // Keep the terminal's tint out of the Graphite sidebar material.
-                        .background(colors.graphiteDark && colors.usesMaterial ? Color.clear : tint)
+                        .background {
+                            // Continue the toolbar tint around the card, keeping Graphite glass clear underneath.
+                            tint.overlay {
+                                if colors.graphiteDark && colors.usesMaterial {
+                                    ConnectionSidebar.shape
+                                        .padding(WorkspaceMetrics.sidebarInset)
+                                        .blendMode(.destinationOut)
+                                }
+                            }
+                            .compositingGroup()
+                        }
                 }
                 VStack(spacing: 0) {
                     toolbar(colors).background(tint)
@@ -228,7 +238,6 @@ package struct WorkspaceChrome: View {
                         ChromeIcon.newTab.view(size: 14)
                     }
                     .buttonStyle(ChromeButtonStyle(colors: colors, box: 28, selected: newTabMenuOpen))
-                    .padding(.horizontal, 4)
                     .accessibilityLabel("Open New Tab")
                     .help("Open New Tab")
                     .popover(isPresented: $newTabMenuOpen, arrowEdge: .bottom) {
@@ -237,7 +246,7 @@ package struct WorkspaceChrome: View {
                 } else {
                     Text("Workspace")
                         .font(Typography.Token.bodySemibold.font)
-                        .padding(.leading, 4)
+                        .padding(.leading, PageCapsule.inset)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -265,7 +274,7 @@ package struct WorkspaceChrome: View {
             .modifier(WorkspaceGlass(colors: colors, shape: Capsule()))
         }
         .padding(.trailing, 12)
-        .padding(.leading, showsSidebar ? 6 : 92)
+        .padding(.leading, showsSidebar ? WorkspaceMetrics.contentInset - PageCapsule.inset : 92)
         .frame(height: WorkspaceMetrics.toolbarHeight)
         .overlay(alignment: .bottom) {
             if colors.increaseContrast { Rectangle().fill(colors.hairline).frame(height: 1) }

@@ -56,8 +56,10 @@ package struct ConnectionSidebar: View {
         }
     }
 
-    /// `min-h-7` in the original; every row is exactly this tall.
+    static let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
     private static let rowHeight: CGFloat = 28
+    private static let controlInset: CGFloat = 10
+    private static let rowInset: CGFloat = WorkspaceMetrics.contentInset - controlInset
 
     // MARK: - Inputs
 
@@ -118,8 +120,8 @@ package struct ConnectionSidebar: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .font(Typography.Token.body.font)
         .foregroundStyle(colors.foreground)
-        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .modifier(WorkspaceGlass(colors: colors, shape: RoundedRectangle(cornerRadius: 13, style: .continuous)))
+        .clipShape(Self.shape)
+        .modifier(WorkspaceGlass(colors: colors, shape: Self.shape))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Connections")
         .alert(dialogTitle, isPresented: dialogPresented, presenting: folderDialog) { dialog in
@@ -159,14 +161,16 @@ package struct ConnectionSidebar: View {
                 }
             }
         }
-        .padding(.leading, 18)
-        .padding(.trailing, 10)
+        .padding(.leading, WorkspaceMetrics.contentInset)
+        .padding(.trailing, Self.controlInset)
         .frame(height: 30)
     }
 
     private var searchRow: some View {
         HStack(spacing: 8) {
-            ChromeIcon.search.view(size: 14).foregroundStyle(colors.muted)
+            ChromeIcon.search.view(size: 14)
+                .frame(width: 16)
+                .foregroundStyle(colors.muted)
             ZStack(alignment: .leading) {
                 if search.isEmpty {
                     Text("Search connections")
@@ -188,8 +192,8 @@ package struct ConnectionSidebar: View {
                 iconButton("Clear Search", .close, size: 12, box: 18) { search = "" }
             }
         }
-        .padding(.horizontal, 10)
-        .frame(height: 26)
+        .padding(.horizontal, Self.rowInset)
+        .frame(height: Self.rowHeight)
         .background(colors.foreground.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
         .overlay {
             if searchFocused {
@@ -197,7 +201,7 @@ package struct ConnectionSidebar: View {
                     .allowsHitTesting(false)
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, Self.controlInset)
         .padding(.top, 8)
     }
 
@@ -212,14 +216,14 @@ package struct ConnectionSidebar: View {
             .font(Typography.Token.body.font)
             .foregroundStyle(colors.foreground)
             .frame(maxWidth: .infinity, minHeight: Self.rowHeight, alignment: .leading)
-            .padding(.horizontal, 8)
+            .padding(.horizontal, Self.rowInset)
             .contentShape(Rectangle())
         }
         .buttonStyle(SidebarGhostButtonStyle(colors: colors))
         .help("New Local Terminal")
-        .padding(.horizontal, 12)
+        .padding(.horizontal, Self.controlInset)
         .padding(.top, 8)
-        .padding(.bottom, 14)
+        .padding(.bottom, 10)
     }
 
     private var quickConnectMenu: some View {
@@ -277,7 +281,7 @@ package struct ConnectionSidebar: View {
                         rowView(row)
                     }
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, Self.controlInset)
                 .padding(.bottom, 4)
             }
         }
@@ -316,7 +320,7 @@ package struct ConnectionSidebar: View {
             .buttonStyle(SidebarOutlineButtonStyle(colors: colors))
         }
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, Self.controlInset)
         .padding(.vertical, 32)
     }
 
@@ -330,7 +334,7 @@ package struct ConnectionSidebar: View {
                 .padding(.top, 8)
         }
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, Self.controlInset)
         .padding(.vertical, 32)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("No matching connections")
@@ -369,8 +373,8 @@ package struct ConnectionSidebar: View {
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.leading, leading + (row.isFolder ? 22 : 8))
-                .padding(.trailing, 8)
+                .padding(.leading, leading + (row.isFolder ? 22 : Self.rowInset))
+                .padding(.trailing, Self.rowInset)
                 .frame(height: Self.rowHeight)
                 .contentShape(Rectangle())
             }

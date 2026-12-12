@@ -99,7 +99,7 @@ private final class TerminalViewportView: NSView {
 
     override func layout() {
         super.layout()
-        let insetX = min(16, bounds.width / 4)
+        let insetX = min(WorkspaceMetrics.contentInset, bounds.width / 4)
         let insetY = min(12, bounds.height / 4)
         let terminalFrame = bounds.insetBy(dx: insetX, dy: insetY)
         if terminal.frame != terminalFrame {

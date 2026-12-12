@@ -7,7 +7,7 @@ struct PageCapsule: View {
     static let height: CGFloat = 28
     private static let iconSize: CGFloat = 14
     private static let gap: CGFloat = 6
-    private static let inset: CGFloat = 10
+    static let inset: CGFloat = 10
     private static let statusSize: CGFloat = 8
 
     let workspace: Workspace
