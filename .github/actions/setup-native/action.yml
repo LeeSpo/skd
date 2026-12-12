@@ -1,0 +1,70 @@
+name: Setup Native macOS Toolchain
+description: Verify pinned Xcode, install Bun and Rust, and restore Rust and SwiftPM caches.
+
+inputs:
+  cache-scope:
+    description: Scope label used to isolate SwiftPM caches (e.g. checks, release-arm64)
+    required: true
+  rust-shared-key:
+    description: Shared key passed to swatinem/rust-cache
+    required: true
+  rust-components:
+    description: Optional comma-separated rustup components
+    required: false
+    default: ""
+  xcode-path:
+    description: Pinned Xcode developer directory
+    required: false
+    default: /Applications/Xcode_26.2.app/Contents/Developer
+
+runs:
+  using: composite
+  steps:
+    - name: Verify Xcode toolchain
+      id: xcode
+      shell: bash
+      env:
+        PINNED_DEVELOPER_DIR: ${{ inputs.xcode-path }}
+      run: |
+        set -euo pipefail
+        if [[ ! -d "$PINNED_DEVELOPER_DIR" ]]; then
+          echo "::error::DEVELOPER_DIR '$PINNED_DEVELOPER_DIR' is missing on ${{ runner.os }} ${{ runner.arch }}; update the pinned Xcode path."
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          exit 1
+        fi
+        export DEVELOPER_DIR="$PINNED_DEVELOPER_DIR"
+        xcode_version="$(xcodebuild -version)"
+        echo "$xcode_version"
+        echo "version=${xcode_version//[[:space:]]/}" >> "$GITHUB_OUTPUT"
+        {
+          echo "DEVELOPER_DIR=$PINNED_DEVELOPER_DIR"
+          echo "DISABLE_SWIFTLINT=1"
+        } >> "$GITHUB_ENV"
+
+    - name: Setup Bun
+      uses: oven-sh/setup-bun@v2
+
+    - name: Setup Rust
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        components: ${{ inputs.rust-components }}
+
+    - name: Rust cache
+      uses: swatinem/rust-cache@v2
+      with:
+        workspaces: rust-core -> ../native-macos/.build/rust
+        shared-key: ${{ inputs.rust-shared-key }}
+
+    - name: SwiftPM cache
+      uses: actions/cache@v6
+      with:
+        path: |
+          native-macos/.build
+          !native-macos/.build/rust
+          !native-macos/.build/distribution
+          !native-macos/.build/ModuleCache
+          !native-macos/.build/bindings
+          !native-macos/.build/openssh-smoke.*
+        key: spm-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-scope }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('native-macos/Package.resolved') }}
+        restore-keys: |
+          spm-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-scope }}-${{ steps.xcode.outputs.version }}-

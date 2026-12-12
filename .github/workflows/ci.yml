@@ -13,23 +13,10 @@ permissions:
   contents: read
 
 jobs:
-  native:
-    name: Native (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-            asset_suffix: aarch64
-          - runner: macos-15-intel
-            arch: x86_64
-            asset_suffix: x64
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
-      DISABLE_SWIFTLINT: '1'
+  checks:
+    name: Native checks
+    runs-on: macos-15
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
@@ -37,32 +24,17 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
+      - name: Setup native toolchain
+        uses: ./.github/actions/setup-native
         with:
-          workspaces: rust-core -> ../native-macos/.build/rust
+          cache-scope: checks
+          rust-shared-key: checks
 
       - name: Verify version metadata
         run: bun scripts/check-version.mjs
 
       - name: Swift integration checks
         run: ./native-macos/build.sh --test
-
-      - name: Build and verify release DMG
-        env:
-          ARCH: ${{ matrix.arch }}
-          ASSET_SUFFIX: ${{ matrix.asset_suffix }}
-        run: |
-          set -euo pipefail
-          version="$(bun scripts/check-version.mjs --print)"
-          ./native-macos/build.sh --release
-          bash scripts/verify-dmg.sh "native-macos/.build/distribution/skd_${version}_${ASSET_SUFFIX}.dmg" "$version" "$ARCH"
 
   rust:
     name: Rust

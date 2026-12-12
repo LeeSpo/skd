@@ -40,12 +40,12 @@ fi
 if [[ ! -f "$symbols_manifest" || ! -d "$editor_sources" ]]; then
     swift package --package-path "$native_dir" --disable-automatic-resolution resolve
 fi
+# CodeEditSymbols 0.2.3 ships no resource declaration, so SwiftPM generates no
+# Bundle.module on any toolchain until the asset catalog is declared.
+if ! grep -Fq "$symbols_copy" "$symbols_manifest"; then
+    sed -i '' 's/dependencies: \[\]$/dependencies: [], resources: [.copy("Symbols.xcassets")]/' "$symbols_manifest"
+fi
 if "$clt"; then
-    # CodeEditSymbols 0.2.3 relies on Xcode to find Symbols.xcassets. In a
-    # CLT checkout, declare it explicitly so SwiftPM generates Bundle.module.
-    if ! grep -Fq "$symbols_copy" "$symbols_manifest"; then
-        sed -i '' 's/dependencies: \[\]$/dependencies: [], resources: [.copy("Symbols.xcassets")]/' "$symbols_manifest"
-    fi
     # The pinned editor's #Preview blocks are at the ends of their files.
     # CLT does not provide the Xcode-only PreviewsMacros plugin.
     while IFS= read -r -d '' source; do
@@ -56,8 +56,6 @@ if "$clt"; then
             mv "$source.skd-tmp" "$source"
         fi
     done < <(find "$editor_sources" -type f -name '*.swift' -print0)
-elif [[ -f "$symbols_manifest" ]] && grep -Fq "$symbols_copy" "$symbols_manifest"; then
-    sed -i '' 's/, resources: \[\.copy("Symbols.xcassets")\]$//' "$symbols_manifest"
 fi
 
 cargo "${cargo_args[@]}"

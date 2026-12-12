@@ -53,14 +53,55 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Resolved tag=$TAG version=$VERSION"
 
+  verify:
+    name: Verify tests and lint
+    needs: resolve
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.resolve.outputs.tag }}
+          persist-credentials: false
+
+      - name: Setup native toolchain
+        uses: ./.github/actions/setup-native
+        with:
+          cache-scope: release-verify
+          rust-shared-key: release-verify
+          rust-components: clippy, rustfmt
+
+      - name: Validate version matches tag
+        env:
+          EXPECTED_VERSION: ${{ needs.resolve.outputs.version }}
+        run: bun scripts/check-version.mjs "$EXPECTED_VERSION"
+
+      - name: Swift integration checks
+        run: ./native-macos/build.sh --test
+
+      - name: Cargo test
+        working-directory: rust-core
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/native-macos/.build/rust
+        run: cargo test --locked --features native-bindgen
+
+      - name: Clippy
+        working-directory: rust-core
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/native-macos/.build/rust
+        run: cargo clippy --locked --all-targets --features native-bindgen -- -D warnings
+
+      - name: Format check
+        working-directory: rust-core
+        run: cargo fmt --check
+
   build:
     name: Build ${{ matrix.name }}
     needs: resolve
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
-      DISABLE_SWIFTLINT: '1'
     strategy:
       fail-fast: false
       matrix:
@@ -81,22 +122,16 @@ jobs:
           ref: ${{ needs.resolve.outputs.tag }}
           persist-credentials: false
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+      - name: Setup native toolchain
+        uses: ./.github/actions/setup-native
+        with:
+          cache-scope: release-${{ matrix.arch }}
+          rust-shared-key: release-${{ matrix.arch }}
 
       - name: Validate version matches tag
         env:
           EXPECTED_VERSION: ${{ needs.resolve.outputs.version }}
         run: bun scripts/check-version.mjs "$EXPECTED_VERSION"
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: rust-core -> ../native-macos/.build/rust
-          shared-key: release-${{ matrix.arch }}
 
       - name: Build and verify release DMG
         env:
@@ -120,7 +155,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [resolve, build]
+    needs: [resolve, verify, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
