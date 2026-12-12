@@ -77,7 +77,7 @@ On an initial launch with a new Swift connection library, skd imports connection
 
 - Connection profiles and layout preferences stay on the local machine. Secret fields are kept separately in the macOS Keychain rather than exported with connection profiles.
 - skd maintains its own application-specific `known_hosts` store; it does not use `~/.ssh/known_hosts`. Verify a new host fingerprint through an independent channel before trusting it.
-- Deleting a local file or folder from skd permanently removes it after confirmation. Use Finder’s Move to Trash command when you need to be able to restore it.
+- Deleting a local file or folder from skd moves it to the Trash after confirmation, so you can restore it from Finder.
 - skd is not a replacement for a managed credential vault, endpoint security controls, or an audited enterprise SSH solution. Review the code and release checksums before using it with sensitive infrastructure.
 - Never include passwords, private keys, passphrases, hostnames, or other secrets in GitHub issues or pull requests.
 

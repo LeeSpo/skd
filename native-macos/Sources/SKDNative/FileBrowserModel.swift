@@ -58,6 +58,8 @@ package final class FileBrowserModel {
 
     package var capabilities: AdapterCapabilities { adapter?.capabilities ?? AdapterCapabilities() }
     package var isAttached: Bool { adapter != nil }
+    /// Local entries go to the Trash; a server has none, so it deletes outright.
+    package var movesToTrash: Bool { adapter is LocalSession }
     package var canGoBack: Bool { historyIndex > 0 }
     package var canGoForward: Bool { historyIndex < history.count - 1 }
     package var isRootPath: Bool { currentPath == "/" }
@@ -365,10 +367,15 @@ package final class FileBrowserModel {
     /// whatever failed selected so it can be retried.
     package func delete(_ targets: [RemoteEntry]) async {
         guard let adapter, !targets.isEmpty else { return }
+        let local = adapter as? LocalSession
         var failures: [String] = []
         for entry in targets {
             do {
-                try await adapter.delete(entry.path, isDirectory: entry.isDirectory)
+                if let local {
+                    try await local.moveToTrash(entry.path)
+                } else {
+                    try await adapter.delete(entry.path, isDirectory: entry.isDirectory)
+                }
             } catch {
                 failures.append(entry.name)
             }
@@ -378,11 +385,13 @@ package final class FileBrowserModel {
         selection = Set(targets.filter { failures.contains($0.name) }.map(\.path))
             .intersection(surviving)
         selectionAnchor = nil
-        let deleted = targets.count - failures.count
+        let done = targets.count - failures.count
         if failures.isEmpty {
-            message = "Deleted \(deleted) item(s)"
+            message = local == nil ? "Deleted \(done) item(s)" : "Moved \(done) item(s) to Trash"
         } else {
-            let text = "Failed to delete \(failures.count) item(s)"
+            let text = local == nil
+                ? "Failed to delete \(failures.count) item(s)"
+                : "Failed to move \(failures.count) item(s) to Trash"
             let detail = failures.prefix(3).joined(separator: "\n")
             message = text
             error = detail

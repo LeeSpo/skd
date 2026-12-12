@@ -129,7 +129,7 @@ struct FileBrowserPanel: View {
         .onKeyPress { handle($0) }
         .alert(deleteTitle, isPresented: deleteBinding, presenting: deleteTargets) { targets in
             Button("Cancel", role: .cancel) { deleteTargets = [] }
-            Button("Delete", role: .destructive) {
+            Button(model.movesToTrash ? "Move to Trash" : "Delete", role: .destructive) {
                 deleteTargets = []
                 Task { await model.delete(targets) }
             }
@@ -772,7 +772,7 @@ struct FileBrowserPanel: View {
             Button("File Info") { model.describe(entry) }
             Divider()
         }
-        Button("Delete", role: .destructive) { deleteTargets = entries }
+        Button(model.movesToTrash ? "Move to Trash" : "Delete", role: .destructive) { deleteTargets = entries }
     }
 
     private func open(_ ids: Set<String>) {
@@ -854,11 +854,26 @@ struct FileBrowserPanel: View {
     }
 
     private var deleteTitle: String {
+        if model.movesToTrash {
+            if deleteTargets.count > 1 { return "Move \(deleteTargets.count) Items to Trash?" }
+            return deleteTargets.first?.isDirectory == true ? "Move Folder to Trash?" : "Move File to Trash?"
+        }
         if deleteTargets.count > 1 { return "Delete \(deleteTargets.count) Items?" }
         return deleteTargets.first?.isDirectory == true ? "Delete Folder?" : "Delete File?"
     }
 
     private func deleteMessage(_ targets: [RemoteEntry]) -> String {
+        if model.movesToTrash {
+            var text = targets.count > 1
+                ? "Are you sure you want to move \(targets.count) selected items to the Trash?"
+                : "Are you sure you want to move \"\(targets.first?.name ?? "")\" to the Trash?"
+            if targets.contains(where: \.isDirectory) {
+                text += "\n\nWarning: This will move the folder and all its contents to the Trash."
+            }
+            return text + (targets.count > 1
+                ? "\nYou can restore them from the Trash in Finder."
+                : "\nYou can restore it from the Trash in Finder.")
+        }
         var text = targets.count > 1
             ? "Are you sure you want to delete \(targets.count) selected items?"
             : "Are you sure you want to delete \"\(targets.first?.name ?? "")\"?"

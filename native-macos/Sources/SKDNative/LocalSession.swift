@@ -69,8 +69,16 @@ package final class LocalSession: RemoteSession, FileSystemAdapter {
         try await detached { try FileManager.default.moveItem(atPath: source, toPath: destination) }
     }
 
+    /// Permanent, for directory operations; the browser's Delete trashes instead.
     package func delete(_ path: String, isDirectory: Bool) async throws {
         try await detached { try FileManager.default.removeItem(atPath: path) }
+    }
+
+    /// The browser's Delete: recoverable from Finder, and a volume without a Trash throws.
+    package func moveToTrash(_ path: String) async throws {
+        try await detached {
+            try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
+        }
     }
 
     /// Keeps the blocking `FileManager` calls off the main actor, so a slow
