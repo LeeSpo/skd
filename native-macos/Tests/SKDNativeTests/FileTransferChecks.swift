@@ -93,7 +93,17 @@ func localAdapterRoundTripsInATemporaryDirectory() async throws {
                "list returned \(listing.map(\.name).sorted())")
     let entry = try await adapter.stat(file.path)
     try expect(!entry.isDirectory && entry.size == UInt64(payload.count), "stat returned \(entry)")
-    try expect(entry.owner != nil, "The local adapter must report an owner")
+    try expect(entry.owner == NSUserName(), "Local files should show their owner's account name")
+    let link = root.appending(path: "link")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: nested)
+    let linked = try await adapter.list(root.path).first { $0.name == "link" }
+    try expect(linked?.isSymlink == true && linked?.isDirectory == false,
+               "Listing a directory symlink should leave it as a link")
+    try FileManager.default.removeItem(at: link)
+    do {
+        _ = try await adapter.stat(link.path)
+        throw TestFailure(message: "A removed link should not exist")
+    } catch RemoteSessionError.notFound {}
     try expect(entry.permissions?.count == 9, "stat returned permissions \(entry.permissions ?? "nil")")
     try expect(entry.modifiedUnix != nil, "stat must carry a Unix timestamp")
     try expect((try await adapter.readFile(file.path)) == payload, "readFile returned different bytes")

@@ -437,17 +437,35 @@ package final class LocalSession: RemoteSession, FileSystemAdapter {
     }
 
     nonisolated private static func entry(of path: String, name: String?) throws -> RemoteEntry {
-        let attributes = try FileManager.default.attributesOfItem(atPath: path)
-        let type = attributes[.type] as? FileAttributeType
+        // Foundation also fetches extended attributes, which can stall a whole
+        // listing on a single item. lstat supplies the columns without following links.
+        var info = Darwin.stat()
+        guard lstat(path, &info) == 0 else {
+            if errno == ENOENT { throw RemoteSessionError.notFound(path) }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        let type = info.st_mode & S_IFMT
         return RemoteEntry(
             path: path,
             name: name ?? RemotePath.name(of: path),
-            size: (attributes[.size] as? NSNumber)?.uint64Value ?? 0,
-            modifiedUnix: (attributes[.modificationDate] as? Date).map { Int64($0.timeIntervalSince1970) },
-            permissions: (attributes[.posixPermissions] as? NSNumber).map { Self.permissions($0.uint16Value) },
-            owner: attributes[.ownerAccountName] as? String,
-            isDirectory: type == .typeDirectory,
-            isSymlink: type == .typeSymbolicLink)
+            size: UInt64(clamping: info.st_size),
+            modifiedUnix: Int64(info.st_mtimespec.tv_sec),
+            permissions: Self.permissions(info.st_mode),
+            owner: ownerName(info.st_uid),
+            isDirectory: type == S_IFDIR,
+            isSymlink: type == S_IFLNK)
+    }
+
+    nonisolated private static func ownerName(_ uid: uid_t) -> String? {
+        if uid == getuid() { return NSUserName() }
+        var entry = passwd()
+        var result: UnsafeMutablePointer<passwd>?
+        var buffer = [CChar](repeating: 0, count: max(4096, sysconf(_SC_GETPW_R_SIZE_MAX)))
+        return buffer.withUnsafeMutableBufferPointer { bytes in
+            guard getpwuid_r(uid, &entry, bytes.baseAddress, bytes.count, &result) == 0,
+                  let name = result?.pointee.pw_name else { return nil }
+            return String(validatingCString: name)
+        }
     }
 
     nonisolated private static func entries(of path: String) throws -> [RemoteEntry] {
