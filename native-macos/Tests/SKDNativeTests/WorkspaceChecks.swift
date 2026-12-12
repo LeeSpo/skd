@@ -962,21 +962,24 @@ func workspacePanelsKeepIndependentPreferences() throws {
     try Data(#"{"bottomPanelSize":42}"#.utf8).write(to: directory.appending(path: "settings.json"))
     let workspace = Workspace(connections: ConnectionStore(directory: directory),
                               settings: AppSettings(directory: directory))
-    try expect(workspace.bottomPanelVisible && !workspace.rightPanelVisible &&
+    try expect(!workspace.bottomPanelVisible && !workspace.rightPanelVisible &&
                workspace.settings.rightPanelWidth == nil && workspace.settings.bottomPanelSize == 42,
                "Existing settings must keep the bottom size while adopting monitor defaults")
 
     workspace.bottomPanelVisible = true
     workspace.rightPanelVisible = true
-    try expect(!workspace.showsBottomPanel && !workspace.showsRightPanel,
+    try expect(!workspace.showsBottomPanel && !workspace.showsPanelShortcuts && !workspace.showsRightPanel,
                "Panels should be hidden without a terminal tab")
 
     let tab = WorkspaceTab(id: "panel-check", name: "Local", isLocal: true, host: "localhost",
                            username: "", status: .pending, pane: Pane())
     workspace.addTab(tab)
     workspace.zenMode = true
+    try expect(!workspace.showsBottomPanel && !workspace.showsPanelShortcuts && workspace.showsRightPanel,
+               "Zen should hide the drawer without interrupting monitoring")
+    workspace.zenMode = false
     try expect(workspace.showsBottomPanel && workspace.showsRightPanel,
-               "Zen mode should preserve both panels")
+               "Leaving Zen mode should restore the drawer")
     workspace.settings.rightPanelWidth = 310
     workspace.rightPanelVisible = false
     try expect(workspace.showsBottomPanel && !workspace.showsRightPanel,
@@ -997,10 +1000,10 @@ func workspacePanelsKeepIndependentPreferences() throws {
 
 @MainActor
 func workspaceBottomPanelResizesBelowTerminal() async throws {
-    let available: CGFloat = 756
+    let available: CGFloat = 746
     let sizing = BottomPanelSizing(available: available, savedSize: 30)
-    try expect(abs(sizing.height() - 226.8) < 0.01, "Opening the panel must use its saved percentage")
-    try expect(abs(sizing.height(translation: -60) - 286.8) < 0.01, "Dragging up must enlarge the bottom panel")
+    try expect(abs(sizing.height() - 223.8) < 0.01, "Opening the panel must use its saved percentage")
+    try expect(abs(sizing.height(translation: -60) - 283.8) < 0.01, "Dragging up must enlarge the bottom panel")
     try expect(sizing.height(translation: -1000) == available, "The panel must stop at the top of the workspace")
     try expect(sizing.height(translation: 1000) == 0, "The panel must collapse at the bottom of the workspace")
 
@@ -1021,11 +1024,11 @@ func workspaceBottomPanelResizesBelowTerminal() async throws {
         repeat {
             content.layoutSubtreeIfNeeded()
             let frame = workspace.container.convert(workspace.container.bounds, to: content)
-            if abs(frame.minY - bottom) < 1, abs(frame.maxY - 756) < 1 { return }
+            if abs(frame.minY - bottom) < 1, abs(frame.maxY - available) < 1 { return }
             try await Task.sleep(for: .milliseconds(10))
         } while ContinuousClock.now < deadline
         let frame = workspace.container.convert(workspace.container.bounds, to: content)
-        throw TestFailure(message: "Expected terminal to span \(bottom)...756 above the bottom edge, got \(frame)")
+        throw TestFailure(message: "Expected terminal to span \(bottom)...\(available) above the bottom edge, got \(frame)")
     }
 
     func divider(_ offset: CGFloat) -> NSView? {
@@ -1058,12 +1061,17 @@ func workspaceBottomPanelResizesBelowTerminal() async throws {
         try expect(workspace.bottomPanelVisible, "The divider must stay visible until the mouse is released")
         try expect(workspace.settings.bottomPanelSize == initialPercent, "The height must be saved on release")
         handle.mouseUp(with: try event(.leftMouseUp, at: end))
-        try await expectTerminalFrame(bottom: closes ? 0 : draggedBottom)
+        try await expectTerminalFrame(bottom: closes ? 42 : draggedBottom)
         try expect(window.frame == initialWindowFrame, "Dragging the divider should leave the window frame in place")
     }
 
-    workspace.bottomPanelVisible = false
+    try expect(workspace.showsPanelShortcuts && !workspace.showsBottomPanel,
+               "A new terminal should expose only the compact shortcuts")
+    try await expectTerminalFrame(bottom: 42)
+    workspace.zenMode = true
     try await expectTerminalFrame(bottom: 0)
+    workspace.zenMode = false
+    try await expectTerminalFrame(bottom: 42)
     workspace.bottomPanelVisible = true
     let initialHeight = sizing.height()
     try await expectTerminalFrame(bottom: initialHeight)
@@ -1077,7 +1085,7 @@ func workspaceBottomPanelResizesBelowTerminal() async throws {
     try expect(abs(reloaded.height() - expandedHeight) < 0.01, "The dragged height must round-trip through settings")
     let lastOpenPercent = workspace.settings.bottomPanelSize
     try await dragDivider(from: expandedHeight, by: -expandedHeight - 8, closes: true)
-    try expect(!workspace.bottomPanelVisible && !workspace.showsBottomPanel,
+    try expect(!workspace.bottomPanelVisible && !workspace.showsBottomPanel && workspace.showsPanelShortcuts,
                "Dragging to the bottom must turn off the toolbar toggle and remove the panel")
     let closed = AppSettings(directory: directory)
     try expect(!closed.bottomPanelVisible && closed.bottomPanelSize == lastOpenPercent,
@@ -1091,6 +1099,48 @@ func workspaceBottomPanelResizesBelowTerminal() async throws {
     try expect(AppSettings(directory: directory).bottomPanelSize == 100, "The fully expanded height must persist")
     try await dragDivider(from: available, by: -30)
     try expect(workspace.activePane === tab.pane, "Resizing and toggling the panel must preserve the terminal")
+}
+
+@MainActor
+func composeOpensWithFocusAndReleasesItToTheTerminal() async throws {
+    let workspace = temporaryWorkspace()
+    let directory = workspace.connections.directory
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer {
+        workspace.closeAll()
+        try? FileManager.default.removeItem(at: directory)
+    }
+    let window = WorkspaceWindow(contentRect: CGRect(x: 0, y: 0, width: 960, height: 600),
+                                 styleMask: [.borderless], backing: .buffered, defer: false)
+    window.workspace = workspace
+    window.installContent(WorkspaceChrome(workspace: workspace))
+    workspace.openLocalTerminal(initialDirectory: directory.path)
+
+    func waitFor(_ message: String, _ ready: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        repeat {
+            window.contentView?.layoutSubtreeIfNeeded()
+            if ready() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        } while ContinuousClock.now < deadline
+        throw TestFailure(message: message)
+    }
+    try await waitFor("No local shell") { workspace.activeTab?.status == .connected }
+    try expect(workspace.showsPanelShortcuts && !workspace.fileBrowser.isAttached,
+               "Showing shortcuts must not open the file browser")
+    workspace.bottomPanelTab = .compose
+    workspace.bottomPanelVisible = true
+    try await waitFor("Opening Compose should focus the editor") { window.firstResponder is NSTextView }
+    workspace.bottomPanelVisible = false
+    try await waitFor("Collapsing Compose should return focus to the shell") {
+        window.firstResponder === workspace.activePane?.terminal
+    }
+    workspace.bottomPanelVisible = true
+    try await waitFor("Reopening Compose should restore editor focus") { window.firstResponder is NSTextView }
+    workspace.split(right: true)
+    try await waitFor("A split should take focus even with Compose open") {
+        workspace.activeTab?.status == .connected && window.firstResponder === workspace.activePane?.terminal
+    }
 }
 
 @MainActor

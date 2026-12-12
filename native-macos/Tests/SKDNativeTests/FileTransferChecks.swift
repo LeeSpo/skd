@@ -542,7 +542,8 @@ func standaloneFileTabsAgainstFixtures() async throws {
                                                 keepAliveInterval: 60, serverAliveCountMax: 3, protocolName: "SFTP"))
         }
         guard let files = workspace.activeFilePage else { throw TestFailure(message: "\(protocolName) opened a terminal") }
-        try expect(workspace.activePane == nil && !workspace.showsBottomPanel && !workspace.showsRightPanel,
+        try expect(workspace.activePane == nil && !workspace.showsBottomPanel &&
+                   !workspace.showsPanelShortcuts && !workspace.showsRightPanel,
                    "Standalone file tabs must suppress both terminal panels")
         try await waitFor("\(protocolName) connection") { files.status == .connected || files.status == .disconnected }
         try expect(files.status == .connected, "\(protocolName) did not connect")

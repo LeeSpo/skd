@@ -16,6 +16,8 @@ struct Checks {
         print("Passed bottom panel full-range resizing, drag-to-close and restored height.")
         try await workspaceFileToolbarAdaptsToWidth()
         print("Passed wide and narrow file panel layouts with an active local terminal.")
+        try await composeOpensWithFocusAndReleasesItToTheTerminal()
+        print("Passed compact shortcuts, Compose focus and split terminal focus.")
         try await workspaceSidebarResizesAndPersists()
         print("Passed sidebar resizing within its limits, its persistence and window-drag safety.")
         try await sshBridgeAgainstLocalPTY()

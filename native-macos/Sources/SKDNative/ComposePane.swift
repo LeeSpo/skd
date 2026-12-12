@@ -31,6 +31,7 @@ package enum ComposePayload {
 struct ComposePane: View {
     let connectionId: String
     let isConnected: Bool
+    let focusOnOpen: Bool
     let drafts: ComposeDraftStore
     let settings: AppSettings
     let colors: ChromeColors
@@ -39,10 +40,11 @@ struct ComposePane: View {
     @State private var draft: String
     @State private var sendError: String?
 
-    init(connectionId: String, isConnected: Bool, drafts: ComposeDraftStore,
+    init(connectionId: String, isConnected: Bool, focusOnOpen: Bool, drafts: ComposeDraftStore,
          settings: AppSettings, colors: ChromeColors, sendToTerminal: @escaping (String) -> Bool) {
         self.connectionId = connectionId
         self.isConnected = isConnected
+        self.focusOnOpen = focusOnOpen
         self.drafts = drafts
         self.settings = settings
         self.colors = colors
@@ -60,7 +62,7 @@ struct ComposePane: View {
     }
 
     private var editor: some View {
-        ComposeTextEditor(text: $draft, isEditable: isConnected, onSend: { handleSend() })
+        ComposeTextEditor(text: $draft, isEditable: isConnected, focusOnOpen: focusOnOpen, onSend: { handleSend() })
             .overlay(alignment: .topLeading) {
                 if draft.isEmpty {
                     Text(isConnected ? "Type commands or scripts here…" : "Terminal not connected")
@@ -168,6 +170,7 @@ struct ComposePane: View {
 private struct ComposeTextEditor: NSViewRepresentable {
     @Binding var text: String
     let isEditable: Bool
+    let focusOnOpen: Bool
     let onSend: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(text: $text, onSend: onSend) }
@@ -197,6 +200,7 @@ private struct ComposeTextEditor: NSViewRepresentable {
         view.string = text
         view.isEditable = isEditable
         view.isSelectable = isEditable
+        view.focusOnAttach = focusOnOpen && isEditable
         scroll.documentView = view
         return scroll
     }
@@ -230,6 +234,14 @@ private struct ComposeTextEditor: NSViewRepresentable {
 @MainActor
 private final class ComposeTextView: NSTextView {
     var onSend: () -> Void = {}
+    var focusOnAttach = false
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard focusOnAttach, let window else { return }
+        focusOnAttach = false
+        window.makeFirstResponder(self)
+    }
 
     /// `isComposing` in the web textarea: an IME composition keeps its keystroke.
     override func keyDown(with event: NSEvent) {

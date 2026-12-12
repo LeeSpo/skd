@@ -295,13 +295,14 @@ package final class WorkspaceWindow: NSWindow {
               let strip = close.superview, let titlebar = strip.superview
         else { return }
         let spacing = minimize.frame.minX - close.frame.minX
-        let height = 22 + close.frame.height
+        let height = WorkspaceMetrics.toolbarHeight / 2 + 10
         var titlebarFrame = titlebar.frame
         titlebarFrame.size.height = height
         titlebarFrame.origin.y = frame.height - height
         titlebar.frame = titlebarFrame
+        let center = strip.convert(NSPoint(x: 0, y: frame.height - WorkspaceMetrics.toolbarHeight / 2), from: nil)
         for (index, button) in [close, minimize, zoom].enumerated() {
-            button.setFrameOrigin(NSPoint(x: 18 + spacing * CGFloat(index), y: button.frame.minY))
+            button.setFrameOrigin(NSPoint(x: 21 + spacing * CGFloat(index), y: center.y - button.frame.height / 2))
         }
     }
 
@@ -388,7 +389,7 @@ package final class WorkspaceWindow: NSWindow {
                 workspace?.zenMode.toggle()
                 return true
             case "j":
-                if workspace?.activeFilePage == nil { workspace?.bottomPanelVisible.toggle() }
+                workspace?.toggleBottomPanel()
                 return true
             case ",":
                 // The welcome screen advertises ⌘. Leave the

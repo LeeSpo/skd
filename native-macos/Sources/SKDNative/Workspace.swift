@@ -106,7 +106,16 @@ package final class Workspace {
     package var activePane: Pane? { activeTab?.pane }
     package var activePortForwards: PortForwardSession? { activePane?.portForwards }
     package var activeFilePage: DualPaneModel? { activeTab?.filePage }
-    package var showsBottomPanel: Bool { activePane != nil && bottomPanelVisible }
+    package var showsBottomPanel: Bool { activePane != nil && !zenMode && bottomPanelVisible }
+    package var showsPanelShortcuts: Bool { activePane != nil && !zenMode && !bottomPanelVisible }
+
+    func toggleBottomPanel() {
+        guard activePane != nil else { return }
+        let open = !showsBottomPanel
+        zenMode = false
+        bottomPanelVisible = open
+    }
+
     package var showsRightPanel: Bool { activePane != nil && rightPanelVisible }
     package var activeMonitorSSH: NativeSshSession? {
         guard showsRightPanel, let pane = activePane, pane.connected else { return nil }

@@ -28,7 +28,7 @@ Press `Cmd+\` or `Ctrl+\` to split the active terminal to the right. Add Shift t
 
 ## Appearance
 
-New workspaces open with the file panel visible. Use the bottom-panel button to hide it. The app remembers your choice and the last open height.
+New workspaces start with compact Files and Compose shortcuts below the terminal. The path follows the focused shell when it reports a directory. Choose either shortcut to expand the panel, or use the chevron to reopen the last tool. The app remembers panel visibility and height. Zen mode temporarily hides the connection sidebar and bottom controls without changing those preferences.
 
 The terminal defaults to 45% background opacity over the macOS blur. Existing preferences are preserved. In Settings → Appearance, enable Allow Transparency and adjust Opacity to preview it in the window. Text and cursor colors stay opaque. Reduce Transparency and Increase Contrast use solid backgrounds.
 

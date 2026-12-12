@@ -1,6 +1,41 @@
 import AppKit
 import SwiftUI
 
+enum WorkspaceMetrics {
+    static let toolbarHeight: CGFloat = 54
+    static let sidebarInset: CGFloat = 7
+    static let shortcutsHeight: CGFloat = 42
+}
+
+/// Glass is reserved for navigation and grouped controls. On older systems
+/// the window already provides the blur, so only add a translucent highlight.
+struct WorkspaceGlass<Surface: InsettableShape>: ViewModifier {
+    let colors: ChromeColors
+    let shape: Surface
+
+    func body(content: Content) -> some View {
+        if !colors.usesMaterial {
+            content
+                .background(Color(nsColor: colors.sidebar), in: shape)
+                .overlay { shape.strokeBorder(colors.hairline).allowsHitTesting(false) }
+        } else if #available(macOS 26, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content.background {
+                shape.fill(colors.materialTint)
+                    .overlay {
+                        shape.fill(LinearGradient(
+                            colors: [.white.opacity(colors.dark ? 0.14 : 0.76),
+                                     .white.opacity(colors.dark ? 0.065 : 0.38)],
+                            startPoint: .topLeading, endPoint: .bottomTrailing))
+                    }
+                    .overlay { shape.strokeBorder(colors.hairline) }
+                    .shadow(color: .black.opacity(0.09), radius: 5, y: 2)
+            }
+        }
+    }
+}
+
 @MainActor
 package struct WorkspaceChrome: View {
     @Bindable var workspace: Workspace
@@ -14,8 +49,7 @@ package struct WorkspaceChrome: View {
         self.workspace = workspace
     }
 
-    /// The toolbar is 44pt tall, so the stack starts just below it.
-    private static let toastTopInset: CGFloat = 52
+    private static let toastTopInset = WorkspaceMetrics.toolbarHeight + 8
 
     private var showsSidebar: Bool { workspace.sidebarVisible && !workspace.zenMode }
 
@@ -23,6 +57,8 @@ package struct WorkspaceChrome: View {
         let colors = ChromeColors(palette: workspace.appearance.palette, dark: scheme == .dark,
                                   reduceTransparency: reduceTransparency, increaseContrast: contrast == .increased,
                                   workspaceThemeId: workspace.activePane == nil ? nil : workspace.settings.terminalThemeId)
+        let opacity = workspace.activePane == nil ? 1 : colors.terminalOpacity(workspace.settings, appearance: workspace.appearance)
+        let tint = Color(nsColor: colors.toolbarBackground).opacity(opacity)
         GeometryReader { geometry in
             let sidebarWidth = resolvedSidebarWidth(available: geometry.size.width,
                                                    translation: sidebarTranslation)
@@ -36,10 +72,12 @@ package struct WorkspaceChrome: View {
                                       onNewConnection: { workspace.newConnection() },
                                       onNewLocalTerminal: { workspace.openLocalTerminal() },
                                       onToggleSidebar: { workspace.sidebarVisible = false })
+                        .padding([.vertical, .leading], WorkspaceMetrics.sidebarInset)
                         .frame(width: sidebarWidth)
+                        .background(tint)
                 }
                 VStack(spacing: 0) {
-                    toolbar(colors)
+                    toolbar(colors).background(tint)
                     GeometryReader { content in
                         VStack(spacing: 0) {
                             ExistingView(view: workspace.container)
@@ -47,6 +85,10 @@ package struct WorkspaceChrome: View {
                             if workspace.showsBottomPanel {
                                 BottomPanelFrame(workspace: workspace, colors: colors,
                                                  available: content.size)
+                            } else if workspace.showsPanelShortcuts, let pane = workspace.activePane {
+                                PanelShortcuts(workspace: workspace, pane: pane, colors: colors,
+                                               width: content.size.width)
+                                    .background(tint)
                             }
                         }
                     }
@@ -74,6 +116,11 @@ package struct WorkspaceChrome: View {
         .font(Typography.Token.body.font)
         .foregroundStyle(colors.foreground)
         .ignoresSafeArea()
+        .onChange(of: workspace.showsBottomPanel) { wasOpen, isOpen in
+            if wasOpen && !isOpen && workspace.activePane != nil {
+                workspace.focus(groupId: workspace.activeGroup.id)
+            }
+        }
         .onChange(of: workspace.activePortForwards?.id) { _, id in
             if workspace.portForwardDialog?.id != id { workspace.closePortForwarding() }
         }
@@ -133,9 +180,7 @@ package struct WorkspaceChrome: View {
     }
 
     private func toolbar(_ colors: ChromeColors) -> some View {
-        let settings = workspace.settings
-        let opacity = workspace.activePane == nil ? 1 : colors.terminalOpacity(settings, appearance: workspace.appearance)
-        return HStack(spacing: 8) {
+        HStack(spacing: 8) {
             if !showsSidebar {
                 iconButton("Toggle Connection Manager", .showSidebar, colors: colors) {
                     workspace.zenMode = false
@@ -164,9 +209,9 @@ package struct WorkspaceChrome: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 4) {
                 iconButton("Toggle Bottom Panel",
-                           workspace.bottomPanelVisible ? .bottomPanelClose : .bottomPanelOpen,
-                           colors: colors, selected: workspace.bottomPanelVisible,
-                           disabled: workspace.activePane == nil) { workspace.bottomPanelVisible.toggle() }
+                           workspace.showsBottomPanel ? .bottomPanelClose : .bottomPanelOpen,
+                           colors: colors, selected: workspace.showsBottomPanel,
+                           disabled: workspace.activePane == nil) { workspace.toggleBottomPanel() }
                 iconButton("Toggle Right Panel",
                            workspace.rightPanelVisible ? .rightPanelClose : .rightPanelOpen,
                            colors: colors, selected: workspace.rightPanelVisible,
@@ -182,11 +227,12 @@ package struct WorkspaceChrome: View {
                     Button("Settings…", systemImage: "gearshape") { workspace.settingsOpen = true }
                 }
             }
+            .padding(3)
+            .modifier(WorkspaceGlass(colors: colors, shape: Capsule()))
         }
         .padding(.trailing, 12)
         .padding(.leading, showsSidebar ? 6 : 92)
-        .frame(height: 44)
-        .background(Color(nsColor: colors.toolbarBackground).opacity(opacity))
+        .frame(height: WorkspaceMetrics.toolbarHeight)
         .overlay(alignment: .bottom) {
             if colors.increaseContrast { Rectangle().fill(colors.hairline).frame(height: 1) }
         }
@@ -362,7 +408,7 @@ private struct RightPanelFrame: View {
                     .accessibilityLabel("Close Right Panel")
                 }
                 .padding(.horizontal, 10)
-                .frame(height: 44)
+                .frame(height: WorkspaceMetrics.toolbarHeight)
                 .background(colors.toolbarTint)
                 .overlay(alignment: .bottom) {
                     Rectangle().fill(colors.hairline).frame(height: 1)
@@ -391,6 +437,86 @@ private struct RightPanelFrame: View {
         }
         .frame(width: width(restingWidth - translation))
         .frame(maxHeight: .infinity)
+    }
+}
+
+/// Read the directory reported by the focused terminal. A collapsed panel
+/// must not start a listing, attach SFTP or take focus from the shell.
+@MainActor
+private struct PanelShortcuts: View {
+    let workspace: Workspace
+    let pane: Pane
+    let colors: ChromeColors
+    let width: CGFloat
+    @State private var hovered: Workspace.BottomPanelTab?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 0) {
+                shortcut(pane.kind == .local ? "Local Files" : "Files", "folder", .fileBrowser)
+                Rectangle().fill(colors.hairline).frame(width: 1, height: 14)
+                shortcut("Compose", "square.and.pencil", .compose)
+            }
+            .padding(3)
+            .modifier(WorkspaceGlass(colors: colors, shape: Capsule()))
+            if width >= 410, let path = pane.currentDirectory {
+                directory(path)
+            }
+            Spacer(minLength: 0)
+            Button { workspace.toggleBottomPanel() } label: {
+                Image(systemName: "chevron.up")
+                    .font(Typography.Token.secondarySemibold.font)
+            }
+            .buttonStyle(ChromeButtonStyle(colors: colors, box: 26, selected: false))
+            .accessibilityLabel("Expand Bottom Panel")
+            .help("Expand Bottom Panel")
+        }
+        .font(Typography.Token.dense.font)
+        .foregroundStyle(colors.muted)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 8)
+        .frame(height: WorkspaceMetrics.shortcutsHeight)
+    }
+
+    private func shortcut(_ title: String, _ symbol: String, _ tab: Workspace.BottomPanelTab) -> some View {
+        Button {
+            workspace.bottomPanelTab = tab
+            workspace.bottomPanelVisible = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: symbol)
+                if width >= 310 { Text(title).lineLimit(1) }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .background(hovered == tab ? colors.selectedRow : .clear, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(colors.foreground)
+        .onHover { inside in hovered = inside ? tab : nil }
+        .accessibilityLabel(title)
+        .help(title)
+    }
+
+    private func directory(_ path: String) -> some View {
+        let local = pane.kind == .local
+        let display = local ? (path as NSString).abbreviatingWithTildeInPath : path
+        let home = local && (display == "~" || display.hasPrefix("~/"))
+        let parts = display.split(separator: "/").dropFirst(home ? 1 : 0)
+        return HStack(spacing: 6) {
+            if home { Image(systemName: "house") }
+            if !parts.isEmpty {
+                Text((home ? "›  " : "/  ") + parts.joined(separator: "  ›  "))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            } else {
+                Text(display)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Current directory: \(path)")
+        .help(path)
     }
 }
 
@@ -456,6 +582,8 @@ private struct BottomPanelFrame: View {
     let available: CGSize
     @State private var translation: CGFloat = 0
     @State private var isHoveringHandle = false
+    // Switching the focused terminal recreates its draft, but must leave focus in the shell.
+    @State private var focusNextEditor = true
 
     private var pane: Pane? { workspace.activePane }
     private var sizing: BottomPanelSizing {
@@ -485,13 +613,15 @@ private struct BottomPanelFrame: View {
                                  transferSession: { workspace.transferSession(for: $0) },
                                  onOpenLog: { workspace.openInLogMonitor($0, from: $1) },
                                  onOpenRemoteFile: { workspace.openRemoteFile($0, from: $1, mode: $2) })
+                    .onAppear { focusNextEditor = true }
             } else {
                 bar
                 if let tab = workspace.activeTab, let pane {
-                    ComposePane(connectionId: tab.id, isConnected: pane.connected,
+                    ComposePane(connectionId: tab.id, isConnected: pane.connected, focusOnOpen: focusNextEditor,
                                 drafts: workspace.composeDrafts, settings: workspace.settings,
                                 colors: colors, sendToTerminal: { workspace.sendToActiveTerminal($0) })
                         .id(tab.id)
+                        .onAppear { focusNextEditor = false }
                 } else {
                     Text("Select a terminal tab to compose commands")
                         .font(.callout)

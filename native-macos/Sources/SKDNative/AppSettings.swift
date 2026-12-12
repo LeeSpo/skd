@@ -27,7 +27,7 @@ enum AppSettingsDefaults {
     static let closeTabShortcut = "⌘+W"
     static let nextTabShortcut = "⌃+Tab"
     static let previousTabShortcut = "⌃+⇧+Tab"
-    static let bottomPanelVisible = true
+    static let bottomPanelVisible = false
     static let bottomPanelSize: Double = 30
     static let rightPanelVisible = false
     static let rightPanelWidthRange: ClosedRange<Double> = 240...360

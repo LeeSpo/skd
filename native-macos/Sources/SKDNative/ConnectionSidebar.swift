@@ -117,17 +117,8 @@ package struct ConnectionSidebar: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .font(Typography.Token.body.font)
         .foregroundStyle(colors.foreground)
-        .background(colors.materialTint)
-        .background {
-            if colors.usesMaterial {
-                LinearGradient(colors: [.white.opacity(colors.dark ? 0.07 : 0.18),
-                                        Color(nsColor: colors.primary).opacity(colors.dark ? 0.08 : 0.05), .clear],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-            }
-        }
-        .overlay(alignment: .trailing) {
-            Rectangle().fill(colors.hairline).frame(width: 1).allowsHitTesting(false)
-        }
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .modifier(WorkspaceGlass(colors: colors, shape: RoundedRectangle(cornerRadius: 13, style: .continuous)))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Connections")
         .alert(dialogTitle, isPresented: dialogPresented, presenting: folderDialog) { dialog in
@@ -145,7 +136,7 @@ package struct ConnectionSidebar: View {
             iconButton("Toggle Connection Manager", .hideSidebar) { onToggleSidebar() }
         }
         .padding(.trailing, 8)
-        .frame(height: 44)
+        .frame(height: WorkspaceMetrics.toolbarHeight - 2 * WorkspaceMetrics.sidebarInset)
     }
 
     private var titleRow: some View {
