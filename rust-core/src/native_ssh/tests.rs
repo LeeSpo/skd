@@ -106,41 +106,6 @@ fn key_content_option_maps_onto_public_key_auth() {
     }
 }
 
-#[test]
-fn unreadable_key_path_fails_with_a_helpful_message() {
-    let error = resolve_auth_method(NativeAuthMethod::PublicKeyFile {
-        path: "/nonexistent/skd-missing-key".into(),
-        passphrase: None,
-    })
-    .unwrap_err();
-    let mut state = State::default();
-    match connect_error(&mut state, error) {
-        Err(NativeSshError::Failed { message }) => {
-            assert!(message.contains("SSH key file not found"), "{message}");
-        }
-        _ => panic!("an unreadable key path must fail with NativeSshError::Failed"),
-    }
-}
-
-#[test]
-fn malformed_pasted_key_fails_with_a_helpful_message() {
-    let error = resolve_auth_method(NativeAuthMethod::PublicKeyContent {
-        content: "not a private key".into(),
-        passphrase: None,
-    })
-    .unwrap_err();
-    let mut state = State::default();
-    match connect_error(&mut state, error) {
-        Err(NativeSshError::Failed { message }) => {
-            assert!(
-                message.contains("Failed to load SSH private key"),
-                "{message}"
-            );
-        }
-        _ => panic!("a malformed pasted key must fail with NativeSshError::Failed"),
-    }
-}
-
 #[tokio::test]
 async fn key_material_failures_surface_before_any_connection() {
     let directory = tempfile::tempdir().unwrap();

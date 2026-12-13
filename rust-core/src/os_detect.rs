@@ -378,23 +378,6 @@ done
             }
         }
     }
-
-    /// List files command.
-    /// GNU ls supports `--time-style=long-iso`; BusyBox and macOS do not.
-    #[cfg(test)]
-    pub fn list_files_cmd(&self, path: &str) -> String {
-        fn shell_quote(value: &str) -> String {
-            format!("'{}'", value.replace('\'', "'\"'\"'"))
-        }
-
-        let quoted_path = shell_quote(path);
-        if self.has_gnu_coreutils {
-            format!("ls -la --time-style=long-iso {}", quoted_path)
-        } else {
-            // BusyBox / macOS ls — no --time-style, but -la still works
-            format!("ls -la {}", quoted_path)
-        }
-    }
 }
 
 #[cfg(test)]
@@ -402,69 +385,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_classify_debian() {
-        assert_eq!(classify_family("ubuntu", "", "linux"), OsFamily::Debian);
-        assert_eq!(classify_family("debian", "", "linux"), OsFamily::Debian);
-        assert_eq!(
-            classify_family("linuxmint", "ubuntu debian", "linux"),
-            OsFamily::Debian
-        );
-    }
-
-    #[test]
-    fn test_classify_redhat() {
-        assert_eq!(classify_family("centos", "", "linux"), OsFamily::RedHat);
-        assert_eq!(classify_family("rhel", "", "linux"), OsFamily::RedHat);
-        assert_eq!(classify_family("fedora", "", "linux"), OsFamily::RedHat);
-        assert_eq!(classify_family("rocky", "", "linux"), OsFamily::RedHat);
-        assert_eq!(classify_family("almalinux", "", "linux"), OsFamily::RedHat);
-        assert_eq!(classify_family("amzn", "", "linux"), OsFamily::RedHat);
-        assert_eq!(classify_family("ol", "", "linux"), OsFamily::RedHat);
-    }
-
-    #[test]
-    fn test_classify_alpine() {
-        assert_eq!(classify_family("alpine", "", "linux"), OsFamily::Alpine);
-    }
-
-    #[test]
-    fn test_classify_suse() {
-        assert_eq!(
-            classify_family("opensuse-leap", "", "linux"),
-            OsFamily::Suse
-        );
-        assert_eq!(classify_family("sles", "", "linux"), OsFamily::Suse);
-    }
-
-    #[test]
-    fn test_classify_arch() {
-        assert_eq!(classify_family("arch", "", "linux"), OsFamily::Arch);
-        assert_eq!(classify_family("manjaro", "", "linux"), OsFamily::Arch);
-    }
-
-    #[test]
-    fn test_classify_by_id_like() {
-        assert_eq!(
-            classify_family("pop", "ubuntu debian", "linux"),
-            OsFamily::Debian
-        );
-        assert_eq!(
-            classify_family("eurolinux", "rhel fedora centos", "linux"),
-            OsFamily::RedHat
-        );
-    }
-
-    #[test]
-    fn test_classify_macos() {
-        assert_eq!(classify_family("unknown", "", "darwin"), OsFamily::MacOS);
-    }
-
-    #[test]
-    fn test_classify_unknown_linux() {
-        assert_eq!(
-            classify_family("unknown", "", "linux"),
-            OsFamily::GenericLinux
-        );
+    fn classifies_os_families() {
+        for (id, id_like, uname, expected) in [
+            ("ubuntu", "", "linux", OsFamily::Debian),
+            ("debian", "", "linux", OsFamily::Debian),
+            ("linuxmint", "ubuntu debian", "linux", OsFamily::Debian),
+            ("centos", "", "linux", OsFamily::RedHat),
+            ("rhel", "", "linux", OsFamily::RedHat),
+            ("fedora", "", "linux", OsFamily::RedHat),
+            ("rocky", "", "linux", OsFamily::RedHat),
+            ("almalinux", "", "linux", OsFamily::RedHat),
+            ("amzn", "", "linux", OsFamily::RedHat),
+            ("ol", "", "linux", OsFamily::RedHat),
+            ("alpine", "", "linux", OsFamily::Alpine),
+            ("opensuse-leap", "", "linux", OsFamily::Suse),
+            ("sles", "", "linux", OsFamily::Suse),
+            ("arch", "", "linux", OsFamily::Arch),
+            ("manjaro", "", "linux", OsFamily::Arch),
+            ("pop", "ubuntu debian", "linux", OsFamily::Debian),
+            ("eurolinux", "rhel fedora centos", "linux", OsFamily::RedHat),
+            ("unknown", "", "darwin", OsFamily::MacOS),
+            ("unknown", "", "linux", OsFamily::GenericLinux),
+        ] {
+            assert_eq!(
+                classify_family(id, id_like, uname),
+                expected,
+                "{id} {id_like} {uname}"
+            );
+        }
     }
 
     #[test]
@@ -499,36 +447,5 @@ mod tests {
         };
         let cmd = info.disk_usage_cmd();
         assert!(!cmd.starts_with("df -hT"));
-    }
-
-    #[test]
-    fn test_list_files_gnu() {
-        let info = OsInfo {
-            has_gnu_coreutils: true,
-            ..Default::default()
-        };
-        assert!(info.list_files_cmd("/tmp").contains("--time-style"));
-    }
-
-    #[test]
-    fn test_list_files_busybox() {
-        let info = OsInfo {
-            has_gnu_coreutils: false,
-            ..Default::default()
-        };
-        assert!(!info.list_files_cmd("/tmp").contains("--time-style"));
-    }
-
-    #[test]
-    fn test_list_files_quotes_apostrophes() {
-        let info = OsInfo {
-            has_gnu_coreutils: true,
-            ..Default::default()
-        };
-
-        assert_eq!(
-            info.list_files_cmd("/tmp/dir's folder"),
-            "ls -la --time-style=long-iso '/tmp/dir'\"'\"'s folder'"
-        );
     }
 }

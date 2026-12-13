@@ -86,10 +86,7 @@ func sshBridgeAgainstLocalPTY() async throws {
 /// The merged file has to be the format the Rust core reads, so a trusted entry
 /// moved from the installed app's file must connect without a trust prompt.
 func importedHostKeysAreTrustedByTheRustCore() async throws {
-    guard let executable = ProcessInfo.processInfo.environment["SKD_FIXTURE"] else {
-        throw TestFailure(message: "SSH fixture executable is missing")
-    }
-    let fixture = try Fixture(executable: executable)
+    let fixture = try SharedFixture.get()
     let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let legacy = root.appendingPathComponent("legacy")
@@ -109,7 +106,6 @@ func importedHostKeysAreTrustedByTheRustCore() async throws {
     try expect(try await session.connect(request: fixture.request, columns: 80, rows: 24) == .connected,
                "An imported host key must connect without a trust prompt")
     await session.close()
-    fixture.stop()
 }
 
 private final class StageRecorder: NativeConnectObserver, @unchecked Sendable {
@@ -130,11 +126,7 @@ private final class StageRecorder: NativeConnectObserver, @unchecked Sendable {
 }
 
 func connectStagesArriveInOrder() async throws {
-    guard let executable = ProcessInfo.processInfo.environment["SKD_FIXTURE"] else {
-        throw TestFailure(message: "SSH fixture executable is missing")
-    }
-    let fixture = try Fixture(executable: executable)
-    defer { fixture.stop() }
+    let fixture = try SharedFixture.get()
     let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
 
@@ -155,11 +147,7 @@ func connectStagesArriveInOrder() async throws {
 }
 
 func execReportsBothStreamsAndTheExitStatus() async throws {
-    guard let executable = ProcessInfo.processInfo.environment["SKD_FIXTURE"] else {
-        throw TestFailure(message: "SSH fixture executable is missing")
-    }
-    let fixture = try Fixture(executable: executable)
-    defer { fixture.stop() }
+    let fixture = try SharedFixture.get()
     let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
 
@@ -182,11 +170,7 @@ func execReportsBothStreamsAndTheExitStatus() async throws {
 }
 
 func sftpRoundTripsFiles() async throws {
-    guard let executable = ProcessInfo.processInfo.environment["SKD_FIXTURE"] else {
-        throw TestFailure(message: "SSH fixture executable is missing")
-    }
-    let fixture = try Fixture(executable: executable)
-    defer { fixture.stop() }
+    let fixture = try SharedFixture.get()
     let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
 

@@ -686,68 +686,70 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_ftp_list_line_unix_dir() {
-        let line = "drwxr-xr-x   2 user group  4096 Jan 15 12:00 mydir";
-        let entry = parse_ftp_list_line(line).expect("should parse");
-        assert_eq!(entry.name, "mydir");
-        assert!(matches!(entry.file_type, FileEntryType::Directory));
-        assert_eq!(entry.size, 4096);
-        assert_eq!(entry.permissions.as_deref(), Some("drwxr-xr-x"));
-    }
-
-    #[test]
-    fn test_parse_ftp_list_line_unix_file() {
-        let line = "-rw-r--r--   1 user group  12345 Feb 28 09:30 report.pdf";
-        let entry = parse_ftp_list_line(line).expect("should parse");
-        assert_eq!(entry.name, "report.pdf");
-        assert!(matches!(entry.file_type, FileEntryType::File));
-        assert_eq!(entry.size, 12345);
-    }
-
-    #[test]
-    fn test_parse_ftp_list_line_symlink() {
-        let line = "lrwxrwxrwx   1 user group  10 Mar 01 00:00 link -> target";
-        let entry = parse_ftp_list_line(line).expect("should parse");
-        assert_eq!(entry.name, "link");
-        assert!(matches!(entry.file_type, FileEntryType::Symlink));
-    }
-
-    #[test]
-    fn test_parse_ftp_list_line_name_with_spaces() {
-        let line = "-rw-r--r--   1 user group  100 Dec 25 23:59 my file name.txt";
-        let entry = parse_ftp_list_line(line).expect("should parse");
-        assert_eq!(entry.name, "my file name.txt");
+    fn parses_unix_list_lines() {
+        for (line, name, file_type, size, permissions) in [
+            (
+                "drwxr-xr-x   2 user group  4096 Jan 15 12:00 mydir",
+                "mydir",
+                FileEntryType::Directory,
+                4096,
+                "drwxr-xr-x",
+            ),
+            (
+                "-rw-r--r--   1 user group  12345 Feb 28 09:30 report.pdf",
+                "report.pdf",
+                FileEntryType::File,
+                12345,
+                "-rw-r--r--",
+            ),
+            (
+                "lrwxrwxrwx   1 user group  10 Mar 01 00:00 link -> target",
+                "link",
+                FileEntryType::Symlink,
+                10,
+                "lrwxrwxrwx",
+            ),
+            (
+                "-rw-r--r--   1 user group  100 Dec 25 23:59 my file name.txt",
+                "my file name.txt",
+                FileEntryType::File,
+                100,
+                "-rw-r--r--",
+            ),
+            (
+                "drwxr-xr-x   2 user group  4096 Jan 01 00:00 .",
+                ".",
+                FileEntryType::Directory,
+                4096,
+                "drwxr-xr-x",
+            ),
+            (
+                "-rw-r--r--   1 user group  9999999999 Dec 31 23:59 huge.iso",
+                "huge.iso",
+                FileEntryType::File,
+                9999999999,
+                "-rw-r--r--",
+            ),
+            (
+                "-rw-r--r--   1 user group  0 Apr 01 00:00 empty.txt",
+                "empty.txt",
+                FileEntryType::File,
+                0,
+                "-rw-r--r--",
+            ),
+        ] {
+            let entry = parse_ftp_list_line(line).expect("should parse");
+            assert_eq!(entry.name, name, "{line}");
+            assert_eq!(entry.file_type, file_type, "{line}");
+            assert_eq!(entry.size, size, "{line}");
+            assert_eq!(entry.permissions.as_deref(), Some(permissions), "{line}");
+        }
     }
 
     #[test]
     fn test_parse_ftp_list_line_empty() {
         assert!(parse_ftp_list_line("").is_none());
         assert!(parse_ftp_list_line("   ").is_none());
-    }
-
-    #[test]
-    fn test_parse_ftp_list_line_dot_entries() {
-        // These are filtered out in list_dir, but the parser itself should parse them
-        let line = "drwxr-xr-x   2 user group  4096 Jan 01 00:00 .";
-        let entry = parse_ftp_list_line(line).expect("should parse");
-        assert_eq!(entry.name, ".");
-    }
-
-    // ---- Task 5.4: Additional unit tests ----
-
-    #[test]
-    fn test_parse_ftp_list_large_file_size() {
-        let line = "-rw-r--r--   1 user group  9999999999 Dec 31 23:59 huge.iso";
-        let entry = parse_ftp_list_line(line).expect("should parse");
-        assert_eq!(entry.name, "huge.iso");
-        assert_eq!(entry.size, 9999999999);
-    }
-
-    #[test]
-    fn test_parse_ftp_list_zero_size() {
-        let line = "-rw-r--r--   1 user group  0 Apr 01 00:00 empty.txt";
-        let entry = parse_ftp_list_line(line).expect("should parse");
-        assert_eq!(entry.size, 0);
     }
 
     #[test]
@@ -763,40 +765,39 @@ mod tests {
     }
 
     #[test]
-    fn recent_listing_is_dated_to_the_current_year() {
+    fn parses_ftp_modified_timestamps() {
         let now = days_from_civil(2026, 6, 15) * 86_400 + 12 * 3_600;
-        let parsed = parse_ftp_modified("Jan", "15", "10:30", now).expect("should parse");
-        assert_eq!(
-            parsed,
-            days_from_civil(2026, 1, 15) * 86_400 + 10 * 3_600 + 30 * 60
-        );
-    }
-
-    #[test]
-    fn recent_listing_in_the_future_moves_back_a_year() {
-        let now = days_from_civil(2026, 6, 15) * 86_400 + 12 * 3_600;
-        let parsed = parse_ftp_modified("Dec", "20", "10:30", now).expect("should parse");
-        assert_eq!(
-            parsed,
-            days_from_civil(2025, 12, 20) * 86_400 + 10 * 3_600 + 30 * 60
-        );
-    }
-
-    #[test]
-    fn old_listing_keeps_its_explicit_year() {
-        let now = days_from_civil(2026, 6, 15) * 86_400;
-        let parsed = parse_ftp_modified("Mar", "03", "2019", now).expect("should parse");
-        assert_eq!(parsed, days_from_civil(2019, 3, 3) * 86_400);
-    }
-
-    #[test]
-    fn undatable_listings_stay_none() {
-        let now = days_from_civil(2026, 6, 15) * 86_400;
-        assert!(parse_ftp_modified("Foo", "15", "10:30", now).is_none());
-        assert!(parse_ftp_modified("Jan", "99", "10:30", now).is_none());
-        assert!(parse_ftp_modified("Jan", "00", "10:30", now).is_none());
-        assert!(parse_ftp_modified("Jan", "15", "25:00", now).is_none());
-        assert!(parse_ftp_modified("Jan", "15", "not-a-time", now).is_none());
+        for (month, day, time_or_year, expected) in [
+            (
+                "Jan",
+                "15",
+                "10:30",
+                Some(days_from_civil(2026, 1, 15) * 86_400 + 10 * 3_600 + 30 * 60),
+            ),
+            (
+                "Dec",
+                "20",
+                "10:30",
+                Some(days_from_civil(2025, 12, 20) * 86_400 + 10 * 3_600 + 30 * 60),
+            ),
+            (
+                "Mar",
+                "03",
+                "2019",
+                Some(days_from_civil(2019, 3, 3) * 86_400),
+            ),
+            ("Foo", "15", "10:30", None),
+            ("Jan", "99", "10:30", None),
+            ("Jan", "00", "10:30", None),
+            ("Jan", "15", "25:00", None),
+            ("Jan", "15", "not-a-time", None),
+        ] {
+            assert_eq!(
+                parse_ftp_modified(month, day, time_or_year, now),
+                expected,
+                "{month} {day} {time_or_year}"
+            );
+        }
     }
 
     #[test]

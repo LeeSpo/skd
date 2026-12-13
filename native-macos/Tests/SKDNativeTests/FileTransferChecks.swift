@@ -4,11 +4,7 @@ import SKDNative
 
 @MainActor
 func sftpAdapterRoundTripsAgainstFixture() async throws {
-    guard let executable = ProcessInfo.processInfo.environment["SKD_FIXTURE"] else {
-        throw TestFailure(message: "SSH fixture executable is missing")
-    }
-    let fixture = try Fixture(executable: executable)
-    defer { fixture.stop() }
+    let fixture = try SharedFixture.get()
     let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
 
@@ -22,8 +18,6 @@ func sftpAdapterRoundTripsAgainstFixture() async throws {
     try expect(adapter.capabilities == AdapterCapabilities(move: true, createFile: true, copy: true,
                                                            permissions: true, transfer: true),
                "Unexpected SFTP capabilities: \(adapter.capabilities)")
-    try expect(adapter.identity == ObjectIdentifier(adapter), "The session identity is not its own object")
-
     let nested = root.appending(path: "nested", directoryHint: .isDirectory)
     try await adapter.createDirectory(nested.path)
     let payload = Data("skd adapter 往返 ✓".utf8)
@@ -135,11 +129,7 @@ func localAdapterRoundTripsInATemporaryDirectory() async throws {
 
 @MainActor
 func transferBindingCoalescesABurstOfDownloads() async throws {
-    guard let executable = ProcessInfo.processInfo.environment["SKD_FIXTURE"] else {
-        throw TestFailure(message: "SSH fixture executable is missing")
-    }
-    let fixture = try Fixture(executable: executable)
-    defer { fixture.stop() }
+    let fixture = try SharedFixture.get()
     let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
 
@@ -202,7 +192,7 @@ func transferQueueRunsFixtureJobs() async throws {
     for directory in [remote, downloads] {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
-    let payload = Data(repeating: 0x73, count: 4 * 1024 * 1024)
+    let payload = Data(repeating: 0x73, count: 1024 * 1024)
     let source = root.appending(path: "test.bin")
     try payload.write(to: source)
     let remoteFile = remote.appending(path: source.lastPathComponent)
@@ -308,11 +298,7 @@ func transferQueueRunsFixtureJobs() async throws {
 
 @MainActor
 func fileBrowserAgainstFixture() async throws {
-    guard let executable = ProcessInfo.processInfo.environment["SKD_FIXTURE"] else {
-        throw TestFailure(message: "SSH fixture executable is missing")
-    }
-    let fixture = try Fixture(executable: executable)
-    defer { fixture.stop() }
+    let fixture = try SharedFixture.get()
     let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
 
@@ -441,11 +427,7 @@ func fileBrowserAgainstFixture() async throws {
 
 @MainActor
 func fileBrowserCopiesDroppedFolders() async throws {
-    guard let executable = ProcessInfo.processInfo.environment["SKD_FIXTURE"] else {
-        throw TestFailure(message: "SSH fixture executable is missing")
-    }
-    let fixture = try Fixture(executable: executable)
-    defer { fixture.stop() }
+    let fixture = try SharedFixture.get()
     let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
 

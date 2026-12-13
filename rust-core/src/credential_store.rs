@@ -95,10 +95,80 @@ pub fn delete_connection_secrets(connection_id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use keyring::mock::default_credential_builder;
+    use keyring::credential::{
+        Credential, CredentialApi, CredentialBuilderApi, CredentialPersistence,
+    };
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    type Secrets = Mutex<HashMap<(String, String), Vec<u8>>>;
+
+    /// keyring's own mock keeps a secret inside the entry that wrote it, so a
+    /// store/get pair that builds a fresh entry can never round-trip.
+    fn secrets() -> &'static Secrets {
+        static SECRETS: OnceLock<Secrets> = OnceLock::new();
+        SECRETS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    struct MemoryCredential {
+        key: (String, String),
+    }
+
+    impl CredentialApi for MemoryCredential {
+        fn set_secret(&self, secret: &[u8]) -> keyring::Result<()> {
+            secrets()
+                .lock()
+                .unwrap()
+                .insert(self.key.clone(), secret.to_vec());
+            Ok(())
+        }
+
+        fn get_secret(&self) -> keyring::Result<Vec<u8>> {
+            secrets()
+                .lock()
+                .unwrap()
+                .get(&self.key)
+                .cloned()
+                .ok_or(keyring::Error::NoEntry)
+        }
+
+        fn delete_credential(&self) -> keyring::Result<()> {
+            match secrets().lock().unwrap().remove(&self.key) {
+                Some(_) => Ok(()),
+                None => Err(keyring::Error::NoEntry),
+            }
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    struct MemoryCredentialBuilder;
+
+    impl CredentialBuilderApi for MemoryCredentialBuilder {
+        fn build(
+            &self,
+            _target: Option<&str>,
+            service: &str,
+            user: &str,
+        ) -> keyring::Result<Box<Credential>> {
+            Ok(Box::new(MemoryCredential {
+                key: (service.to_string(), user.to_string()),
+            }))
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn persistence(&self) -> CredentialPersistence {
+            CredentialPersistence::ProcessOnly
+        }
+    }
 
     fn use_mock_keyring() {
-        keyring::set_default_credential_builder(default_credential_builder());
+        keyring::set_default_credential_builder(Box::new(MemoryCredentialBuilder));
     }
 
     #[test]
@@ -141,15 +211,13 @@ mod tests {
         let public_key_credentials = get_connection_secret(connection_id, "public_key_credentials")
             .expect("get public-key credentials");
 
-        if password.is_some() {
-            assert_eq!(password.as_deref(), Some("pw"));
-            assert_eq!(passphrase.as_deref(), Some("pp"));
-            assert_eq!(private_key.as_deref(), Some("key-pem"));
-            assert_eq!(
-                public_key_credentials.as_deref(),
-                Some(r#"{"version":1,"privateKey":"key-pem","passphrase":"pp"}"#)
-            );
-        }
+        assert_eq!(password.as_deref(), Some("pw"));
+        assert_eq!(passphrase.as_deref(), Some("pp"));
+        assert_eq!(private_key.as_deref(), Some("key-pem"));
+        assert_eq!(
+            public_key_credentials.as_deref(),
+            Some(r#"{"version":1,"privateKey":"key-pem","passphrase":"pp"}"#)
+        );
 
         delete_connection_secrets(connection_id).expect("delete all");
 
@@ -190,11 +258,8 @@ mod tests {
         let private_key =
             get_connection_secret(connection_id, "private_key").expect("get private key");
 
-        // Mock backend may no-op on some environments; only assert when store succeeded.
-        if passphrase.is_some() {
-            assert_eq!(passphrase.as_deref(), Some("pp"));
-            assert_eq!(private_key.as_deref(), Some("key-pem"));
-        }
+        assert_eq!(passphrase.as_deref(), Some("pp"));
+        assert_eq!(private_key.as_deref(), Some("key-pem"));
 
         delete_connection_secrets(connection_id).expect("cleanup");
     }

@@ -416,29 +416,7 @@ pub fn default_tcp_timeout() -> Duration {
 
 #[cfg(test)]
 pub const DEFAULT_TCP_TIMEOUT_SECS: u64 = 10;
-#[cfg(test)]
-pub const MIN_TCP_TIMEOUT_SECS: u64 = 5;
-#[cfg(test)]
-pub const MAX_TCP_TIMEOUT_SECS: u64 = 120;
 pub const DEFAULT_KEEPALIVE_INTERVAL_SECS: u64 = 60;
-#[cfg(test)]
-pub const MIN_KEEPALIVE_INTERVAL_SECS: u64 = 30;
-#[cfg(test)]
-pub const MAX_KEEPALIVE_INTERVAL_SECS: u64 = 300;
-
-#[cfg(test)]
-pub fn clamp_tcp_timeout_secs(value: Option<u64>) -> u64 {
-    value
-        .unwrap_or(DEFAULT_TCP_TIMEOUT_SECS)
-        .clamp(MIN_TCP_TIMEOUT_SECS, MAX_TCP_TIMEOUT_SECS)
-}
-
-#[cfg(test)]
-pub fn clamp_keepalive_interval_secs(value: Option<u64>) -> u64 {
-    value
-        .unwrap_or(DEFAULT_KEEPALIVE_INTERVAL_SECS)
-        .clamp(MIN_KEEPALIVE_INTERVAL_SECS, MAX_KEEPALIVE_INTERVAL_SECS)
-}
 
 #[cfg(test)]
 mod tests {
@@ -459,36 +437,87 @@ mod tests {
     }
 
     #[test]
-    fn classifies_dns_message() {
-        let err =
-            anyhow::anyhow!("failed to lookup address information: Name or service not known");
-        let diag = classify_connect_error(&err, ConnectStage::ResolvingDns);
-        assert_eq!(diag.kind, ConnectErrorKind::DnsFailure);
-        assert_eq!(diag.stage, ConnectStage::ResolvingDns);
-    }
-
-    #[test]
-    fn clamps_connection_timing_settings() {
-        assert_eq!(clamp_tcp_timeout_secs(None), DEFAULT_TCP_TIMEOUT_SECS);
-        assert_eq!(clamp_tcp_timeout_secs(Some(30)), 30);
-        assert_eq!(clamp_tcp_timeout_secs(Some(1)), MIN_TCP_TIMEOUT_SECS);
-        assert_eq!(clamp_tcp_timeout_secs(Some(500)), MAX_TCP_TIMEOUT_SECS);
-        assert_eq!(
-            clamp_keepalive_interval_secs(None),
-            DEFAULT_KEEPALIVE_INTERVAL_SECS
-        );
-        assert_eq!(clamp_keepalive_interval_secs(Some(120)), 120);
-        assert_eq!(
-            clamp_keepalive_interval_secs(Some(1)),
-            MIN_KEEPALIVE_INTERVAL_SECS
-        );
-    }
-
-    #[test]
-    fn classifies_timeout_message() {
-        let err = anyhow::anyhow!("Connection timed out after 3 seconds");
-        let diag = classify_connect_error(&err, ConnectStage::EstablishingTcp);
-        assert_eq!(diag.kind, ConnectErrorKind::TcpTimeout);
+    fn classifies_connect_error_messages() {
+        for (message, stage, kind, expected_stage) in [
+            (
+                "failed to lookup address information: Name or service not known",
+                ConnectStage::ResolvingDns,
+                ConnectErrorKind::DnsFailure,
+                Some(ConnectStage::ResolvingDns),
+            ),
+            (
+                "Connection timed out after 3 seconds",
+                ConnectStage::EstablishingTcp,
+                ConnectErrorKind::TcpTimeout,
+                None,
+            ),
+            (
+                "Password authentication failed: refused",
+                ConnectStage::Authenticating,
+                ConnectErrorKind::PasswordIncorrect,
+                Some(ConnectStage::Authenticating),
+            ),
+            (
+                "Public key authentication failed: x. The key may not be authorized on the server.",
+                ConnectStage::Authenticating,
+                ConnectErrorKind::PublicKeyUnauthorized,
+                None,
+            ),
+            (
+                "Failed to load SSH private key: bad. Ensure the file is a valid SSH private key (RSA, Ed25519, or ECDSA).",
+                ConnectStage::Authenticating,
+                ConnectErrorKind::PrivateKeyFormatUnsupported,
+                None,
+            ),
+            (
+                "Failed to decrypt SSH key: incorrect passphrase",
+                ConnectStage::Authenticating,
+                ConnectErrorKind::PrivateKeyPassphraseIncorrect,
+                None,
+            ),
+            (
+                "Authentication failed without a supported method",
+                ConnectStage::Authenticating,
+                ConnectErrorKind::AuthenticationFailed,
+                None,
+            ),
+            (
+                "Host key mismatch for example.com:22. Server fingerprint: a. Expected: b.",
+                ConnectStage::SshHandshake,
+                ConnectErrorKind::HostKeyMismatch,
+                Some(ConnectStage::VerifyingHostKey),
+            ),
+            (
+                "UNKNOWN_HOST_KEY:{\"host\":\"h\"}",
+                ConnectStage::SshHandshake,
+                ConnectErrorKind::HostKeyUnknown,
+                Some(ConnectStage::VerifyingHostKey),
+            ),
+            (
+                "no common kex algorithm",
+                ConnectStage::SshHandshake,
+                ConnectErrorKind::SshAlgorithmIncompatible,
+                None,
+            ),
+            (
+                "Connection cancelled by user",
+                ConnectStage::EstablishingTcp,
+                ConnectErrorKind::Cancelled,
+                None,
+            ),
+            (
+                "Failed to open PTY channel",
+                ConnectStage::RequestingPty,
+                ConnectErrorKind::PtyCreateFailed,
+                None,
+            ),
+        ] {
+            let diag = classify_connect_error(&anyhow::anyhow!("{}", message), stage);
+            assert_eq!(diag.kind, kind, "{message}");
+            if let Some(expected) = expected_stage {
+                assert_eq!(diag.stage, expected, "{message}");
+            }
+        }
     }
 
     #[test]
@@ -511,56 +540,6 @@ mod tests {
     }
 
     #[test]
-    fn classifies_password_failure() {
-        let err = anyhow::anyhow!("Password authentication failed: refused");
-        let diag = classify_connect_error(&err, ConnectStage::Authenticating);
-        assert_eq!(diag.kind, ConnectErrorKind::PasswordIncorrect);
-        assert_eq!(diag.stage, ConnectStage::Authenticating);
-    }
-
-    #[test]
-    fn classifies_public_key_unauthorized() {
-        let err = anyhow::anyhow!(
-            "Public key authentication failed: x. The key may not be authorized on the server."
-        );
-        let diag = classify_connect_error(&err, ConnectStage::Authenticating);
-        assert_eq!(diag.kind, ConnectErrorKind::PublicKeyUnauthorized);
-    }
-
-    #[test]
-    fn classifies_private_key_format() {
-        let err = anyhow::anyhow!(
-            "Failed to load SSH private key: bad. Ensure the file is a valid SSH private key (RSA, Ed25519, or ECDSA)."
-        );
-        let diag = classify_connect_error(&err, ConnectStage::Authenticating);
-        assert_eq!(diag.kind, ConnectErrorKind::PrivateKeyFormatUnsupported);
-    }
-
-    #[test]
-    fn classifies_private_key_passphrase() {
-        let err = anyhow::anyhow!("Failed to decrypt SSH key: incorrect passphrase");
-        let diag = classify_connect_error(&err, ConnectStage::Authenticating);
-        assert_eq!(diag.kind, ConnectErrorKind::PrivateKeyPassphraseIncorrect);
-    }
-
-    #[test]
-    fn classifies_generic_authentication_failure() {
-        let err = anyhow::anyhow!("Authentication failed without a supported method");
-        let diag = classify_connect_error(&err, ConnectStage::Authenticating);
-        assert_eq!(diag.kind, ConnectErrorKind::AuthenticationFailed);
-    }
-
-    #[test]
-    fn classifies_host_key_mismatch() {
-        let err = anyhow::anyhow!(
-            "Host key mismatch for example.com:22. Server fingerprint: a. Expected: b."
-        );
-        let diag = classify_connect_error(&err, ConnectStage::SshHandshake);
-        assert_eq!(diag.kind, ConnectErrorKind::HostKeyMismatch);
-        assert_eq!(diag.stage, ConnectStage::VerifyingHostKey);
-    }
-
-    #[test]
     fn classifies_structured_host_key_mismatch() {
         let err = anyhow::anyhow!(
             "HOST_KEY_MISMATCH:{{\"host\":\"h\",\"keyType\":\"ssh-ed25519\",\"keyData\":\"d\"}}"
@@ -572,35 +551,6 @@ mod tests {
         let handshake = classify_handshake_error(&err, "h", 22);
         assert_eq!(handshake.kind, ConnectErrorKind::HostKeyMismatch);
         assert_eq!(handshake.stage, ConnectStage::VerifyingHostKey);
-    }
-
-    #[test]
-    fn classifies_unknown_host_key() {
-        let err = anyhow::anyhow!("UNKNOWN_HOST_KEY:{{\"host\":\"h\"}}");
-        let diag = classify_connect_error(&err, ConnectStage::SshHandshake);
-        assert_eq!(diag.kind, ConnectErrorKind::HostKeyUnknown);
-        assert_eq!(diag.stage, ConnectStage::VerifyingHostKey);
-    }
-
-    #[test]
-    fn classifies_algorithm_incompatibility() {
-        let err = anyhow::anyhow!("no common kex algorithm");
-        let diag = classify_connect_error(&err, ConnectStage::SshHandshake);
-        assert_eq!(diag.kind, ConnectErrorKind::SshAlgorithmIncompatible);
-    }
-
-    #[test]
-    fn classifies_cancelled() {
-        let err = anyhow::anyhow!("Connection cancelled by user");
-        let diag = classify_connect_error(&err, ConnectStage::EstablishingTcp);
-        assert_eq!(diag.kind, ConnectErrorKind::Cancelled);
-    }
-
-    #[test]
-    fn classifies_pty_failure() {
-        let err = anyhow::anyhow!("Failed to open PTY channel");
-        let diag = classify_connect_error(&err, ConnectStage::RequestingPty);
-        assert_eq!(diag.kind, ConnectErrorKind::PtyCreateFailed);
     }
 
     #[test]

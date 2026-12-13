@@ -72,6 +72,27 @@ final class Fixture {
     deinit { stop() }
 }
 
+/// Checks that need nothing beyond the default fixture share one process. The
+/// suite runs them one at a time, so the single instance needs no locking.
+enum SharedFixture {
+    nonisolated(unsafe) private static var fixture: Fixture?
+
+    static func get() throws -> Fixture {
+        if let fixture { return fixture }
+        guard let executable = ProcessInfo.processInfo.environment["SKD_FIXTURE"] else {
+            throw TestFailure(message: "SSH fixture executable is missing")
+        }
+        let created = try Fixture(executable: executable)
+        fixture = created
+        return created
+    }
+
+    static func stop() {
+        fixture?.stop()
+        fixture = nil
+    }
+}
+
 func readThrough(_ marker: String, from session: NativeSshSession) async throws -> String {
     try await withThrowingTaskGroup(of: String.self) { group in
         group.addTask {
