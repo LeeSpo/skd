@@ -12,6 +12,7 @@ final class PaneSurface: NSView {
          onRetry: @escaping () -> Void, onEdit: @escaping () -> Void) {
         self.pane = pane
         super.init(frame: .zero)
+        pane.terminal.rendererSettings = settings
         let hosting = NSHostingView(rootView: PaneContent(pane: pane, appearance: appearance,
                                                           settings: settings, isLocal: isLocal,
                                                           name: name, isActiveSplit: isActiveSplit,
@@ -255,6 +256,9 @@ private struct PaneContent: View {
                     ? SwiftUI.Color.clear : SwiftUI.Color(nsColor: backgroundColor))
         .onChange(of: snapshot, initial: true) { _, _ in
             pane.applyAppearance(theme, settings: settings, backgroundAlpha: terminalAlpha)
+        }
+        .onChange(of: settings.terminalRenderer) { _, _ in
+            pane.terminal.applyRenderer()
         }
         // Dragging the opacity slider must not reset the font, cursor or scrollback.
         .onChange(of: terminalAlpha) { _, alpha in

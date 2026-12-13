@@ -73,6 +73,7 @@ extension Workspace {
         tab.pane?.disconnect()
         tab.filePage?.disconnect()
         group.surface.release(tabId)
+        tab.pane?.terminal.closeRenderer()
         group.tabs.remove(at: index)
         if group.activeTabId == tabId {
             group.activeTabId = group.tabs.indices.contains(index) ? group.tabs[index].id : group.tabs.last?.id

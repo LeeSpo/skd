@@ -4,11 +4,16 @@ import ImageIO
 import Observation
 import SKDCodeEditor
 
+package enum TerminalRenderer: String, CaseIterable {
+    case metal, coreGraphics
+}
+
 /// Defaults shared by `AppSettings` and `SettingsDialog`.
 enum AppSettingsDefaults {
     static let theme: ChromeTheme = .dark
     static let palette: ChromePalette = .graphite
     static let terminalThemeId = ChromeColors.followPalette
+    static let terminalRenderer: TerminalRenderer = .metal
     static let fontSize: Double = 14
     static let lineHeight: Double = 1.2
     static let cursorStyle = "block"
@@ -58,6 +63,7 @@ package final class AppSettings {
     package var theme: ChromeTheme = AppSettingsDefaults.theme
     package var palette: ChromePalette = AppSettingsDefaults.palette
     package var terminalThemeId: String = AppSettingsDefaults.terminalThemeId
+    package var terminalRenderer = AppSettingsDefaults.terminalRenderer
     /// `nil` means `System (Multilingual)`.
     package var fontFamily: String?
     package var fontSize: Double = AppSettingsDefaults.fontSize
@@ -118,6 +124,7 @@ package final class AppSettings {
         theme = other.theme
         palette = other.palette
         terminalThemeId = other.terminalThemeId
+        terminalRenderer = other.terminalRenderer
         fontFamily = other.fontFamily
         fontSize = other.fontSize
         lineHeight = other.lineHeight
@@ -161,6 +168,7 @@ package final class AppSettings {
             "theme": theme.rawValue,
             "palette": palette.rawValue,
             "terminalThemeId": terminalThemeId,
+            "terminalRenderer": terminalRenderer.rawValue,
             "fontSize": fontSize,
             "lineHeight": lineHeight,
             "cursorStyle": cursorStyle,
@@ -223,6 +231,7 @@ package final class AppSettings {
         theme = AppSettingsDefaults.theme
         palette = AppSettingsDefaults.palette
         terminalThemeId = AppSettingsDefaults.terminalThemeId
+        terminalRenderer = AppSettingsDefaults.terminalRenderer
         fontFamily = nil
         fontSize = AppSettingsDefaults.fontSize
         lineHeight = AppSettingsDefaults.lineHeight
@@ -262,6 +271,9 @@ package final class AppSettings {
         if let raw = Self.text(json["palette"]), let value = ChromePalette(rawValue: raw) { palette = value }
         if let raw = Self.text(json["terminalThemeId"]), Self.selectableThemeIds.contains(raw) {
             terminalThemeId = raw
+        }
+        if let raw = Self.text(json["terminalRenderer"]), let renderer = TerminalRenderer(rawValue: raw) {
+            terminalRenderer = renderer
         }
         if let raw = Self.text(json["fontFamily"]) { fontFamily = Self.validFontName(raw) }
         if let value = Self.number(json["fontSize"]) {

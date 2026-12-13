@@ -26,6 +26,15 @@ private struct DialogTokens {
     }
 }
 
+private extension TerminalRenderer {
+    var label: String {
+        switch self {
+        case .metal: "Metal (GPU Accelerated)"
+        case .coreGraphics: "Core Graphics (CPU)"
+        }
+    }
+}
+
 private struct Choice: Identifiable, Hashable {
     let id: String
     let name: String
@@ -509,8 +518,18 @@ package struct SettingsDialog: View {
             Button("Go to Appearance settings") { activeTab = .appearance }
                 .buttonStyle(.link)
             section("Terminal Text & Behavior",
-                    footer: "Configure terminal fonts, spacing, cursor, and rendering.",
+                    footer: "Saving applies the renderer to all terminals. If Metal is unavailable, terminals use Core Graphics.",
                     colors, tokens) {
+                VStack(alignment: .leading, spacing: 8) {
+                    fieldLabel("Renderer")
+                    DialogMenu(title: draft.terminalRenderer.label, colors: colors, tokens: tokens) {
+                        ForEach(TerminalRenderer.allCases, id: \.self) { renderer in
+                            Button(renderer.label) { draft.terminalRenderer = renderer }
+                        }
+                    }
+                    .accessibilityLabel("Renderer")
+                    .accessibilityValue(draft.terminalRenderer.label)
+                }
                 HStack(alignment: .top, spacing: 16) {
                     VStack(alignment: .leading, spacing: 8) {
                         fieldLabel("Font Family")

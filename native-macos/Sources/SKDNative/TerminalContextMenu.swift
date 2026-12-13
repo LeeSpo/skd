@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftTerm
 import UniformTypeIdentifiers
 
@@ -26,6 +27,69 @@ package final class TerminalContextMenuView: TerminalView {
 
     // The workspace allows background dragging. Let SwiftTerm handle presses on terminal text.
     package override var mouseDownCanMoveWindow: Bool { false }
+
+    // SwiftTerm inserts a full-size Metal surface above the terminal text.
+    // Leave the scrollbar and all other controls to AppKit.
+    package override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        if isUsingMetalRenderer, hit?.superview === self, hit?.layer is CAMetalLayer { return self }
+        return hit
+    }
+
+    // MARK: - Rendering
+
+    weak var rendererSettings: AppSettings?
+    private var metalFailed = false
+    private var closing = false
+
+    /// Detached tabs read the latest preference when they rejoin the window.
+    package func applyRenderer(
+        retryIfBusy: Bool = true,
+        using switchMetal: @MainActor (TerminalView, Bool) throws -> Void = { try $0.setUseMetal($1) }
+    ) {
+        guard !closing, window != nil, let renderer = rendererSettings?.terminalRenderer else { return }
+        let enable = renderer == .metal
+        if !enable { metalFailed = false }
+        guard enable != isUsingMetalRenderer, !metalFailed else { return }
+        do {
+            try switchMetal(self, enable)
+        } catch MetalError.rendererBusy where !enable && retryIfBusy {
+            // A teardown timeout leaves Metal active. Recheck the saved
+            // preference after a pause in case the user has changed it.
+            Task { @MainActor [weak self] in
+                try await Task.sleep(for: .seconds(1))
+                self?.applyRenderer(retryIfBusy: false)
+            }
+        } catch {
+            // An initialization error leaves Core Graphics intact. A busy
+            // renderer, on the other hand, stays on Metal until it can stop.
+            metalFailed = enable
+            NSLog("skd: terminal renderer %@ failed: %@", renderer.rawValue, String(describing: error))
+            let message = isUsingMetalRenderer
+                ? "Metal is busy. Switch tabs and return to retry Core Graphics."
+                : "Metal could not start. This terminal is using Core Graphics."
+            Task { @MainActor in
+                ToastCenter.shared.warning("Terminal Renderer", description: message, id: "terminal-renderer")
+            }
+        }
+    }
+
+    /// Only permanent tab closure owns teardown. Keep the view alive until
+    /// SwiftTerm can release any in-flight GPU work.
+    func closeRenderer() {
+        guard !closing else { return }
+        closing = true
+        guard !updateUiClosed() else { return }
+        Task { @MainActor in
+            // Each SwiftTerm timeout can block for five seconds. Back off
+            // if the device remains unresponsive.
+            var delay = Duration.seconds(1)
+            repeat {
+                try await Task.sleep(for: delay)
+                delay = min(delay * 2, .seconds(60))
+            } while !self.updateUiClosed()
+        }
+    }
 
     // MARK: - Menu
 
@@ -145,6 +209,7 @@ package final class TerminalContextMenuView: TerminalView {
     /// their place, and `viewDidMoveToWindow` keeps it tied to the window.
     package override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        applyRenderer()
         registerForDraggedTypes([.fileURL])
         if window == nil {
             if let keyMonitor {

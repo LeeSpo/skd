@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Metal
 import os
 import SwiftTerm
 import SKDNative
@@ -7,7 +8,10 @@ import SKDNative
 @MainActor
 func terminalDragSelectsText() throws {
     let workspace = temporaryWorkspace()
-    defer { try? FileManager.default.removeItem(at: workspace.connections.directory) }
+    defer {
+        workspace.closeAll()
+        try? FileManager.default.removeItem(at: workspace.connections.directory)
+    }
     let pane = Pane()
     let tab = WorkspaceTab(id: "terminal-selection-check", name: "Local", isLocal: true,
                            host: "localhost", username: "", status: .pending, pane: pane)
@@ -50,6 +54,110 @@ func terminalDragSelectsText() throws {
     try expect(terminal.getSelection()?.contains(sample) == true, "Dragging must select the terminal text")
     marginView.mouseDown(with: try event(.leftMouseDown, at: margin))
     try expect(window.firstResponder === terminal, "Clicking the margin must focus its terminal")
+}
+
+@MainActor
+func terminalRendererPreferences() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let settings = AppSettings(directory: directory)
+    try expect(settings.terminalRenderer == .metal, "New terminals must prefer Metal")
+    settings.terminalRenderer = .coreGraphics
+    settings.save()
+    let saved = AppSettings(directory: directory)
+    try expect(saved.terminalRenderer == .coreGraphics, "The CPU preference must survive a restart")
+    saved.resetToDefaults()
+    try expect(saved.terminalRenderer == .metal, "Reset must restore Metal")
+    for json in [#"{"fontSize":17}"#, #"{"terminalRenderer":"unknown","fontSize":17}"#] {
+        try Data(json.utf8).write(to: directory.appending(path: "settings.json"))
+        let loaded = AppSettings(directory: directory)
+        try expect(loaded.terminalRenderer == .metal && loaded.fontSize == 17,
+                   "Old or unknown renderer settings must preserve the other preferences")
+    }
+}
+
+@MainActor
+func terminalRendererSwitchesInPlace() async throws {
+    let workspace = temporaryWorkspace()
+    let settings = workspace.settings
+    defer {
+        workspace.closeAll()
+        ToastCenter.shared.dismiss(id: "terminal-renderer")
+        try? FileManager.default.removeItem(at: workspace.connections.directory)
+    }
+    let window = WorkspaceWindow(contentRect: CGRect(x: 0, y: 0, width: 960, height: 600),
+                                 styleMask: [.titled], backing: .buffered, defer: false)
+    window.installContent(WorkspaceChrome(workspace: workspace))
+    let content = try unwrap(window.contentView, "Missing terminal window")
+    func waitFor(_ message: String, _ ready: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        repeat {
+            content.layoutSubtreeIfNeeded()
+            if ready() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        } while ContinuousClock.now < deadline
+        throw TestFailure(message: message)
+    }
+
+    let device = MTLCreateSystemDefaultDevice()
+    let supportsMetal = device != nil
+    print("Terminal renderer device: \(device?.name ?? "Core Graphics fallback")")
+    workspace.openLocalTerminal()
+    let localPage = workspace.activePage.id
+    let first = try unwrap(workspace.activePane?.terminal, "Missing local terminal")
+    try await waitFor("The default renderer did not start") {
+        workspace.activeTab?.status == .connected && first.window === window && first.isUsingMetalRenderer == supportsMetal
+    }
+    workspace.split(right: true)
+    let second = try unwrap(workspace.activePane?.terminal, "Missing split terminal")
+    try await waitFor("The split did not inherit the default renderer") {
+        workspace.activeTab?.status == .connected && second.window === window && second.isUsingMetalRenderer == supportsMetal
+    }
+    settings.terminalRenderer = .coreGraphics
+    try await waitFor("Both visible splits must switch together") {
+        !first.isUsingMetalRenderer && !second.isUsingMetalRenderer
+    }
+    workspace.toasts.dismiss(id: "terminal-renderer")
+    settings.terminalRenderer = .metal
+    first.applyRenderer { _, _ in throw MetalError.pipelineCreationFailed("simulated test failure") }
+    try await waitFor("A failed Metal initialization must warn and leave the other pane independent") {
+        workspace.toasts.items.contains { $0.id == "terminal-renderer" } && second.isUsingMetalRenderer == supportsMetal
+    }
+    try expect(!first.isUsingMetalRenderer && settings.terminalRenderer == .metal,
+               "Fallback must keep Core Graphics active without overwriting the preference")
+    settings.terminalRenderer = .coreGraphics
+    try await waitFor("Could not return to Core Graphics") { !second.isUsingMetalRenderer }
+
+    let request = try SharedFixture.get().request
+    settings.hostKeyVerification = false
+    workspace.connect(ConnectionRequest(record: nil, host: request.host, port: Int(request.port),
+                                        username: request.username, authMethod: "password", password: request.password,
+                                        privateKeySource: "path", privateKeyPath: "", privateKeyContent: "",
+                                        passphrase: "", compression: true, keepAlive: true,
+                                        keepAliveInterval: 60, serverAliveCountMax: 3))
+    try await waitFor("The SSH terminal must open in Core Graphics") {
+        workspace.activePane?.sshSession != nil && workspace.activePane?.terminal.window === window
+            && workspace.activePane?.terminal.isUsingMetalRenderer == false && first.window == nil
+    }
+    let ssh = try unwrap(workspace.activePane?.sshSession, "SSH did not connect")
+    let terminal = try unwrap(workspace.activePane?.terminal, "Missing SSH terminal")
+    terminal.feed(text: "\r\nrenderer-check 你好 🚀")
+    terminal.selectAll(nil)
+    let selection = terminal.getSelection()
+    settings.terminalRenderer = .metal
+    try await waitFor("The SSH terminal must switch in place") { terminal.isUsingMetalRenderer == supportsMetal }
+    try expect(workspace.activePane?.sshSession === ssh && terminal === workspace.activePane?.terminal
+               && selection?.contains("renderer-check 你好 🚀") == true && terminal.getSelection() == selection,
+               "Changing renderer must preserve the SSH session, terminal contents and selection")
+    workspace.activatePage(localPage)
+    try await waitFor("Background splits must catch up on reattachment") {
+        first.window === window && second.window === window && first.isUsingMetalRenderer == supportsMetal
+            && second.isUsingMetalRenderer == supportsMetal
+    }
+    try expect(workspace.activePane?.terminal === second && workspace.activeTab?.status == .connected,
+               "Switching must keep the original local session")
+    _ = workspace.closeActiveTab()
+    try await waitFor("Closing the split must release its renderer") { !second.isUsingMetalRenderer }
 }
 
 @MainActor

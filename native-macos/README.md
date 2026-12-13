@@ -28,6 +28,8 @@ Press `Cmd+\` or `Ctrl+\` to split the active terminal to the right. Add Shift t
 
 ## Appearance
 
+Choose **Settings → Terminal → Renderer** to switch between **Metal (GPU Accelerated)** and **Core Graphics (CPU)**. Saving changes the renderer for local and SSH terminals without restarting their sessions. Metal is the default. If it cannot start, the terminal uses Core Graphics and keeps your saved preference for the next launch.
+
 New workspaces start with compact Files and Compose shortcuts below the terminal. The path follows the focused shell when it reports a directory. Choose either shortcut to expand the panel, or use the chevron to reopen the last tool. The app remembers panel visibility and height. Zen mode temporarily hides the connection sidebar and bottom controls without changing those preferences.
 
 New installations use dark Graphite with 60% terminal background opacity over the macOS blur. Existing preferences are preserved. To try these defaults without resetting fonts or other settings, choose Settings → Appearance → Use Graphite Preset. Save to keep the preview or cancel to restore your previous colors.

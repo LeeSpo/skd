@@ -297,6 +297,7 @@ extension Workspace {
         for group in groups.values {
             for tab in group.tabs {
                 tab.pane?.disconnect()
+                tab.pane?.terminal.closeRenderer()
                 tab.filePage?.disconnect()
             }
         }

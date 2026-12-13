@@ -26,6 +26,12 @@ struct Checks {
             Check("terminal text selection in a window with background dragging") {
                 try terminalDragSelectsText()
             },
+            Check("terminal renderer defaults, persistence and reset") {
+                try terminalRendererPreferences()
+            },
+            Check("terminal renderer switching, Metal fallback, splits and SSH session continuity") {
+                try await terminalRendererSwitchesInPlace()
+            },
             Check("bottom panel full-range resizing, drag-to-close and restored height") {
                 try await workspaceBottomPanelResizesBelowTerminal()
             },
