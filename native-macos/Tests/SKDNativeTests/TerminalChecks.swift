@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Metal
 import os
+import QuartzCore
 import SwiftTerm
 import SKDNative
 
@@ -104,10 +105,24 @@ func terminalRendererSwitchesInPlace() async throws {
     print("Terminal renderer device: \(device?.name ?? "Core Graphics fallback")")
     workspace.openLocalTerminal()
     let localPage = workspace.activePage.id
+    func expectTopLeftLayerAnchoring(_ view: TerminalContextMenuView, expectMetal: Bool) throws {
+        try expect(view.layerContentsPlacement == .topLeft,
+                   "The terminal view must anchor layer contents to the top-left")
+        if expectMetal {
+            let metalSurface = try unwrap(view.subviews.first { $0.layer is CAMetalLayer },
+                                          "Metal rendering must attach a CAMetalLayer subview")
+            try expect(metalSurface.layerContentsPlacement == .topLeft
+                       && metalSurface.layer?.contentsGravity == .topLeft
+                       && metalSurface.clipsToBounds,
+                       "The Metal surface must anchor to top-left and clip instead of stretching during resizes")
+        }
+    }
+
     let first = try unwrap(workspace.activePane?.terminal, "Missing local terminal")
     try await waitFor("The default renderer did not start") {
         workspace.activeTab?.status == .connected && first.window === window && first.isUsingMetalRenderer == supportsMetal
     }
+    try expectTopLeftLayerAnchoring(first, expectMetal: supportsMetal)
     workspace.split(right: true)
     let second = try unwrap(workspace.activePane?.terminal, "Missing split terminal")
     try await waitFor("The split did not inherit the default renderer") {
@@ -153,6 +168,7 @@ func terminalRendererSwitchesInPlace() async throws {
     let selection = terminal.getSelection()
     settings.terminalRenderer = .metal
     try await waitFor("The SSH terminal must switch in place") { terminal.isUsingMetalRenderer == supportsMetal }
+    try expectTopLeftLayerAnchoring(terminal, expectMetal: supportsMetal)
     try expect(workspace.activePane?.sshSession === ssh && terminal === workspace.activePane?.terminal
                && selection?.contains("renderer-check 你好 🚀") == true && terminal.getSelection() == selection,
                "Changing renderer must preserve the SSH session, terminal contents and selection")

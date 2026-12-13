@@ -36,6 +36,39 @@ package final class TerminalContextMenuView: TerminalView {
         return hit
     }
 
+    // Pin terminal layer contents to top-left so Core Animation never stretches
+    // the previous frame vertically while waiting for a resized redraw.
+    private func anchorLayerContents() {
+        layerContentsPlacement = .topLeft
+        for subview in subviews {
+            anchorMetalSurface(subview)
+        }
+    }
+
+    private func anchorMetalSurface(_ view: NSView) {
+        guard view.layer is CAMetalLayer else { return }
+        view.layerContentsPlacement = .topLeft
+        view.layer?.contentsGravity = .topLeft
+        view.clipsToBounds = true
+    }
+
+    package override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        anchorMetalSurface(subview)
+    }
+
+    package override func setFrameSize(_ newSize: NSSize) {
+        let sizeChanged = frame.size != newSize
+        super.setFrameSize(newSize)
+        guard sizeChanged, !inLiveResize, !closing, isUsingMetalRenderer,
+              let window, window.isVisible, window.occlusionState.contains(.visible),
+              !isHiddenOrHasHiddenAncestor,
+              newSize.width > 0, newSize.height > 0 else { return }
+        // Redraw synchronously on panel drags so the Metal drawable stays aligned
+        // with the new bounds instead of lagging behind on the background loop.
+        drawMetalFrameNow()
+    }
+
     // MARK: - Rendering
 
     weak var rendererSettings: AppSettings?
@@ -53,6 +86,7 @@ package final class TerminalContextMenuView: TerminalView {
         guard enable != isUsingMetalRenderer, !metalFailed else { return }
         do {
             try switchMetal(self, enable)
+            anchorLayerContents()
         } catch MetalError.rendererBusy where !enable && retryIfBusy {
             // A teardown timeout leaves Metal active. Recheck the saved
             // preference after a pause in case the user has changed it.
@@ -209,6 +243,7 @@ package final class TerminalContextMenuView: TerminalView {
     /// their place, and `viewDidMoveToWindow` keeps it tied to the window.
     package override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        anchorLayerContents()
         applyRenderer()
         registerForDraggedTypes([.fileURL])
         if window == nil {
