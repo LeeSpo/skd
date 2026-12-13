@@ -36,11 +36,12 @@ package final class Workspace {
     package let fileBrowser = FileBrowserModel()
     let transferQueue = TransferQueueModel()
     package let toasts = ToastCenter.shared
-    package let updates = UpdateMonitor()
+    package let updates: UpdateMonitor
     let editorWindows = RemoteEditorWindows()
     package var sidebarVisible = true
     package var zenMode = false
-    package var settingsOpen = false
+    package let settingsWindow = SettingsWindowController()
+    package func openSettings() { settingsWindow.show(in: self) }
     package var rightPanelTab: RightPanelTab = .monitor
     /// `bottomPanelTab` in `src/App.tsx`, which lives for the session only.
     package var bottomPanelTab: BottomPanelTab = .fileBrowser
@@ -83,10 +84,12 @@ package final class Workspace {
     }
 
     package init(connections: ConnectionStore? = nil, settings: AppSettings? = nil,
+                 updates: UpdateMonitor = UpdateMonitor(),
                  confirmBusyClose: ((BusySessionCloseAction, Int) -> Bool)? = nil) {
         let settings = settings ?? AppSettings()
         self.connections = connections ?? ConnectionStore()
         self.settings = settings
+        self.updates = updates
         self.confirmBusyClose = confirmBusyClose ?? { $0.confirm(count: $1) }
         appearance.theme = settings.theme
         appearance.palette = settings.palette

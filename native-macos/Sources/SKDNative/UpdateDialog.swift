@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Self-contained overlay: drop it into a `ZStack` above the window content.
 @MainActor
 package struct UpdateDialog: View {
     private let update: AvailableUpdate
@@ -18,19 +17,6 @@ package struct UpdateDialog: View {
     }
 
     package var body: some View {
-        ZStack {
-            Color.black.opacity(0.15)
-                .contentShape(Rectangle())
-                .accessibilityHidden(true)
-
-            card
-                .frame(maxWidth: 448)          // sm:max-w-md
-                .padding(.horizontal, 16)      // max-w-[calc(100%-2rem)]
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var card: some View {
         VStack(spacing: 16) {                  // gap-4
             VStack(spacing: 8) {               // header gap-2, centred by .macos-alert
                 Text("Update available")
@@ -52,13 +38,7 @@ package struct UpdateDialog: View {
             }
         }
         .padding(24)                            // p-6
-        .background(colors.unexposedPaletteToken("popover"), in: RoundedRectangle(cornerRadius: 12))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(Color(nsColor: colors.border), lineWidth: 1)
-        }
-        .shadow(color: .black.opacity(0.16), radius: 14, x: 0, y: 8)    // --shadow-dialog
-        .shadow(color: .black.opacity(0.18), radius: 40, x: 0, y: 24)
+        .background(colors.unexposedPaletteToken("popover"))
         .foregroundStyle(colors.foreground)
         .accessibilityAddTraits(.isModal)
     }

@@ -26,6 +26,12 @@ Drag a background terminal tab to an edge of the visible terminal to show both s
 
 Press `Cmd+\` or `Ctrl+\` to split the active terminal to the right. Add Shift to split downward. The new pane gets focus and opens an independent session: a local shell starts in the current directory when the shell reports it, and an SSH pane reuses the original connection settings and follows the usual host-key and authentication prompts. Splitting keeps the original terminal and its running commands. Click a pane or press `Ctrl+1` through `Ctrl+9` to focus it. `Cmd+W` closes the active tab; closing a pane’s last tab collapses that pane.
 
+## Settings and search
+
+Press `Cmd+,` to open Settings in a separate window. Move it next to your terminal to preview colors and transparency. Save Settings or `Cmd+S` applies the draft. Cancel, Escape, `Cmd+W`, and the red close button discard it. Opening Settings again while it is visible brings the same draft forward.
+
+Press `Cmd+F` in a terminal to open its floating search bar. Return and F3 find the next match. Hold Shift to search backward. Escape closes the bar and clears the selection. F3 still repeats the last submitted search.
+
 ## Appearance
 
 Choose **Settings → Terminal → Renderer** to switch between **Metal (GPU Accelerated)** and **Core Graphics (CPU)**. Saving changes the renderer for local and SSH terminals without restarting their sessions. Metal is the default. If it cannot start, the terminal uses Core Graphics and keeps your saved preference for the next launch.

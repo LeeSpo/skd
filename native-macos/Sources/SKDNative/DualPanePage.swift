@@ -76,7 +76,6 @@ struct DualPanePage: View {
                                       retry: { await transferQueue.retry($0.id, on: transferSession($0.connectionId)) })
                 }
             }
-            .overlay { connectionPrompt(colors) }
         }
         .font(Typography.Token.body.font)
         .foregroundStyle(colors.foreground)
@@ -172,19 +171,6 @@ struct DualPanePage: View {
         } else {
             Text("Disconnected").foregroundStyle(colors.muted)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    @ViewBuilder
-    private func connectionPrompt(_ colors: ChromeColors) -> some View {
-        if let fingerprint = model.fingerprint {
-            HostKeyTrustDialog(host: model.request.host, port: String(model.request.port), fingerprint: fingerprint,
-                               expectedFingerprint: model.expectedFingerprint, colors: colors, isTrusting: false,
-                               onTrust: { model.trustHost() }, onCancel: { model.disconnect() })
-        } else if let challenge = model.keyboardInteractive {
-            KeyboardInteractiveDialog(host: model.request.host, challenge: challenge, colors: colors,
-                                      onSubmit: { model.respond($0) }, onCancel: { model.disconnect() })
-                .id(challenge.id)
         }
     }
 }

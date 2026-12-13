@@ -213,7 +213,8 @@ func menuBarCommandsAndShortcuts() throws {
     try expectAccelerator("new_tab", "t", [.command])
     try expectAccelerator("clone_tab", "d", [.command])
     try expectAccelerator("reconnect", f5KeyEquivalent, [])
-    for id in ["settings", "check_updates", "next_tab", "prev_tab", "disconnect", "port_forwarding"] {
+    try expectAccelerator("settings", ",", [.command])
+    for id in ["options", "check_updates", "next_tab", "prev_tab", "disconnect", "port_forwarding"] {
         try expectAccelerator(id, "", [])
     }
 

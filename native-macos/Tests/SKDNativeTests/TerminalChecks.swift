@@ -141,7 +141,14 @@ func terminalRendererSwitchesInPlace() async throws {
     }
     let ssh = try unwrap(workspace.activePane?.sshSession, "SSH did not connect")
     let terminal = try unwrap(workspace.activePane?.terminal, "Missing SSH terminal")
-    terminal.feed(text: "\r\nrenderer-check 你好 🚀")
+    // The view now attaches on connection. Wait for the fixture shell to be ready
+    // before selecting the buffer, since SwiftTerm clears a selection on output
+    // that changes its cells, independently of any renderer switch.
+    try await ssh.write(bytes: Data("printf 'skd-%s\\n' 'renderer-ready'\r".utf8))
+    try await waitFor("The SSH shell did not finish starting") {
+        String(decoding: terminal.getBufferAsData(), as: UTF8.self).contains("skd-renderer-ready")
+    }
+    terminal.feed(text: "\r\nrenderer-check 你好 🚀\r\n")
     terminal.selectAll(nil)
     let selection = terminal.getSelection()
     settings.terminalRenderer = .metal

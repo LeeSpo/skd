@@ -74,22 +74,6 @@ extension Workspace {
         return true
     }
 
-    /// The pane waiting for its host key to be trusted, if any.
-    package var paneAwaitingTrust: Pane? {
-        for group in groups.values.sorted(by: { (Int($0.id) ?? 0) < (Int($1.id) ?? 0) }) {
-            if let tab = group.tabs.first(where: { $0.pane?.fingerprint != nil }) { return tab.pane }
-        }
-        return nil
-    }
-
-    /// The pane waiting for a keyboard-interactive answer, if any.
-    package var paneAwaitingKeyboardInteractive: Pane? {
-        for group in groups.values.sorted(by: { (Int($0.id) ?? 0) < (Int($1.id) ?? 0) }) {
-            if let tab = group.tabs.first(where: { $0.pane?.keyboardInteractive != nil }) { return tab.pane }
-        }
-        return nil
-    }
-
     package var recentConnections: [WelcomeScreen.RecentConnection] {
         connections.recent(limit: 8).map {
             WelcomeScreen.RecentConnection(id: $0.id, name: $0.name, username: $0.username, host: $0.host)
@@ -245,6 +229,8 @@ extension Workspace {
             return
         }
         guard let pane = tab.pane else { return }
+        // The connecting viewport sizes the detached terminal before SSH reads its grid.
+        container.layoutSubtreeIfNeeded()
         pane.host = request.host
         pane.port = String(request.port)
         pane.username = request.username

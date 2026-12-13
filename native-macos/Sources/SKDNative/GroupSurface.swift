@@ -141,7 +141,7 @@ package final class GroupSurface: NSView {
                 workspace?.activateGroup(groupId)
                 workspace?.openLocalTerminal()
             },
-            onOpenSettings: { [weak workspace] in workspace?.settingsOpen = true },
+            onOpenSettings: { [weak workspace] in workspace?.openSettings() },
             onQuickConnect: { [weak workspace] id in
                 guard let workspace else { return }
                 guard let record = workspace.connections.connection(id: id) else {

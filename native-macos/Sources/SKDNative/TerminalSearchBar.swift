@@ -1,88 +1,132 @@
 import AppKit
 import SwiftUI
+import SwiftTerm
 
-/// The overlay of `terminal-search-bar.tsx`: pinned 8pt from the top and the
-/// trailing edge, no search as you type, Enter and the chevrons run a find,
-/// Escape and the close button close the bar and drop the query.
+@MainActor @Observable
+private final class SearchDraft {
+    var query = ""
+    var caseSensitive = false
+    var useRegex = false
+    @ObservationIgnored weak var field: NSTextField?
+}
+
+/// SwiftTerm lays out this view and excludes its frame from its own cursor rects.
 @MainActor
-package struct TerminalSearchBar: View {
-    @Binding private var isVisible: Bool
-    private let colors: ChromeColors
-    private let onFind: (String, Bool, Bool, Bool) -> Void
-    private let onClose: () -> Void
+final class TerminalSearchHost: NSView, TerminalFindBar {
+    weak var findBarDelegate: TerminalFindBarDelegate?
+    private let draft = SearchDraft()
+    private weak var pane: Pane?
 
-    @State private var query = ""
-    @State private var caseSensitive = false
-    @State private var useRegex = false
-
-    package init(isVisible: Binding<Bool>,
-                 colors: ChromeColors,
-                 onFind: @escaping (_ query: String, _ caseSensitive: Bool, _ regex: Bool, _ forward: Bool) -> Void,
-                 onClose: @escaping () -> Void) {
-        _isVisible = isVisible
-        self.colors = colors
-        self.onFind = onFind
-        self.onClose = onClose
+    init(pane: Pane?, appearance: ChromeAppearance) {
+        self.pane = pane
+        super.init(frame: .zero)
+        let host = NSHostingView(rootView: TerminalSearchBar(model: draft, appearance: appearance,
+            onFind: { [weak pane] query, sensitive, regex, forward in
+                if forward { pane?.findNext(query: query, caseSensitive: sensitive, regex: regex) }
+                else { pane?.findPrevious(query: query, caseSensitive: sensitive, regex: regex) }
+            }, onClose: { [weak self] in self?.close() }))
+        host.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(host)
+        NSLayoutConstraint.activate([
+            host.leadingAnchor.constraint(equalTo: leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: trailingAnchor),
+            host.topAnchor.constraint(equalTo: topAnchor),
+            host.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
     }
 
-    package var body: some View {
-        Group {
-            if isVisible {
-                HStack(spacing: 8) {
-                    field
-                    HStack(spacing: 4) {
-                        toggle("Match Case", glyph: "Aa", isOn: $caseSensitive)
-                        toggle("Use Regular Expression", glyph: ".*", isOn: $useRegex)
-                    }
-                    HStack(spacing: 4) {
-                        iconButton("Previous Match (Shift+F3)", .arrowUp) { self.find(forward: false) }
-                        iconButton("Next Match (F3)", .arrowDown) { self.find(forward: true) }
-                    }
-                    .padding(.leading, 8)
-                    .overlay(alignment: .leading) {
-                        Rectangle()
-                            .fill(Color(nsColor: colors.border))
-                            .frame(width: 1)
-                    }
-                    iconButton("Close (Esc)", .close) { self.close() }
-                }
-                .padding(8)
-                .background(Color(nsColor: colors.workspaceBackground).opacity(0.95),
-                            in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(Color(nsColor: colors.border), lineWidth: 1))
-                .shadow(color: .black.opacity(0.3), radius: 10, x: 0, y: 4)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                .padding(.top, 8)
-                .padding(.trailing, 8)
+    required init?(coder: NSCoder) { nil }
+
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .arrow) }
+
+    var searchText: String {
+        get { draft.query }
+        set {
+            // SwiftTerm immediately searches the selection or shared find pasteboard
+            // on show. skd starts with an empty field and searches on submit.
+            if pane?.openingSearch != true { draft.query = newValue }
+        }
+    }
+
+    var options: SearchOptions { SearchOptions(caseSensitive: draft.caseSensitive, regex: draft.useRegex) }
+
+    func focusSearchField() {
+        layoutSubtreeIfNeeded()
+        if let field = draft.field, field.window != nil {
+            field.selectText(nil)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !isHiddenOrHasHiddenAncestor else { return }
+                draft.field?.selectText(nil)
             }
         }
-        .onChange(of: isVisible) { _, visible in
-            if !visible { self.query = "" }
+    }
+
+    func close() {
+        draft.query = ""
+        draft.caseSensitive = false
+        draft.useRegex = false
+        pane?.clearSearch()
+        findBarDelegate?.findBarClose(self)
+    }
+}
+
+private struct TerminalSearchBar: View {
+    @Bindable var model: SearchDraft
+    let appearance: ChromeAppearance
+    let onFind: (String, Bool, Bool, Bool) -> Void
+    let onClose: () -> Void
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var colors: ChromeColors {
+        ChromeColors(palette: appearance.palette, dark: scheme == .dark,
+                     reduceTransparency: reduceTransparency, increaseContrast: contrast == .increased)
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            field
+            HStack(spacing: 4) {
+                toggle("Match Case", glyph: "Aa", isOn: $model.caseSensitive)
+                toggle("Use Regular Expression", glyph: ".*", isOn: $model.useRegex)
+            }
+            HStack(spacing: 4) {
+                iconButton("Previous Match (Shift+F3)", .arrowUp) { self.find(forward: false) }
+                iconButton("Next Match (F3)", .arrowDown) { self.find(forward: true) }
+            }
+            .padding(.leading, 8)
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(SwiftUI.Color(nsColor: colors.border))
+                    .frame(width: 1)
+            }
+            iconButton("Close (Esc)", .close) { onClose() }
         }
+        .padding(8)
+        .background(SwiftUI.Color(nsColor: colors.workspaceBackground).opacity(0.95),
+                    in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6)
+            .strokeBorder(SwiftUI.Color(nsColor: colors.border), lineWidth: 1))
+        .shadow(color: .black.opacity(0.3), radius: 10, x: 0, y: 4)
+        .foregroundStyle(colors.foreground)
     }
 
     private var field: some View {
-        SearchField(text: $query, placeholder: "Find in terminal...",
+        SearchField(model: model, text: $model.query, placeholder: "Find in terminal...",
                     onSubmit: { backward in self.find(forward: !backward) },
-                    onEscape: { self.close() })
+                    onEscape: { onClose() })
             .padding(.horizontal, 10)
             .frame(width: 256, height: 32)
-            .background(Color(nsColor: colors.card), in: RoundedRectangle(cornerRadius: 6))
+            .background(SwiftUI.Color(nsColor: colors.card), in: RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6)
-                .strokeBorder(Color(nsColor: colors.border), lineWidth: 0.5))
+                .strokeBorder(SwiftUI.Color(nsColor: colors.border), lineWidth: 0.5))
     }
 
-    /// `if (!query) return;` in the web bar.
     private func find(forward: Bool) {
-        guard !query.isEmpty else { return }
-        onFind(query, caseSensitive, useRegex, forward)
-    }
-
-    private func close() {
-        query = ""
-        isVisible = false
-        onClose()
+        guard !model.query.isEmpty else { return }
+        onFind(model.query, model.caseSensitive, model.useRegex, forward)
     }
 
     private func toggle(_ help: String, glyph: String, isOn: Binding<Bool>) -> some View {
@@ -125,10 +169,10 @@ private struct SearchBarButtonBody<Label: View>: View {
     var body: some View {
         label
             .frame(width: 32, height: 32)
-            .foregroundStyle(filled ? Color.white : hovering || pressed ? colors.foreground : colors.muted)
+            .foregroundStyle(filled ? SwiftUI.Color.white : hovering || pressed ? colors.foreground : colors.muted)
             .background {
                 RoundedRectangle(cornerRadius: 6)
-                    .fill(filled ? Color(nsColor: colors.primary)
+                    .fill(filled ? SwiftUI.Color(nsColor: colors.primary)
                                  : colors.foreground.opacity(pressed ? 0.14 : hovering ? 0.08 : 0))
             }
             .contentShape(Rectangle())
@@ -141,6 +185,7 @@ private struct SearchBarButtonBody<Label: View>: View {
 /// SwiftUI `TextField` hands to the text input system.
 @MainActor
 private struct SearchField: NSViewRepresentable {
+    let model: SearchDraft
     @Binding var text: String
     let placeholder: String
     let onSubmit: (_ backward: Bool) -> Void
@@ -163,12 +208,7 @@ private struct SearchField: NSViewRepresentable {
         field.cell?.wraps = false
         field.cell?.isScrollable = true
         context.coordinator.attach(field, onSubmit: onSubmit, onEscape: onEscape)
-        // The web bar focuses and selects on the next frame, and again after
-        // 100 ms, which is what makes the context menu path work too.
-        DispatchQueue.main.async { field.window?.makeFirstResponder(field) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            field.currentEditor()?.selectAll(nil)
-        }
+        model.field = field
         return field
     }
 
@@ -203,7 +243,8 @@ private struct SearchField: NSViewRepresentable {
             guard monitor == nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, let field = self.field,
-                      field.currentEditor() === field.window?.firstResponder else { return event }
+                      let window = field.window, window.isKeyWindow, event.window === window,
+                      let editor = field.currentEditor(), editor === window.firstResponder else { return event }
                 switch event.keyCode {
                 case 36, 76, 99:   // return, keypad return, F3
                     self.onSubmit(event.modifierFlags.contains(.shift))

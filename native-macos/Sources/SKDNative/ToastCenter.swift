@@ -18,6 +18,7 @@ package struct Toast: Identifiable, Equatable, Sendable {
     package enum Kind: String, Sendable { case success, error, info, warning, loading }
 
     package let id: String
+    var inSettings = false
     package var kind: Kind
     package var title: String
     package var description: String?
@@ -80,9 +81,10 @@ package final class ToastCenter {
     // MARK: - Enqueue
 
     @discardableResult
-    package func show(_ toast: Toast) -> String? {
+    package func show(_ toast: Toast, inSettings: Bool = false) -> String? {
         guard isEnabled else { return nil }
         var toast = toast
+        toast.inSettings = inSettings
         toast.expiresAt = toast.duration.map { Date().addingTimeInterval($0 / .seconds(1)) }
         if let index = items.firstIndex(where: { $0.id == toast.id }) {
             toast.revision = items[index].revision + 1
@@ -160,6 +162,15 @@ package final class ToastCenter {
         timers[id]?.cancel()
         timers[id] = nil
         pausedRemaining[id] = nil
+    }
+
+    func settingsClosed() {
+        for toast in items where toast.inSettings {
+            setPaused(false, id: toast.id)
+            if let index = items.firstIndex(where: { $0.id == toast.id }) {
+                items[index].inSettings = false
+            }
+        }
     }
 
     package func dismissAll() {

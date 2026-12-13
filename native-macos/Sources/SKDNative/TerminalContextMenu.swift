@@ -219,7 +219,8 @@ package final class TerminalContextMenuView: TerminalView {
         } else if keyMonitor == nil {
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, event.keyCode == f3KeyCode,
-                      self.window?.firstResponder === self else { return event }
+                      let window = self.window, event.window === window, window.isKeyWindow,
+                      window.firstResponder === self else { return event }
                 if event.modifierFlags.contains(.shift) {
                     self.pane?.findPrevious(query: "", caseSensitive: false, regex: false)
                 } else {
@@ -301,7 +302,7 @@ private final class TerminalMenuTarget: NSObject {
 
     @objc func selectAllBuffer(_ sender: Any?) { view?.selectAll(nil) }
 
-    @objc func showSearch(_ sender: Any?) { pane?.searchVisible = true }
+    @objc func showSearch(_ sender: Any?) { pane?.showSearch() }
 
     /// Repeats the last query with the options off, like `findNext('')` there.
     @objc func repeatFindNext(_ sender: Any?) {

@@ -1,34 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// The stack the workspace mounts in its top-trailing corner, the native twin
-/// of `<Toaster position="top-right" />` in `src/App.tsx:1623`.
-@MainActor
-package struct ToastStackView: View {
-    let center: ToastCenter
-    let colors: ChromeColors
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    package init(center: ToastCenter, colors: ChromeColors) {
-        self.center = center
-        self.colors = colors
-    }
-
-    package var body: some View {
-        VStack(alignment: .trailing, spacing: 8) {
-            ForEach(center.items) { toast in
-                ToastCard(toast: toast, colors: colors,
-                          dismiss: { center.dismiss(id: toast.id) },
-                          pause: { center.setPaused($0, id: toast.id) })
-                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-            }
-        }
-        .frame(width: 360)
-        .animation(reduceMotion ? nil : .spring(duration: 0.22), value: center.items)
-    }
-}
-
 @MainActor
 private struct ToastCard: View {
     let toast: Toast
@@ -103,7 +75,6 @@ private struct ToastCard: View {
                 .strokeBorder(tint.opacity(0.3), lineWidth: 1)
                 .allowsHitTesting(false)
         }
-        .shadow(color: .black.opacity(0.3), radius: 10, x: 0, y: 4)
         .onHover { pause($0) }
     }
 
@@ -128,5 +99,136 @@ private struct ToastCard: View {
             }
         }
         .padding(.top, 4)
+    }
+}
+
+/// One panel per card keeps the gaps in the stack available to the workspace.
+@MainActor
+final class ToastPanelController: NSObject {
+    private weak var parent: NSWindow?
+    private let center: ToastCenter
+    private let appearance: ChromeAppearance
+    private let inSettings: Bool
+    private var panels: [String: NSPanel] = [:]
+    private var cards: [Toast] = []
+
+    init(window: NSWindow, workspace: Workspace, inSettings: Bool = false) {
+        parent = window
+        center = workspace.toasts
+        appearance = workspace.appearance
+        self.inSettings = inSettings
+        super.init()
+        let notifications = NotificationCenter.default
+        for name in [NSWindow.didResizeNotification, NSWindow.didChangeScreenNotification,
+                     NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+            notifications.addObserver(self, selector: #selector(layout), name: name, object: window)
+        }
+        notifications.addObserver(self, selector: #selector(close), name: NSWindow.willCloseNotification, object: window)
+        observe()
+    }
+
+    @objc func close() {
+        NotificationCenter.default.removeObserver(self)
+        for panel in panels.values { remove(panel) }
+        panels.removeAll()
+        parent = nil
+    }
+
+    private func remove(_ panel: NSPanel) {
+        panel.parent?.removeChildWindow(panel)
+        panel.orderOut(nil)
+        panel.close()
+    }
+
+    private func observe() {
+        guard let parent else { return }
+        let (enabled, items, theme) = withObservationTracking {
+            (center.isEnabled, center.items.filter { $0.inSettings == inSettings }, appearance.theme)
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observe() }
+        }
+        if !enabled && !center.items.isEmpty { center.dismissAll() }
+        cards = enabled ? items : []
+        for id in panels.keys where !cards.contains(where: { $0.id == id }) {
+            if let panel = panels.removeValue(forKey: id) { remove(panel) }
+        }
+        for toast in cards {
+            let panel = panels[toast.id] ?? makePanel()
+            panel.appearance = theme.appearance
+            let content = ToastContent(toast: toast, center: center, appearance: appearance)
+            if let host = panel.contentView as? NSHostingView<ToastContent> {
+                if host.rootView.toast != toast { host.rootView = content }
+            } else {
+                panel.contentView = NSHostingView(rootView: content)
+            }
+            panels[toast.id] = panel
+        }
+        layout()
+        for panel in panels.values where panel.parent == nil {
+            parent.addChildWindow(panel, ordered: .above)
+            panel.orderFront(nil)
+        }
+    }
+
+    private func makePanel() -> NSPanel {
+        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.hidesOnDeactivate = false
+        panel.isExcludedFromWindowsMenu = true
+        panel.collectionBehavior = [.fullScreenAuxiliary]
+        return panel
+    }
+
+    @objc private func layout() {
+        guard let parent else { return }
+        let frame = parent.convertToScreen(parent.contentLayoutRect)
+        var top = inSettings ? frame.maxY - 8 : parent.frame.maxY - WorkspaceMetrics.toolbarHeight - 8
+        for toast in cards {
+            guard let panel = panels[toast.id], let host = panel.contentView else { continue }
+            let height = ceil(host.fittingSize.height)
+            let target = NSRect(x: frame.maxX - 372, y: top - height, width: 360, height: height)
+            top = target.minY - 8
+            guard target != panel.frame else { continue }
+            let motion = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && !parent.inLiveResize
+            if motion && panel.parent == nil {
+                panel.setFrame(target.offsetBy(dx: 0, dy: 12), display: false)
+                panel.alphaValue = 0
+            }
+            if motion {
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.22
+                    panel.animator().alphaValue = 1
+                    panel.animator().setFrame(target, display: true)
+                }
+            } else {
+                panel.alphaValue = 1
+                panel.setFrame(target, display: true)
+            }
+        }
+    }
+}
+
+private struct ToastContent: View {
+    let toast: Toast
+    let center: ToastCenter
+    let appearance: ChromeAppearance
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        let colors = ChromeColors(palette: appearance.palette, dark: scheme == .dark,
+                                  reduceTransparency: reduceTransparency, increaseContrast: contrast == .increased)
+        ToastCard(toast: toast, colors: colors,
+                  dismiss: { center.dismiss(id: toast.id) },
+                  pause: { center.setPaused($0, id: toast.id) })
+            .foregroundStyle(colors.foreground)
+            .frame(width: 360)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }

@@ -122,7 +122,7 @@ package enum ChromeColorValue {
 @MainActor @Observable
 package final class ChromeAppearance {
     package var theme = ChromeTheme.dark {
-        didSet { applyTheme() }
+        didSet { if oldValue != theme { applyTheme() } }
     }
     package var palette = AppSettingsDefaults.palette
     var isKey = true
@@ -133,12 +133,15 @@ package final class ChromeAppearance {
     }
     @ObservationIgnored private weak var window: WorkspaceWindow?
 
+    @ObservationIgnored weak var settingsWindow: NSWindow?
+
     package func attach(to window: WorkspaceWindow) {
         self.window = window
         applyTheme()
     }
 
     private func applyTheme() {
+        settingsWindow?.appearance = theme.appearance
         guard let window else { return }
         window.appearance = theme.appearance
         window.positionTrafficLights()

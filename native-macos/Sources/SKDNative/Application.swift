@@ -99,6 +99,7 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     package func windowWillClose(_ notification: Notification) { workspace.closeAll() }
     package func applicationWillTerminate(_ notification: Notification) {
+        workspace.settingsWindow.window?.close()
         workspace.editorWindows.closeAll()
         workspace.closeAll()
     }
@@ -128,6 +129,8 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let appMenu = NSMenu(title: appName)
         appMenu.addItem(withTitle: "About \(appName)",
                         action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(action("settings", "Settings…", ","))
         appMenu.addItem(.separator())
         let servicesItem = appMenu.addItem(withTitle: "Services", action: nil, keyEquivalent: "")
         let servicesMenu = NSMenu(title: "Services")
@@ -170,7 +173,7 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         main.addItem(submenuItem(editMenu))
 
         let toolsMenu = NSMenu(title: "Tools")
-        toolsMenu.addItem(action("settings", "Options...", ""))
+        toolsMenu.addItem(action("options", "Options...", ""))
         toolsMenu.addItem(.separator())
         toolsMenu.addItem(action("check_updates", "Check for Updates", ""))
         main.addItem(submenuItem(toolsMenu))
@@ -216,14 +219,18 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func performMenuAction(_ sender: NSMenuItem) {
+        guard validateMenuItem(sender) else { return }
+        let settings = workspace.settingsWindow
         switch sender.identifier?.rawValue {
         case "new_connection", "new_tab": workspace.newConnection()
         case "new_local_terminal": workspace.openLocalTerminal()
         case "save_connection":
-            if let editor = NSApp.keyWindow as? RemoteEditorWindow { editor.save() }
+            if let window = settings.window, window === NSApp.keyWindow { settings.close(saving: true) }
+            else if let editor = NSApp.keyWindow as? RemoteEditorWindow { editor.save() }
             else { workspace.saveActiveConnection() }
         case "close_connection":
-            if let editor = NSApp.keyWindow as? RemoteEditorWindow { editor.performClose(nil) }
+            if let window = settings.window, window === NSApp.keyWindow { settings.close(saving: false) }
+            else if let editor = NSApp.keyWindow as? RemoteEditorWindow { editor.performClose(nil) }
             else if !workspace.closeActiveTab() { NSApp.terminate(nil) }
         case "clone_tab": workspace.duplicateActiveTab()
         case "next_tab": workspace.activateAdjacentTab(forward: true, wrapping: false)
@@ -234,11 +241,12 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             } else if let files = workspace.activeFilePage {
                 files.panel(files.activeSide).browser.searchVisible = true
             } else {
-                workspace.activePane?.searchVisible = true
+                workspace.activePane?.showSearch()
             }
         case "clear_screen": workspace.activePane?.clearScreen()
-        case "settings": workspace.settingsOpen = true
-        case "check_updates": workspace.updates.checkForUpdates()
+        case "settings", "options": workspace.openSettings()
+        case "check_updates":
+            workspace.updates.checkForUpdates(inSettings: settings.window?.isKeyWindow == true)
         case "port_forwarding": workspace.openPortForwarding()
         case "reconnect":
             if let tab = workspace.activeTab { workspace.reconnectTab(id: tab.id) }
@@ -251,12 +259,22 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     package func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let pane = workspace.activePane
-        switch item.identifier?.rawValue {
-        case "new_connection", "new_tab", "new_local_terminal", "close_connection", "settings", "check_updates":
+        let key = NSApp.keyWindow
+        let id = item.identifier?.rawValue
+        let inSettings = key != nil && key === workspace.settingsWindow.window
+        if id == "save_connection" {
+            item.title = inSettings ? "Save Settings" : (key is RemoteEditorWindow ? "Save File" : "Save Connection")
+        }
+        if key?.sheetParent != nil || key?.attachedSheet != nil { return false }
+        if id == "check_updates" { return !workspace.updates.isChecking && workspace.updates.available == nil }
+        if id == "settings" || id == "options" { return true }
+        if inSettings { return id == "close_connection" || id == "save_connection" }
+        if let key, !(key is WorkspaceWindow || key is RemoteEditorWindow) { return false }
+        switch id {
+        case "new_connection", "new_tab", "new_local_terminal", "close_connection":
             return true
         case "save_connection":
             let editor = NSApp.keyWindow as? RemoteEditorWindow
-            item.title = editor == nil ? "Save Connection" : "Save File"
             if let editor { return editor.model.canSave }
             return workspace.activeTab.map { !$0.isLocal && $0.request != nil } ?? false
         case "clone_tab":
@@ -285,7 +303,14 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
 @MainActor
 package final class WorkspaceWindow: NSWindow {
-    package weak var workspace: Workspace?
+    private var toastPanels: ToastPanelController?
+    private var sheetPresenter: WorkspaceSheetPresenter?
+    package weak var workspace: Workspace? {
+        didSet {
+            toastPanels = workspace.map { ToastPanelController(window: self, workspace: $0) }
+            sheetPresenter = workspace.map { WorkspaceSheetPresenter(window: self, workspace: $0) }
+        }
+    }
 
     func positionTrafficLights() {
         guard !styleMask.contains(.fullScreen),
@@ -344,7 +369,7 @@ package final class WorkspaceWindow: NSWindow {
 
     package override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, event.keyCode == 53, workspace?.cancelTabDrag() == true { return }
-        if event.type == .keyDown, handleShortcut(event) { return }
+        if attachedSheet == nil, event.type == .keyDown, handleShortcut(event) { return }
         if event.type == .leftMouseDown, let contentView {
             let location = contentView.convert(event.locationInWindow, from: nil)
             workspace?.activate(responder: contentView.hitTest(location))
@@ -390,11 +415,6 @@ package final class WorkspaceWindow: NSWindow {
                 return true
             case "j":
                 workspace?.toggleBottomPanel()
-                return true
-            case ",":
-                // The welcome screen advertises ⌘. Leave the
-                // item without an accelerator.
-                workspace?.settingsOpen = true
                 return true
             default:
                 break

@@ -151,10 +151,19 @@ package final class UpdateMonitor {
         self.check = check
     }
 
-    package func checkForUpdates() {
-        guard !isChecking else { return }
+    private(set) var inSettings = false
+
+    func settingsClosed() {
+        inSettings = false
+        toasts.settingsClosed()
+    }
+
+    package func checkForUpdates(inSettings: Bool = false) {
+        guard !isChecking, available == nil else { return }
+        self.inSettings = inSettings
         isChecking = true
-        let toastID = toasts.loading("Checking for updates…", id: Self.toastID)
+        let toastID = toasts.show(Toast(id: Self.toastID, kind: .loading, title: "Checking for updates…",
+                                       duration: nil), inSettings: inSettings)
         Task { await finish(toastID: toastID) }
     }
 
@@ -166,9 +175,11 @@ package final class UpdateMonitor {
         isChecking = false
         switch result {
         case .upToDate(let current, _):
-            toasts.success("You're up to date!", description: "skd \(current) is the latest version.")
+            toasts.show(Toast(id: UUID().uuidString, kind: .success, title: "You're up to date!",
+                              description: "skd \(current) is the latest version."), inSettings: inSettings)
         case .failed(let message):
-            toasts.error("Update check failed", description: message)
+            toasts.show(Toast(id: UUID().uuidString, kind: .error, title: "Update check failed",
+                              description: message), inSettings: inSettings)
         case .available(let update):
             available = update
         }

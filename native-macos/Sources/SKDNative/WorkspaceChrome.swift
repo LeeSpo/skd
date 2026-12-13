@@ -50,8 +50,6 @@ package struct WorkspaceChrome: View {
         self.workspace = workspace
     }
 
-    private static let toastTopInset = WorkspaceMetrics.toolbarHeight + 8
-
     private var showsSidebar: Bool { workspace.sidebarVisible && !workspace.zenMode }
 
     package var body: some View {
@@ -115,24 +113,6 @@ package struct WorkspaceChrome: View {
                         .frame(width: sidebarWidth, alignment: .trailing)
                 }
             }
-            .overlay { overlays(colors) }
-            .overlay {
-                if let update = workspace.updates.available {
-                    UpdateDialog(update: update, colors: colors,
-                                 onOpen: {
-                                     NSWorkspace.shared.open(update.pageURL)
-                                     workspace.updates.dismiss()
-                                 },
-                                 onDismiss: { workspace.updates.dismiss() })
-                }
-            }
-            .overlay(alignment: .topTrailing) {
-                if workspace.settings.enableNotifications {
-                    ToastStackView(center: workspace.toasts, colors: colors)
-                        .padding(.top, Self.toastTopInset)
-                        .padding(.trailing, 12)
-                }
-            }
         }
         .font(Typography.Token.body.font)
         .foregroundStyle(colors.foreground)
@@ -186,44 +166,6 @@ package struct WorkspaceChrome: View {
         workspace.settings.save()
     }
 
-    /// One modal at a time, in the order the original can reach them.
-    @ViewBuilder
-    private func overlays(_ colors: ChromeColors) -> some View {
-        if let pending = workspace.connectionDialog {
-            ZStack {
-                SwiftUI.Color.black.opacity(0.15)
-                ConnectionDialog(store: workspace.connections, editing: pending.editing,
-                                 appearance: workspace.appearance,
-                                 onConnect: { request in
-                                     workspace.connectionDialog = nil
-                                     workspace.connect(request)
-                                 },
-                                 onCancel: { workspace.connectionDialog = nil })
-                    .id(pending.id)
-            }
-        } else if let pane = workspace.paneAwaitingTrust {
-            HostKeyTrustDialog(host: pane.host, port: pane.port, fingerprint: pane.fingerprint ?? "",
-                               expectedFingerprint: pane.expectedFingerprint,
-                               colors: colors, isTrusting: pane.busy,
-                               onTrust: { pane.start(trusting: true) },
-                               onCancel: { pane.disconnect() })
-        } else if let pane = workspace.paneAwaitingKeyboardInteractive,
-                  let challenge = pane.keyboardInteractive {
-            KeyboardInteractiveDialog(host: pane.host, challenge: challenge, colors: colors,
-                                      onSubmit: { pane.respondKeyboardInteractive($0) },
-                                      onCancel: { pane.disconnect() })
-                .id(challenge.id)
-        } else if let forwards = workspace.portForwardDialog {
-            PortForwardDialog(session: forwards, store: workspace.connections, colors: colors,
-                              onClose: { workspace.closePortForwarding() })
-                .id(forwards.id)
-        } else if workspace.settingsOpen {
-            SettingsDialog(settings: workspace.settings, appearance: workspace.appearance,
-                           onCheckForUpdates: { workspace.updates.checkForUpdates() },
-                           onClose: { workspace.settingsOpen = false })
-        }
-    }
-
     private func toolbar(_ colors: ChromeColors) -> some View {
         HStack(spacing: 8) {
             if !showsSidebar {
@@ -268,7 +210,7 @@ package struct WorkspaceChrome: View {
                     Button("Port Forwarding…", systemImage: "network") { workspace.openPortForwarding() }
                         .disabled(workspace.activePortForwards == nil)
                     Divider()
-                    Button("Settings…", systemImage: "gearshape") { workspace.settingsOpen = true }
+                    Button("Settings…", systemImage: "gearshape") { workspace.openSettings() }
                 }
             }
             .padding(3)

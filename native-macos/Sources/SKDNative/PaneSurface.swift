@@ -13,6 +13,11 @@ final class PaneSurface: NSView {
         self.pane = pane
         super.init(frame: .zero)
         pane.terminal.rendererSettings = settings
+        pane.terminal.findBarProvider = { [weak pane] in
+            let bar = TerminalSearchHost(pane: pane, appearance: appearance)
+            pane?.searchBar = bar
+            return bar
+        }
         let hosting = NSHostingView(rootView: PaneContent(pane: pane, appearance: appearance,
                                                           settings: settings, isLocal: isLocal,
                                                           name: name, isActiveSplit: isActiveSplit,
@@ -70,6 +75,7 @@ struct ExistingView: NSViewRepresentable {
 @MainActor
 private struct TerminalViewport: NSViewRepresentable {
     let terminal: TerminalContextMenuView
+    let showsTerminal: Bool
     let marginColor: NSColor?
 
     func makeNSView(context: Context) -> TerminalViewportView {
@@ -78,6 +84,7 @@ private struct TerminalViewport: NSViewRepresentable {
 
     func updateNSView(_ view: TerminalViewportView, context: Context) {
         view.marginColor = marginColor
+        view.setTerminalVisible(showsTerminal)
     }
 }
 
@@ -92,11 +99,24 @@ private final class TerminalViewportView: NSView {
     init(terminal: TerminalContextMenuView) {
         self.terminal = terminal
         super.init(frame: .zero)
-        addSubview(terminal)
         registerForDraggedTypes([.fileURL])
     }
 
     required init?(coder: NSCoder) { nil }
+
+    // Continue sizing the grid while disconnected. Detaching the view also
+    // unregisters SwiftTerm's per-window movement monitor on macOS 26.
+    func setTerminalVisible(_ visible: Bool) {
+        if visible, terminal.superview !== self {
+            addSubview(terminal)
+            if let window = window as? WorkspaceWindow, let pane = terminal.pane,
+               pane.connected, window.workspace?.activePane === pane, window.attachedSheet == nil {
+                _ = window.makeFirstResponder(terminal)
+            }
+        } else if !visible, terminal.superview === self {
+            terminal.removeFromSuperview()
+        }
+    }
 
     override func layout() {
         super.layout()
@@ -211,8 +231,8 @@ private struct PaneContent: View {
         let usesTransparentFill = backgroundImage == nil && opacity < 1
         ZStack {
             // Keep the same terminal instance through layout, theme and status updates.
-            TerminalViewport(terminal: pane.terminal, marginColor: usesTransparentFill ? backgroundColor : nil)
-                .opacity(showsTerminal ? 1 : 0)
+            TerminalViewport(terminal: pane.terminal, showsTerminal: showsTerminal,
+                             marginColor: usesTransparentFill ? backgroundColor : nil)
                 .allowsHitTesting(showsTerminal)
                 .accessibilityHidden(!showsTerminal)
             if colors.graphiteDark && appearance.isKey && isActiveSplit() && !pane.isFileDragOver {
@@ -234,17 +254,6 @@ private struct PaneContent: View {
                 } else if showsProgress {
                     progress(colors)
                 }
-            }
-            if pane.searchVisible {
-                TerminalSearchBar(isVisible: $pane.searchVisible, colors: colors,
-                                  onFind: { query, caseSensitive, regex, forward in
-                                      if forward {
-                                          pane.findNext(query: query, caseSensitive: caseSensitive, regex: regex)
-                                      } else {
-                                          pane.findPrevious(query: query, caseSensitive: caseSensitive, regex: regex)
-                                      }
-                                  },
-                                  onClose: { pane.clearSearch() })
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

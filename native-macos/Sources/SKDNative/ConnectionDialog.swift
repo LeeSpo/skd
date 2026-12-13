@@ -162,7 +162,7 @@ package struct ConnectionDialog: View {
                                   increaseContrast: contrast == .increased)
         GeometryReader { geometry in
             let width = min(680, geometry.size.width)
-            let height = min(680, geometry.size.height * 0.85)
+            let height = geometry.size.height
             VStack(spacing: 0) {
                 header(colors)
                 tabBar(colors)
@@ -171,12 +171,6 @@ package struct ConnectionDialog: View {
             }
             .frame(width: width, height: height)
             .background(Color(nsColor: colors.card))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(Color(nsColor: colors.border), lineWidth: 1)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .font(Typography.Token.body.font)
         .foregroundStyle(colors.foreground)

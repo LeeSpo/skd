@@ -130,7 +130,7 @@ extension Workspace {
         }
         if let files = tab.filePage {
             files.panel(files.activeSide).focus()
-        } else if let pane = tab.pane, pane.connected {
+        } else if let pane = tab.pane, pane.connected, pane.terminal.window != nil {
             group.surface.window?.makeFirstResponder(pane.terminal)
         } else {
             group.surface.window?.makeFirstResponder(group.surface)

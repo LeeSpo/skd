@@ -69,32 +69,21 @@ struct PortForwardDialog: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            ZStack {
-                Color.black.opacity(0.2).onTapGesture(perform: onClose)
-                VStack(spacing: 0) {
-                    header
-                    Divider()
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 16) {
-                            notices
-                            bookmarkList
-                            form
-                            activeForwards
-                        }
-                        .padding(18)
-                    }
-                    .defaultScrollAnchor(.top)
+        VStack(spacing: 0) {
+            header
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    notices
+                    bookmarkList
+                    form
+                    activeForwards
                 }
-                .frame(width: min(680, geometry.size.width - 32), height: min(650, geometry.size.height - 48))
-                .background(colors.unexposedPaletteToken("popover"), in: RoundedRectangle(cornerRadius: 12))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 12).strokeBorder(Color(nsColor: colors.border), lineWidth: 1)
-                        .allowsHitTesting(false)
-                }
-                .shadow(color: .black.opacity(0.28), radius: 20, y: 8)
+                .padding(18)
             }
+            .defaultScrollAnchor(.top)
         }
+        .background(colors.unexposedPaletteToken("popover"))
         .task { await session.poll() }
     }
 

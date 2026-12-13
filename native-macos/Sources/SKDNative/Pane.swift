@@ -57,7 +57,7 @@ package final class Pane {
     package var isCommandRunning: Bool { commandState?.withLock { $0 } ?? false }
     @ObservationIgnored private var commandState: OSAllocatedUnfairLock<Bool>?
     @ObservationIgnored private var commandObservation: TerminalOscObservation?
-    private(set) var fingerprint: String?
+    package private(set) var fingerprint: String?
     /// The fingerprint of the saved key when the server presented a different one.
     private(set) var expectedFingerprint: String?
     /// The keyboard-interactive challenge the bridge is waiting on, if any.
@@ -199,12 +199,17 @@ package final class Pane {
                 port: port, username: username, password: "")
             let options = NativeSshOptions(timeoutSeconds: timeoutSeconds, keepAliveSeconds: keepAliveSeconds,
                                            authMethod: auth, hostKeyVerification: hostKeyVerification)
+            let identity = session.identity
             let observer = PaneStageObserver { [weak self] stage in
-                Task { @MainActor in self?.connectStage = stage }
+                Task { @MainActor in
+                    guard let self, self.bridge?.identity == identity else { return }
+                    self.connectStage = stage
+                }
             }
             let interactive = PaneKeyboardInteractiveObserver { [weak self] name, instructions, prompts in
                 Task { @MainActor in
-                    self?.keyboardInteractive = KeyboardInteractiveChallenge(
+                    guard let self, self.bridge?.identity == identity, self.busy else { return }
+                    self.keyboardInteractive = KeyboardInteractiveChallenge(
                         name: name, instructions: instructions, prompts: prompts)
                 }
             }
@@ -412,6 +417,7 @@ package final class Pane {
     }
 
     package func disconnect(message: String = "Disconnected") {
+        closeSearch()
         logMonitor.disconnected()
         if let portForwards {
             portForwardCleanup = portForwards.close()
@@ -470,8 +476,26 @@ package final class Pane {
 
     // MARK: - Search
 
-    /// Whether the search bar overlay shows; the SwiftUI chrome binds to it.
-    package var searchVisible = false
+    @ObservationIgnored weak var searchBar: TerminalSearchHost?
+    @ObservationIgnored private(set) var openingSearch = false
+    package var searchVisible: Bool { searchBar?.isHidden == false }
+
+    package func showSearch() {
+        guard terminal.window != nil else { return }
+        if searchVisible {
+            searchBar?.focusSearchField()
+            return
+        }
+        openingSearch = true
+        defer { openingSearch = false }
+        let item = NSMenuItem()
+        item.tag = NSTextFinder.Action.showFindInterface.rawValue
+        terminal.performTextFinderAction(item)
+    }
+
+    package func closeSearch() {
+        if searchVisible { searchBar?.close() }
+    }
 
     /// The term the search addon keeps, so F3 and the context menu repeat it
     /// when the bar passes an empty query.

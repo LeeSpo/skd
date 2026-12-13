@@ -42,7 +42,7 @@ private struct Choice: Identifiable, Hashable {
 
 @MainActor
 package struct SettingsDialog: View {
-    private enum Tab: String, CaseIterable, Hashable {
+    enum Tab: String, CaseIterable, Hashable {
         case appearance, terminal, editor, connection, security, keyboard, advanced
 
         var label: String {
@@ -83,35 +83,29 @@ package struct SettingsDialog: View {
         Choice(id: "tile", name: "Tile (repeat)"),
     ]
 
-    private let settings: AppSettings
-    private let appearance: ChromeAppearance
+    private let session: SettingsSession
+    private var appearance: ChromeAppearance { session.appearance }
+    private var draft: AppSettings { session.draft }
+    private let onTabChange: (Tab) -> Void
     private let onCheckForUpdates: () -> Void
-    private let onClose: () -> Void
+    private let onClose: (Bool) -> Void
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    @State private var draft: AppSettings
-    @State private var originalTheme: ChromeTheme
-    @State private var originalPalette: ChromePalette
     @State private var activeTab: Tab = .appearance
     @State private var installedFonts: [String]?
     @State private var showingResetConfirmation = false
     @State private var backgroundImageError: String?
-    @State private var closed = false
 
-    package init(settings: AppSettings,
-                 appearance: ChromeAppearance,
-                 onCheckForUpdates: @escaping () -> Void = {},
-                 onClose: @escaping () -> Void) {
-        self.settings = settings
-        self.appearance = appearance
+    init(session: SettingsSession, tab: Tab, onTabChange: @escaping (Tab) -> Void,
+         onCheckForUpdates: @escaping () -> Void, onClose: @escaping (Bool) -> Void) {
+        self.session = session
+        _activeTab = State(initialValue: tab)
+        self.onTabChange = onTabChange
         self.onCheckForUpdates = onCheckForUpdates
         self.onClose = onClose
-        _draft = State(initialValue: AppSettings(copying: settings))
-        _originalTheme = State(initialValue: appearance.theme)
-        _originalPalette = State(initialValue: appearance.palette)
     }
 
     package var body: some View {
@@ -119,42 +113,26 @@ package struct SettingsDialog: View {
                                   reduceTransparency: reduceTransparency,
                                   increaseContrast: contrast == .increased)
         let tokens = DialogTokens(colors)
-        GeometryReader { geometry in
-            ZStack {
-                // Radix closes the dialog on a pointer-down outside the sheet.
-                Color.black.opacity(0.15)
-                    .onTapGesture { cancel() }
-                sheet(colors, tokens)
-                    .frame(width: min(896, geometry.size.width), height: geometry.size.height * 0.85)
+        settingsContent(colors, tokens)
+            .onChange(of: activeTab) { _, tab in onTabChange(tab) }
+            .font(Typography.Token.body.font)
+            .foregroundStyle(colors.foreground)
+            .onAppear {
+                if installedFonts == nil { installedFonts = AppSettings.installedMonospaceFonts() }
             }
-            .frame(width: geometry.size.width, height: geometry.size.height)
-        }
-        .font(Typography.Token.body.font)
-        .foregroundStyle(colors.foreground)
-        .onAppear {
-            if installedFonts == nil { installedFonts = AppSettings.installedMonospaceFonts() }
-        }
-        .onChange(of: draft.terminalOpacity) { _, opacity in
-            appearance.previewTerminalOpacity = opacity
-        }
-        .onChange(of: draft.terminalThemeId) { _, id in
-            appearance.previewTerminalThemeId = id
-        }
-        .onDisappear {
-            appearance.previewTerminalOpacity = nil
-            appearance.previewTerminalThemeId = nil
-        }
-        .onExitCommand { cancel() }
-        .confirmationDialog("Are you sure you want to reset all settings to defaults?",
-                            isPresented: $showingResetConfirmation, titleVisibility: .visible) {
-            Button("Reset to Defaults", role: .destructive) { resetDraft() }
-            Button("Cancel", role: .cancel) {}
-        }
+            .onChange(of: draft.terminalOpacity) { _, _ in session.preview() }
+            .onChange(of: draft.terminalThemeId) { _, _ in session.preview() }
+            .onExitCommand { onClose(false) }
+            .confirmationDialog("Are you sure you want to reset all settings to defaults?",
+                                isPresented: $showingResetConfirmation, titleVisibility: .visible) {
+                Button("Reset to Defaults", role: .destructive) { resetDraft() }
+                Button("Cancel", role: .cancel) {}
+            }
     }
 
     // MARK: - Frame
 
-    private func sheet(_ colors: ChromeColors, _ tokens: DialogTokens) -> some View {
+    private func settingsContent(_ colors: ChromeColors, _ tokens: DialogTokens) -> some View {
         VStack(spacing: 0) {
             header(colors, tokens)
             HStack(spacing: 0) {
@@ -165,10 +143,6 @@ package struct SettingsDialog: View {
             footer(colors, tokens)
         }
         .background(tokens.color("popover"))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12)
-            .strokeBorder(Color(nsColor: colors.border), lineWidth: 1))
-        .shadow(color: .black.opacity(0.16), radius: 14, y: 8)
     }
 
     private func header(_ colors: ChromeColors, _ tokens: DialogTokens) -> some View {
@@ -188,10 +162,6 @@ package struct SettingsDialog: View {
         .background(tokens.color("panel-header-bg"))
         .overlay(alignment: .bottom) {
             Rectangle().fill(Color(nsColor: colors.panelBorder)).frame(height: 1)
-        }
-        .overlay(alignment: .topTrailing) {
-            DialogCloseButton(colors: colors, tokens: tokens) { cancel() }
-                .padding(12)
         }
     }
 
@@ -245,11 +215,11 @@ package struct SettingsDialog: View {
             Button("Reset to Defaults") { showingResetConfirmation = true }
                 .buttonStyle(.borderless)
             Spacer(minLength: 8)
-            Button("Cancel") { cancel() }
+            Button("Cancel") { onClose(false) }
                 .buttonStyle(.borderless)
                 .keyboardShortcut(.cancelAction)
             Button {
-                save()
+                onClose(true)
             } label: {
                 Text("Save Settings").frame(minWidth: 120)
             }
@@ -284,8 +254,7 @@ package struct SettingsDialog: View {
                         Spacer()
                         Button("Use Graphite Preset") {
                             draft.applyGraphitePreset()
-                            appearance.theme = draft.theme
-                            appearance.palette = draft.palette
+                            session.preview()
                         }
                         .controlSize(.small)
                         .help("Dark Graphite, matching terminal colors and 60% opacity")
@@ -425,7 +394,7 @@ package struct SettingsDialog: View {
             guard response == .OK, let url = panel.url else { return }
             loadBackgroundImage(from: url)
         }
-        if let window = NSApp.keyWindow {
+        if let window = session.window {
             panel.beginSheetModal(for: window, completionHandler: load)
         } else {
             load(panel.runModal())
@@ -800,7 +769,7 @@ package struct SettingsDialog: View {
 
     /// Theme and palette preview live, like `applyTheme` in the original.
     private var themeBinding: Binding<ChromeTheme> {
-        Binding(get: { draft.theme }, set: { draft.theme = $0; appearance.theme = $0 })
+        Binding(get: { draft.theme }, set: { draft.theme = $0; session.preview() })
     }
 
     private var transparencyBinding: Binding<Bool> {
@@ -813,57 +782,13 @@ package struct SettingsDialog: View {
 
     private func select(_ palette: ChromePalette) {
         draft.palette = palette
-        appearance.palette = palette
+        session.preview()
     }
 
     private func resetDraft() {
         draft.resetToDefaults()
         backgroundImageError = nil
-        appearance.theme = draft.theme
-        appearance.palette = draft.palette
-    }
-
-    private func cancel() {
-        guard !closed else { return }
-        closed = true
-        appearance.theme = originalTheme
-        appearance.palette = originalPalette
-        onClose()
-    }
-
-    private func save() {
-        guard !closed else { return }
-        closed = true
-        settings.copyValues(from: draft)
-        settings.save()
-        onClose()
-    }
-}
-
-@MainActor
-private struct DialogCloseButton: View {
-    let colors: ChromeColors
-    let tokens: DialogTokens
-    let action: () -> Void
-    @State private var hovering = false
-
-    init(colors: ChromeColors, tokens: DialogTokens, action: @escaping () -> Void) {
-        self.colors = colors
-        self.tokens = tokens
-        self.action = action
-    }
-
-    var body: some View {
-        Button(action: action) {
-            ChromeIcon.close.view(size: 16)
-                .frame(width: 28, height: 28)
-                .background(Circle().fill(hovering ? tokens.color("surface-hover") : Color.clear))
-                .foregroundStyle(hovering ? colors.foreground : colors.muted)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .accessibilityLabel("Close")
+        session.preview()
     }
 }
 
