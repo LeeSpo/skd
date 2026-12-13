@@ -24,9 +24,15 @@ package final class TerminalContextMenuView: TerminalView {
     private var menuTarget: TerminalMenuTarget?
     private var captureContextLink: ((String) -> Void)?
     private var keyMonitor: Any?
+    private var interactiveResizing = false
+    private var resizedDuringLiveResize = false
 
     // The workspace allows background dragging. Let SwiftTerm handle presses on terminal text.
     package override var mouseDownCanMoveWindow: Bool { false }
+
+    // Report panel/split divider drags as live resizes so SwiftTerm coalesces
+    // reflows via `queueSizeChange` instead of running `Buffer.reflow` on every drag step.
+    package override var inLiveResize: Bool { super.inLiveResize || interactiveResizing }
 
     // SwiftTerm inserts a full-size Metal surface above the terminal text.
     // Leave the scrollbar and all other controls to AppKit.
@@ -59,14 +65,35 @@ package final class TerminalContextMenuView: TerminalView {
 
     package override func setFrameSize(_ newSize: NSSize) {
         let sizeChanged = frame.size != newSize
+        if sizeChanged && inLiveResize {
+            resizedDuringLiveResize = true
+        }
         super.setFrameSize(newSize)
-        guard sizeChanged, !inLiveResize, !closing, isUsingMetalRenderer,
-              let window, window.isVisible, window.occlusionState.contains(.visible),
-              !isHiddenOrHasHiddenAncestor,
-              newSize.width > 0, newSize.height > 0 else { return }
-        // Redraw synchronously on panel drags so the Metal drawable stays aligned
-        // with the new bounds instead of lagging behind on the background loop.
-        drawMetalFrameNow()
+    }
+
+    package override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        commitPendingLiveResize()
+    }
+
+    func setInteractiveResizing(_ active: Bool) {
+        guard interactiveResizing != active else { return }
+        interactiveResizing = active
+        if !active {
+            commitPendingLiveResize()
+        }
+    }
+
+    private func commitPendingLiveResize() {
+        guard !inLiveResize else { return }
+        if resizedDuringLiveResize {
+            resizedDuringLiveResize = false
+            if frame.width > 0 && frame.height > 0 {
+                // Commit the final grid synchronously once dragging stops.
+                super.setFrameSize(frame.size)
+            }
+        }
+        pane?.flushPendingResize()
     }
 
     // MARK: - Rendering

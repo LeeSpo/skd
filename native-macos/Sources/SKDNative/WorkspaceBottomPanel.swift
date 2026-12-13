@@ -1,23 +1,48 @@
 import AppKit
 import SwiftUI
 
+/// Discrete layout breakpoints for the bottom panel bar so horizontal drags do
+/// not re-evaluate the bar or file browser on every pixel.
+enum BottomPanelBarLayout: Equatable {
+    case compact
+    case standard
+    case withDirectory
+    case wide
+
+    init(width: CGFloat) {
+        if width < 310 {
+            self = .compact
+        } else if width < 410 {
+            self = .standard
+        } else if width < 560 {
+            self = .withDirectory
+        } else {
+            self = .wide
+        }
+    }
+
+    var compact: Bool { self == .compact }
+    var showsDirectory: Bool { self == .withDirectory || self == .wide }
+    var inlineTools: Bool { self == .wide }
+}
+
 /// The same capsule heads the collapsed drawer, the file list and Compose.
 @MainActor
 struct BottomPanelBar: View {
     static let height: CGFloat = 46
     let workspace: Workspace
     let colors: ChromeColors
-    let width: CGFloat
+    let layout: BottomPanelBarLayout
     let toggle: () -> Void
 
     var fileTitle: String { workspace.activePane?.kind == .local ? "Local Files" : "Files" }
-    var inlineTools: Bool { width >= 560 }
+    var inlineTools: Bool { layout.inlineTools }
     private var expanded: Bool { workspace.showsBottomPanel }
 
     var body: some View {
         row {
             // Only read the shell's path here. Opening a listing or SFTP is the drawer's job.
-            if !expanded, width >= 410, let pane = workspace.activePane, let path = pane.currentDirectory {
+            if !expanded, layout.showsDirectory, let pane = workspace.activePane, let path = pane.currentDirectory {
                 directory(path, local: pane.kind == .local)
                     .padding(.leading, 4)
             }
@@ -28,7 +53,7 @@ struct BottomPanelBar: View {
     func row<Tools: View>(@ViewBuilder tools: () -> Tools) -> some View {
         let toggleTitle = expanded ? "Close Bottom Panel" : "Expand Bottom Panel"
         return HStack(spacing: 8) {
-            BottomPanelCapsule(colors: colors, fileTitle: fileTitle, compact: width < 310,
+            BottomPanelCapsule(colors: colors, fileTitle: fileTitle, compact: layout.compact,
                                selection: expanded ? workspace.bottomPanelTab : nil) { tab in
                 let shouldToggle = !expanded || workspace.bottomPanelTab == tab
                 workspace.bottomPanelTab = tab

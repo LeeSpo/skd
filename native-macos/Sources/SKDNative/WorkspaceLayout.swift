@@ -160,7 +160,8 @@ extension Workspace {
                      horizontal: Bool, newFirst: Bool) {
         guard let current = groups[groupId]?.surface else { return }
         container.layoutSubtreeIfNeeded()
-        let split = NSSplitView(frame: current.frame)
+        let split = WorkspaceSplitView(frame: current.frame)
+        split.workspace = self
         split.isVertical = horizontal
         split.dividerStyle = .thin
         replace(current, with: split, in: page)
@@ -212,5 +213,18 @@ extension Workspace {
         } else {
             replacePageRoot(in: page, with: replacement)
         }
+    }
+}
+
+/// Keeps split-divider drags on SwiftTerm's live-resize path so horizontal and
+/// vertical splits coalesce reflows off the main thread.
+@MainActor
+private final class WorkspaceSplitView: NSSplitView {
+    weak var workspace: Workspace?
+
+    override func mouseDown(with event: NSEvent) {
+        workspace?.beginInteractiveResize()
+        defer { workspace?.endInteractiveResize() }
+        super.mouseDown(with: event)
     }
 }

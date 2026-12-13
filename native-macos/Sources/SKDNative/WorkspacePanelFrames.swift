@@ -7,13 +7,14 @@ struct SidebarDivider: View {
     let colors: ChromeColors
     var rightPanel = false
     let isDragging: Bool
+    var onDragStart: (() -> Void)? = nil
     let onDrag: (CGFloat) -> Void
     let onEnd: (CGFloat) -> Void
     @State private var isHovering = false
 
     var body: some View {
         HorizontalResizeHandle(identifier: rightPanel ? "skd-right-panel-divider" : "skd-sidebar-divider",
-                               onDrag: onDrag, onEnd: onEnd)
+                               onDragStart: onDragStart, onDrag: onDrag, onEnd: onEnd)
             .frame(width: 8)
             .frame(maxHeight: .infinity)
             .overlay(alignment: rightPanel ? .leading : .trailing) {
@@ -31,6 +32,7 @@ struct SidebarDivider: View {
 @MainActor
 struct HorizontalResizeHandle: NSViewRepresentable {
     let identifier: String
+    var onDragStart: (() -> Void)? = nil
     let onDrag: (CGFloat) -> Void
     let onEnd: (CGFloat) -> Void
 
@@ -41,6 +43,7 @@ struct HorizontalResizeHandle: NSViewRepresentable {
     }
 
     func updateNSView(_ view: HorizontalResizeHandleView, context: Context) {
+        view.onDragStart = onDragStart
         view.onDrag = onDrag
         view.onEnd = onEnd
     }
@@ -48,6 +51,7 @@ struct HorizontalResizeHandle: NSViewRepresentable {
 
 @MainActor
 final class HorizontalResizeHandleView: NSView {
+    var onDragStart: (() -> Void)?
     var onDrag: ((CGFloat) -> Void)?
     var onEnd: ((CGFloat) -> Void)?
     private var startX: CGFloat?
@@ -64,6 +68,7 @@ final class HorizontalResizeHandleView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         startX = event.locationInWindow.x
+        onDragStart?()
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -75,6 +80,14 @@ final class HorizontalResizeHandleView: NSView {
         guard let startX else { return }
         self.startX = nil
         onEnd?(event.locationInWindow.x - startX)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil, startX != nil {
+            startX = nil
+            onEnd?(0)
+        }
     }
 }
 
@@ -168,13 +181,75 @@ struct RightPanelPlaceholder: View {
 }
 
 @MainActor
+struct SidebarFrame: View {
+    let workspace: Workspace
+    let colors: ChromeColors
+    let tint: Color
+    let defaultWidth: Double
+    @State private var translation: CGFloat = 0
+
+    private var restingWidth: Double { width(workspace.settings.sidebarWidth ?? defaultWidth) }
+
+    private func width(_ proposed: Double) -> Double {
+        let range = AppSettingsDefaults.sidebarWidthRange
+        return min(range.upperBound, max(range.lowerBound, proposed))
+    }
+
+    var body: some View {
+        ConnectionSidebar(store: workspace.connections, colors: colors,
+                          appearance: workspace.appearance,
+                          activeConnectionId: workspace.activeConnectionId,
+                          onConnect: { workspace.connect($0) },
+                          onEdit: { workspace.editConnection($0) },
+                          onNewConnection: { workspace.newConnection() },
+                          onNewLocalTerminal: { workspace.openLocalTerminal() },
+                          onToggleSidebar: { workspace.sidebarVisible = false })
+            .padding(WorkspaceMetrics.sidebarInset)
+            .frame(width: width(restingWidth + translation))
+            .background { sidebarBackdrop }
+            .overlay(alignment: .trailing) {
+                SidebarDivider(colors: colors, isDragging: translation != 0,
+                               onDragStart: { workspace.beginInteractiveResize() },
+                               onDrag: { translation = $0 },
+                               onEnd: finishResize)
+            }
+    }
+
+    @ViewBuilder
+    private var sidebarBackdrop: some View {
+        // Continue the toolbar tint around the card, keeping Graphite glass clear underneath.
+        if colors.graphiteDark && colors.usesMaterial {
+            tint.overlay {
+                ConnectionSidebar.shape
+                    .padding(WorkspaceMetrics.sidebarInset)
+                    .blendMode(.destinationOut)
+            }
+            .compositingGroup()
+        } else {
+            tint
+        }
+    }
+
+    private func finishResize(_ translation: CGFloat) {
+        defer {
+            self.translation = 0
+            workspace.endInteractiveResize()
+        }
+        let resized = width(restingWidth + translation)
+        guard resized != restingWidth else { return }
+        workspace.settings.sidebarWidth = resized
+        workspace.settings.save()
+    }
+}
+
+@MainActor
 struct RightPanelFrame: View {
     @Bindable var workspace: Workspace
     let colors: ChromeColors
-    let available: CGFloat
+    let defaultWidth: Double
     @State private var translation: CGFloat = 0
 
-    private var restingWidth: Double { width(workspace.settings.rightPanelWidth ?? available * 0.24) }
+    private var restingWidth: Double { width(workspace.settings.rightPanelWidth ?? defaultWidth) }
 
     private func width(_ proposed: Double) -> Double {
         let range = AppSettingsDefaults.rightPanelWidthRange
@@ -206,6 +281,7 @@ struct RightPanelFrame: View {
         .background(Color(nsColor: colors.panelSurface))
         .overlay(alignment: .leading) {
             SidebarDivider(colors: colors, rightPanel: true, isDragging: translation != 0,
+                           onDragStart: { workspace.beginInteractiveResize() },
                            onDrag: { translation = $0 }, onEnd: finishResize)
         }
     }
@@ -236,7 +312,10 @@ struct RightPanelFrame: View {
     }
 
     private func finishResize(_ translation: CGFloat) {
-        defer { self.translation = 0 }
+        defer {
+            self.translation = 0
+            workspace.endInteractiveResize()
+        }
         let resized = width(restingWidth - translation)
         guard resized != restingWidth else { return }
         workspace.settings.rightPanelWidth = resized
@@ -305,7 +384,8 @@ struct BottomPanelFrame: View {
     }
 
     private var handle: some View {
-        BottomPanelResizeHandle(onDrag: { translation = $0 }, onEnd: finishResize)
+        BottomPanelResizeHandle(onDragStart: { workspace.beginInteractiveResize() },
+                                onDrag: { translation = $0 }, onEnd: finishResize)
             .frame(maxWidth: .infinity)
             .frame(height: Self.hitHeight)
             .overlay {
@@ -320,7 +400,10 @@ struct BottomPanelFrame: View {
     }
 
     private func finishResize(_ translation: CGFloat) {
-        defer { self.translation = 0 }
+        defer {
+            self.translation = 0
+            workspace.endInteractiveResize()
+        }
         guard let percent = sizing.resizedPercent(translation: translation) else { return }
         if percent == 0 {
             workspace.bottomPanelVisible = false
@@ -366,6 +449,7 @@ struct BottomPanelFrame: View {
 
 @MainActor
 private struct BottomPanelResizeHandle: NSViewRepresentable {
+    var onDragStart: (() -> Void)? = nil
     let onDrag: (CGFloat) -> Void
     let onEnd: (CGFloat) -> Void
 
@@ -376,6 +460,7 @@ private struct BottomPanelResizeHandle: NSViewRepresentable {
     }
 
     func updateNSView(_ view: BottomPanelResizeHandleView, context: Context) {
+        view.onDragStart = onDragStart
         view.onDrag = onDrag
         view.onEnd = onEnd
     }
@@ -383,6 +468,7 @@ private struct BottomPanelResizeHandle: NSViewRepresentable {
 
 @MainActor
 private final class BottomPanelResizeHandleView: NSView {
+    var onDragStart: (() -> Void)?
     var onDrag: ((CGFloat) -> Void)?
     var onEnd: ((CGFloat) -> Void)?
     private var startY: CGFloat?
@@ -399,6 +485,7 @@ private final class BottomPanelResizeHandleView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         startY = event.locationInWindow.y
+        onDragStart?()
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -410,5 +497,13 @@ private final class BottomPanelResizeHandleView: NSView {
         guard let startY else { return }
         self.startY = nil
         onEnd?(startY - event.locationInWindow.y)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil, startY != nil {
+            startY = nil
+            onEnd?(0)
+        }
     }
 }

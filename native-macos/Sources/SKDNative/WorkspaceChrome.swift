@@ -36,6 +36,14 @@ struct WorkspaceGlass<Surface: InsettableShape>: ViewModifier {
     }
 }
 
+/// Holds the latest measured window geometry without invalidating SwiftUI when
+/// no panel width or drawer height depends on it.
+@MainActor
+private final class ChromeGeometryBox {
+    var windowWidth: CGFloat = 0
+    var contentHeight: CGFloat = 0
+}
+
 @MainActor
 package struct WorkspaceChrome: View {
     @Bindable var workspace: Workspace
@@ -44,7 +52,9 @@ package struct WorkspaceChrome: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var newTabMenuOpen = false
-    @State private var sidebarTranslation: CGFloat = 0
+    @State private var geometry = ChromeGeometryBox()
+    @State private var defaultSidebarWidth: Double = AppSettingsDefaults.sidebarWidthRange.lowerBound
+    @State private var defaultRightPanelWidth: Double = AppSettingsDefaults.rightPanelWidthRange.lowerBound
 
     package init(workspace: Workspace) {
         self.workspace = workspace
@@ -58,60 +68,40 @@ package struct WorkspaceChrome: View {
                                   workspaceThemeId: workspace.activePane == nil ? nil : workspace.appearance.terminalThemeId(workspace.settings))
         let opacity = workspace.activePane == nil ? 1 : colors.terminalOpacity(workspace.settings, appearance: workspace.appearance)
         let tint = Color(nsColor: colors.toolbarBackground).opacity(opacity)
-        GeometryReader { geometry in
-            let sidebarWidth = resolvedSidebarWidth(available: geometry.size.width,
-                                                   translation: sidebarTranslation)
-            HStack(spacing: 0) {
-                if showsSidebar {
-                    ConnectionSidebar(store: workspace.connections, colors: colors,
-                                      appearance: workspace.appearance,
-                                      activeConnectionId: workspace.activeConnectionId,
-                                      onConnect: { workspace.connect($0) },
-                                      onEdit: { workspace.editConnection($0) },
-                                      onNewConnection: { workspace.newConnection() },
-                                      onNewLocalTerminal: { workspace.openLocalTerminal() },
-                                      onToggleSidebar: { workspace.sidebarVisible = false })
-                        .padding(WorkspaceMetrics.sidebarInset)
-                        .frame(width: sidebarWidth)
-                        .background {
-                            // Continue the toolbar tint around the card, keeping Graphite glass clear underneath.
-                            tint.overlay {
-                                if colors.graphiteDark && colors.usesMaterial {
-                                    ConnectionSidebar.shape
-                                        .padding(WorkspaceMetrics.sidebarInset)
-                                        .blendMode(.destinationOut)
-                                }
-                            }
-                            .compositingGroup()
-                        }
-                }
-                VStack(spacing: 0) {
-                    toolbar(colors).background(tint)
-                    GeometryReader { content in
-                        VStack(spacing: 0) {
-                            ExistingView(view: workspace.container)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .background { WorkspaceBackdrop(workspace: workspace, colors: colors) }
-                                .transaction { $0.animation = nil }
-                            if workspace.showsBottomPanel || workspace.showsPanelShortcuts {
-                                bottomDrawer(colors, available: content.size)
-                                    .background(tint)
-                            }
-                        }
-                    }
-                }
-                if workspace.showsRightPanel {
-                    RightPanelFrame(workspace: workspace, colors: colors, available: geometry.size.width)
-                        .background(tint)
-                }
+        // Read the fallback width states so SwiftUI re-evaluates only while an unsaved default tracks window resizes.
+        let sidebarFallback = workspace.settings.sidebarWidth == nil
+            ? (geometry.windowWidth > 0 ? Self.defaultSidebarWidth(for: geometry.windowWidth) : defaultSidebarWidth)
+            : defaultSidebarWidth
+        let rightPanelFallback = workspace.settings.rightPanelWidth == nil
+            ? (geometry.windowWidth > 0 ? Self.defaultRightPanelWidth(for: geometry.windowWidth) : defaultRightPanelWidth)
+            : defaultRightPanelWidth
+        let _ = (defaultSidebarWidth, defaultRightPanelWidth)
+        HStack(spacing: 0) {
+            if showsSidebar {
+                SidebarFrame(workspace: workspace, colors: colors, tint: tint, defaultWidth: sidebarFallback)
             }
-            .overlay(alignment: .topLeading) {
-                if showsSidebar {
-                    SidebarDivider(colors: colors, isDragging: sidebarTranslation != 0,
-                                   onDrag: { sidebarTranslation = $0 },
-                                   onEnd: { finishSidebarResize($0, available: geometry.size.width) })
-                        .frame(width: sidebarWidth, alignment: .trailing)
-                }
+            VStack(spacing: 0) {
+                toolbar(colors).background(tint)
+                WorkspaceContentArea(workspace: workspace, colors: colors, tint: tint,
+                                     toggleBottomPanel: toggleBottomPanel)
+            }
+            if workspace.showsRightPanel {
+                RightPanelFrame(workspace: workspace, colors: colors, defaultWidth: rightPanelFallback)
+                    .background(tint)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { width in
+            geometry.windowWidth = width
+            if workspace.settings.sidebarWidth == nil {
+                let next = Self.defaultSidebarWidth(for: width)
+                if next != defaultSidebarWidth { defaultSidebarWidth = next }
+            }
+            if workspace.showsRightPanel && workspace.settings.rightPanelWidth == nil {
+                let next = Self.defaultRightPanelWidth(for: width)
+                if next != defaultRightPanelWidth { defaultRightPanelWidth = next }
             }
         }
         .font(Typography.Token.body.font)
@@ -120,6 +110,18 @@ package struct WorkspaceChrome: View {
         .onChange(of: workspace.showsBottomPanel) { wasOpen, isOpen in
             if wasOpen && !isOpen && workspace.activePane != nil {
                 workspace.focus(groupId: workspace.activeGroup.id)
+            }
+        }
+        .onChange(of: workspace.showsRightPanel) { _, isOpen in
+            if isOpen, workspace.settings.rightPanelWidth == nil, geometry.windowWidth > 0 {
+                let next = Self.defaultRightPanelWidth(for: geometry.windowWidth)
+                if next != defaultRightPanelWidth { defaultRightPanelWidth = next }
+            }
+        }
+        .onChange(of: workspace.settings.sidebarWidth == nil) { _, isDefault in
+            if isDefault, geometry.windowWidth > 0 {
+                let next = Self.defaultSidebarWidth(for: geometry.windowWidth)
+                if next != defaultSidebarWidth { defaultSidebarWidth = next }
             }
         }
         .onChange(of: workspace.activePortForwards?.id) { _, id in
@@ -134,36 +136,16 @@ package struct WorkspaceChrome: View {
         }
     }
 
-    private func bottomDrawer(_ colors: ChromeColors, available: CGSize) -> some View {
-        let bar = BottomPanelBar(workspace: workspace, colors: colors, width: available.width,
-                                 toggle: toggleBottomPanel)
-        let sizing = BottomPanelSizing(available: available.height, savedSize: workspace.settings.bottomPanelSize)
-        // Slide the drawer from the capsule's resting position without animating the terminal grid.
-        return ZStack(alignment: .bottom) {
-            if workspace.showsBottomPanel {
-                BottomPanelFrame(workspace: workspace, colors: colors, bar: bar, sizing: sizing)
-                    .transition(.offset(y: max(0, sizing.height() - BottomPanelBar.height)))
-                    .zIndex(1)
-            } else {
-                bar.transition(.identity)
-            }
-        }
-    }
-
-    /// Use 18% of the window until the first resize, then the dragged width in points.
-    private func resolvedSidebarWidth(available: CGFloat, translation: CGFloat = 0) -> Double {
+    /// Use 18% of the window until the first resize, clamped to the sidebar bounds.
+    private static func defaultSidebarWidth(for available: CGFloat) -> Double {
         let range = AppSettingsDefaults.sidebarWidthRange
-        let resting = workspace.settings.sidebarWidth ?? available * 0.18
-        let clamped = min(range.upperBound, max(range.lowerBound, resting))
-        return min(range.upperBound, max(range.lowerBound, clamped + translation))
+        return min(range.upperBound, max(range.lowerBound, Double(available) * 0.18))
     }
 
-    private func finishSidebarResize(_ translation: CGFloat, available: CGFloat) {
-        defer { sidebarTranslation = 0 }
-        let resized = resolvedSidebarWidth(available: available, translation: translation)
-        guard resized != resolvedSidebarWidth(available: available) else { return }
-        workspace.settings.sidebarWidth = resized
-        workspace.settings.save()
+    /// Use 24% of the window until the first resize, clamped to the right panel bounds.
+    private static func defaultRightPanelWidth(for available: CGFloat) -> Double {
+        let range = AppSettingsDefaults.rightPanelWidthRange
+        return min(range.upperBound, max(range.lowerBound, Double(available) * 0.24))
     }
 
     private func toolbar(_ colors: ChromeColors) -> some View {
@@ -257,6 +239,64 @@ package struct WorkspaceChrome: View {
             .opacity(disabled ? 0.5 : 1)
             .accessibilityLabel(title)
             .help(title)
+    }
+}
+
+@MainActor
+private struct WorkspaceContentArea: View {
+    let workspace: Workspace
+    let colors: ChromeColors
+    let tint: Color
+    let toggleBottomPanel: () -> Void
+    @State private var geometry = ChromeGeometryBox()
+    @State private var barLayout: BottomPanelBarLayout = .wide
+    @State private var trackedContentHeight: CGFloat = 0
+
+    var body: some View {
+        let _ = trackedContentHeight
+        let availableHeight = geometry.contentHeight > 0 ? geometry.contentHeight : trackedContentHeight
+        VStack(spacing: 0) {
+            ExistingView(view: workspace.container)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { WorkspaceBackdrop(workspace: workspace, colors: colors) }
+                .transaction { $0.animation = nil }
+            if workspace.showsBottomPanel || workspace.showsPanelShortcuts {
+                bottomDrawer(availableHeight: availableHeight)
+                    .background(tint)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: CGSize.self) { proxy in
+            proxy.size
+        } action: { size in
+            geometry.contentHeight = size.height
+            let nextLayout = BottomPanelBarLayout(width: size.width)
+            if nextLayout != barLayout { barLayout = nextLayout }
+            if workspace.showsBottomPanel && size.height != trackedContentHeight {
+                trackedContentHeight = size.height
+            }
+        }
+        .onChange(of: workspace.showsBottomPanel) { _, isOpen in
+            if isOpen && trackedContentHeight != geometry.contentHeight {
+                trackedContentHeight = geometry.contentHeight
+            }
+        }
+    }
+
+    private func bottomDrawer(availableHeight: CGFloat) -> some View {
+        let bar = BottomPanelBar(workspace: workspace, colors: colors, layout: barLayout,
+                                 toggle: toggleBottomPanel)
+        let sizing = BottomPanelSizing(available: availableHeight, savedSize: workspace.settings.bottomPanelSize)
+        // Slide the drawer from the capsule's resting position without animating the terminal grid.
+        return ZStack(alignment: .bottom) {
+            if workspace.showsBottomPanel {
+                BottomPanelFrame(workspace: workspace, colors: colors, bar: bar, sizing: sizing)
+                    .transition(.offset(y: max(0, sizing.height() - BottomPanelBar.height)))
+                    .zIndex(1)
+            } else {
+                bar.transition(.identity)
+            }
+        }
     }
 }
 

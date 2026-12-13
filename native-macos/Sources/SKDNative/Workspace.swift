@@ -74,6 +74,7 @@ package final class Workspace {
     @ObservationIgnored private var rootConstraints: [NSLayoutConstraint] = []
     @ObservationIgnored private var shownRoot: NSView?
     @ObservationIgnored private var isConfirmingBusyClose = false
+    @ObservationIgnored private var interactiveResizeDepth = 0
     private let confirmBusyClose: (BusySessionCloseAction, Int) -> Bool
 
     /// One presentation of the connection dialog: a new connection, or an edit
@@ -118,6 +119,28 @@ package final class Workspace {
         let open = !showsBottomPanel
         zenMode = false
         bottomPanelVisible = open
+    }
+
+    /// Coalesces terminal reflow and PTY resize notifications while dragging a panel or split divider.
+    func beginInteractiveResize() {
+        interactiveResizeDepth += 1
+        guard interactiveResizeDepth == 1 else { return }
+        setTerminalsInteractiveResizing(true)
+    }
+
+    func endInteractiveResize() {
+        guard interactiveResizeDepth > 0 else { return }
+        interactiveResizeDepth -= 1
+        guard interactiveResizeDepth == 0 else { return }
+        setTerminalsInteractiveResizing(false)
+    }
+
+    private func setTerminalsInteractiveResizing(_ active: Bool) {
+        for group in groups.values {
+            for tab in group.tabs {
+                tab.pane?.terminal.setInteractiveResizing(active)
+            }
+        }
     }
 
     package var showsRightPanel: Bool { activePane != nil && rightPanelVisible }

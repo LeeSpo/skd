@@ -140,6 +140,9 @@ package final class Pane {
     private static let maxAutoReconnectAttempts = 5
     private var input = Data()
     private var resize: GridSize?
+    @ObservationIgnored private var pendingResize: GridSize?
+    @ObservationIgnored private var lastSentSize: GridSize?
+    @ObservationIgnored private var resizeDebounceTask: Task<Void, Never>?
     private let delegate: PaneTerminalDelegate
     @ObservationIgnored private var clipboardObservation: TerminalOscObservation?
 
@@ -299,8 +302,9 @@ package final class Pane {
         }
         status = "Connected"
         onConnect?()
+        lastSentSize = previousSize
         let size = gridSize
-        if size != previousSize { resized(size) }
+        if size != previousSize { resized(size, immediate: true) }
         return true
     }
 
@@ -434,8 +438,12 @@ package final class Pane {
         sendTask = nil
         reconnectTask?.cancel()
         reconnectTask = nil
+        resizeDebounceTask?.cancel()
+        resizeDebounceTask = nil
         input.removeAll()
         resize = nil
+        pendingResize = nil
+        lastSentSize = nil
         busy = false
         connected = false
         fingerprint = nil
@@ -551,6 +559,7 @@ package final class Pane {
 
     func enqueue(_ bytes: ArraySlice<UInt8>) {
         guard connected else { return }
+        if pendingResize != nil { flushPendingResize() }
         if bytes.count > 1024 * 1024 - input.count {
             disconnect(message: "Terminal input queue is full. Reconnect to continue.")
             return
@@ -559,8 +568,35 @@ package final class Pane {
         scheduleWrites()
     }
 
-    func resized(_ size: GridSize) {
+    /// Coalesces rapid resize notifications during window and divider drags so the
+    /// remote or local shell does not redraw and flood output on every pixel step.
+    func resized(_ size: GridSize, immediate: Bool = false) {
         guard connected else { return }
+        resizeDebounceTask?.cancel()
+        resizeDebounceTask = nil
+        if size == lastSentSize {
+            pendingResize = nil
+            return
+        }
+        pendingResize = size
+        if immediate {
+            flushPendingResize()
+            return
+        }
+        resizeDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(60))
+            guard !Task.isCancelled else { return }
+            self?.flushPendingResize()
+        }
+    }
+
+    func flushPendingResize() {
+        resizeDebounceTask?.cancel()
+        resizeDebounceTask = nil
+        guard connected, let size = pendingResize else { return }
+        pendingResize = nil
+        guard size != lastSentSize else { return }
+        lastSentSize = size
         resize = size
         scheduleWrites()
     }

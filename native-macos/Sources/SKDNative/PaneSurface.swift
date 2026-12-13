@@ -125,7 +125,7 @@ private final class TerminalViewportView: NSView {
         let terminalFrame = bounds.insetBy(dx: insetX, dy: insetY)
         if terminal.frame != terminalFrame {
             terminal.frame = terminalFrame
-            needsDisplay = true
+            if marginColor != nil { needsDisplay = true }
         }
     }
 
