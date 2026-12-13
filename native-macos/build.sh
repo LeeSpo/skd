@@ -27,9 +27,9 @@ mkdir -p "$CLANG_MODULE_CACHE_PATH"
 
 bun "$native_dir/scripts/check-typography.mjs"
 
-symbols_manifest="$build_dir/checkouts/CodeEditSymbols/Package.swift"
-symbols_copy='.copy("Symbols.xcassets")'
-editor_sources="$build_dir/checkouts/CodeEditSourceEditor/Sources/CodeEditSourceEditor"
+editor="$build_dir/checkouts/CodeEditSourceEditor"
+editor_sources="$editor/Sources/CodeEditSourceEditor"
+text_view_manifest="$build_dir/checkouts/CodeEditTextView/Package.swift"
 clt=false
 # CodeEdit's build plugin tries to launch SwiftLint with the full Xcode
 # SourceKit toolchain. Its supported opt-out keeps CLT builds working.
@@ -37,13 +37,25 @@ if [[ "$(xcode-select -p)" == */CommandLineTools ]]; then
     clt=true
     export DISABLE_SWIFTLINT=1
 fi
-if [[ ! -f "$symbols_manifest" || ! -d "$editor_sources" ]]; then
+if [[ ! -f "$text_view_manifest" || ! -d "$editor_sources" ]]; then
     swift package --package-path "$native_dir" --disable-automatic-resolution resolve
 fi
-# CodeEditSymbols 0.2.3 ships no resource declaration, so SwiftPM generates no
-# Bundle.module on any toolchain until the asset catalog is declared.
-if ! grep -Fq "$symbols_copy" "$symbols_manifest"; then
-    sed -i '' 's/dependencies: \[\]$/dependencies: [], resources: [.copy("Symbols.xcassets")]/' "$symbols_manifest"
+# The pinned editor only imports CodeEditSymbols in FindPanelView, without
+# using its images. Keep the upstream resolution pins for clean checkouts.
+find_panel="$editor_sources/Find/PanelView/FindPanelView.swift"
+if grep -qx 'import CodeEditSymbols' "$find_panel"; then
+    sed -i '' '/^import CodeEditSymbols$/d' "$find_panel"
+fi
+if grep -q '"CodeEditSymbols"' "$editor/Package.swift"; then
+    sed -i '' '/^[[:space:]]*"CodeEditSymbols"$/d' "$editor/Package.swift"
+fi
+# CodeEditTextView uses Deque and its parent editor uses Rope. The umbrella
+# Collections product also links unrelated hash trees, ordered sets and heaps.
+if grep -Fq '.product(name: "Collections",' "$text_view_manifest"; then
+    sed -i '' '/\.product(name: "Collections", package: "swift-collections"),/c\
+                .product(name: "DequeModule", package: "swift-collections"),\
+                .product(name: "_RopeModule", package: "swift-collections"),
+' "$text_view_manifest"
 fi
 if "$clt"; then
     # The pinned editor's #Preview blocks are at the ends of their files.
@@ -77,7 +89,8 @@ if "$clt"; then
     swift_args+=(-Xswiftc -DSKD_CODEEDIT_CLT)
 fi
 if [[ "$mode" == --release ]]; then
-    swift_args+=(-Xlinker -dead_strip)
+    # All Swift and UniFFI calls are statically linked into this executable.
+    swift_args+=(-Xswiftc -Osize -Xlinker -dead_strip -Xlinker -exported_symbol -Xlinker _main)
 fi
 if [[ "$mode" == --test ]]; then
     swift build "${swift_args[@]}" --product SKDNativeChecks
@@ -102,12 +115,15 @@ if [[ "$mode" == --release ]]; then
     trap 'rm -rf -- "$staging"' EXIT
     mkdir "$staging/volume"
     app="$staging/volume/skd.app"
+else
+    # Local builds reuse the app directory, including assets from previous versions.
+    rm -rf -- "$app/Contents/Resources/CodeEditSymbols_CodeEditSymbols.bundle" \
+        "$app/Contents/Resources/CodeEditLanguages_CodeEditLanguages.bundle"
 fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin_dir/SKDNative" "$app/Contents/MacOS/SKDNative"
-for bundle in "$bin_dir"/*.bundle; do
-    ditto "$bundle" "$app/Contents/Resources/$(basename "$bundle")"
-done
+# SwiftPM leaves obsolete bundles in the output directory after dependency changes.
+ditto "$bin_dir/SKDNative_SKDNative.bundle" "$app/Contents/Resources/SKDNative_SKDNative.bundle"
 cp "$native_dir/Info.plist" "$app/Contents/Info.plist"
 cp "$native_dir/Resources/icon.icns" "$app/Contents/Resources/icon.icns"
 if [[ "$mode" == --release ]]; then

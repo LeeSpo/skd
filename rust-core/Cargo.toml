@@ -28,7 +28,7 @@ thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 regex = "1"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 russh = { version = "0.63.3", default-features = false, features = ["ring", "rsa", "flate2", "legacy-ed25519-pkcs8-parser"] }
 russh-sftp = "2.4.0"
 anyhow = "1"
@@ -44,14 +44,11 @@ getrandom = "0.3"
 sys-locale = "0.3"
 keyring = { version = "3.6", default-features = false, features = ["apple-native"] }
 tempfile = "3"
-trash = "5"
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 
-[dev-dependencies]
-keyring = { version = "3.6", default-features = false }
-
 [profile.release]
+opt-level = "s"
 lto = true
 codegen-units = 1
 strip = "debuginfo"

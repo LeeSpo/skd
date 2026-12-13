@@ -36,6 +36,9 @@ test "$(lipo -archs "$executable")" = "$arch"
 test "$(readlink "$volume/Applications")" = /Applications
 test -f "$app/Contents/Resources/icon.icns"
 test -d "$app/Contents/Resources/SKDNative_SKDNative.bundle"
+test ! -e "$app/Contents/Resources/CodeEditSymbols_CodeEditSymbols.bundle"
+test ! -e "$app/Contents/Resources/CodeEditLanguages_CodeEditLanguages.bundle"
+printf 'SKDNative size: %s bytes\n' "$(stat -f %z "$executable")"
 codesign --verify --strict "$app"
 
 # A fresh home keeps the packaged app away from the developer's profiles.
