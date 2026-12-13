@@ -5,90 +5,81 @@
 <h1 align="center">skd</h1>
 
 <p align="center">
-  A lightweight macOS workspace for SSH terminals, local shells, and remote file work.
+  A lightweight native macOS workspace for SSH terminals, local shells, remote files, monitoring, and logs.
 </p>
 
 <p align="center">
   <a href="https://github.com/LeeSpo/skd/actions/workflows/ci.yml"><img src="https://github.com/LeeSpo/skd/actions/workflows/ci.yml/badge.svg" alt="CI status" /></a>
   <a href="https://github.com/LeeSpo/skd/releases/latest"><img src="https://img.shields.io/github/v/release/LeeSpo/skd?display_name=tag&sort=semver" alt="Latest release" /></a>
-  <img src="https://img.shields.io/badge/platform-macOS-black?logo=apple" alt="macOS only" />
+  <img src="https://img.shields.io/badge/platform-macOS%2015%2B-black?logo=apple" alt="macOS 15 or later" />
   <a href="LICENSE"><img src="https://img.shields.io/github/license/LeeSpo/skd" alt="MIT License" /></a>
 </p>
 
-> [!WARNING]
-> The Swift app requires macOS 15 or later, runs in English, and can connect to SSH hosts running any operating system.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/workspace-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/workspace-light.png" />
+  <img alt="skd workspace" src="docs/images/workspace-dark.png" />
+</picture>
 
 ## Overview
 
-skd brings interactive SSH sessions, local shells, SFTP file management, and saved connection profiles into a single desktop workspace. It is intended for people who regularly move between terminal work and remote files and prefer a lightweight native macOS application over a browser-based console.
+**skd** is a native macOS app built with SwiftUI, AppKit, and a Rust backend (via UniFFI). It brings interactive SSH sessions, local shells, SFTP/FTP file management, folder synchronization, port forwarding, and remote system monitoring together in one fast, quiet desktop workspace.
 
-## Highlights
+## Features
 
-- **Terminal workspace** — Run local shells and interactive SSH PTY sessions in tab groups. Split panes, move tabs between groups, search terminal output, and drag files or folders into a terminal with POSIX-safe path escaping. Drop folders onto the skd app icon to open a local terminal in each folder.
-- **SSH connections** — Connect with passwords, private keys, or keyboard-interactive authentication, with configurable keepalive and connection timeouts. Connections go directly to the target host.
-- **Host-key verification** — Unknown SSH host keys are presented for an explicit trust decision and are saved in skd's own `known_hosts` store.
-- **File work** — Browse local and remote directories side by side, transfer files or directories through a streaming transfer queue, rename and delete entries, and track progress. Drag local files and folders or regular remote files to Finder to copy them. Use the two panes to download remote folders. The file panel automatically follows supported shell working-directory updates (OSC 7).
-- **Connection organization** — Keep non-secret connection profiles in a folder-based sidebar. Passwords, private-key content, and passphrases are stored through the macOS Keychain.
-- **Port forwarding** — Create OpenSSH-style local forwards, save bookmarks, test remote targets, and see listener/target health.
-- **Useful extras** — Edit supported remote text files, choose terminal and application themes, and add optional remote system-monitor panels.
-- **Compatibility** — Standalone SFTP is supported. FTP and FTPS remain available for compatibility, but they are not the primary focus of the project.
+- **Terminal workspace** — Run local shells (`$SHELL`) and SSH PTY sessions in tab groups. Split panes right or down, drag tabs to pair sessions side by side, search output (`⌘F`), drop files or folders from Finder with shell escaping, and switch between Metal (GPU) and Core Graphics (CPU) rendering.
+- **Connections & security** — Save `SSH`, `SFTP`, and `FTP`/`FTPS` profiles in folders. Supports password, public key, and keyboard-interactive authentication. Secrets stay in the macOS Keychain, and SSH host keys are verified explicitly against an isolated `known_hosts` store.
+- **Files, transfers & sync** — Browse local or remote directories in the terminal-following **Files** drawer or a dual-pane file view. Stream uploads/downloads with progress and ETA, drag remote files straight to Finder, compare and synchronize folders (`⇧⌘S`), and edit remote text files in a native editor with syntax highlighting.
+- **Compose, monitor & logs** — Draft multi-line commands offline in the **Compose** drawer before sending (`⌃⏎` / `⌘⏎`), inspect host CPU, memory, disk, GPU, network, and SSH latency in **System Monitor**, or tail and filter remote logs in **Log Monitor**.
+- **Port forwarding** — Manage local SSH port forwards with saved bookmarks, auto-start on connect, and target health checks.
+- **Customizable appearance** — Auto/Light/Dark mode, 5 workspace palettes, 12 terminal themes, adjustable background opacity/blur and wallpaper, Zen mode (`⌃Z`), and rebindable tab shortcuts.
 
-### Key shortcuts
+## Keyboard Shortcuts
 
 | Shortcut | Action |
 | --- | --- |
-| `⌃B` (`Ctrl+B`) | Toggle connection manager sidebar when focus is outside terminal input and text fields |
-| `⌃J` (`Ctrl+J`) | Toggle integrated file browser panel when focus is outside terminal input and text fields |
-| `⌃M` (`Ctrl+M`) | Toggle remote system monitor panel when focus is outside terminal input and text fields |
-| `⌃Z` (`Ctrl+Z`) | Toggle Zen mode (hide all sidebars and panels) when focus is outside terminal input and text fields |
-| `⌘\` / `⌘⇧\` (also `Ctrl+\` / `Ctrl+Shift+\`) | Split terminal pane right / down |
-| `⌘W` | Close active terminal tab or split pane |
-| `⌥ Drag` | Option-drag text selection (bypasses mouse reporting in `htop`, `tmux`, etc.) |
+| `⌘,` | Open Settings |
+| `⌘N` / `⇧⌘L` | New Connection / New Local Terminal |
+| `⌃B` or `⌘B` | Toggle connection sidebar * |
+| `⌃J` or `⌘J` | Toggle bottom panel (Files / Compose) * |
+| `⌃Z` or `⌘Z` | Toggle Zen mode * |
+| `⌘\` / `⌘⇧\` (or `Ctrl+\` / `Ctrl+Shift+\`) | Split pane right / down |
+| `⌃1`–`⌃9` or `⌘1`–`⌘9` | Focus pane 1–9 |
+| `⌘W` | Close active tab or pane |
+| `⌃Tab` / `⌃⇧Tab` | Next / previous tab |
+| `⌘F`, `F3` / `⇧F3` | Find in terminal / repeat forward or backward |
+| `F5` | Reconnect active terminal |
+| `⇧⌘S` | Synchronize folders (dual-pane file view) |
+| `⌃⏎` or `⌘⏎` | Send Compose draft to terminal |
+| `⌥ Drag` | Select text, bypassing mouse reporting |
 
-Split shortcuts work with focus in the terminal or elsewhere in the workspace, except ordinary text fields.
+<sub>\* Sidebar, bottom-panel, and Zen toggles only trigger when focus is outside the terminal and text inputs so they never interfere with your shell.</sub>
 
-## Download and install
+## Installation
 
-Download the appropriate DMG from the [latest GitHub Release](https://github.com/LeeSpo/skd/releases/latest):
+Download the DMG for your Mac from the [latest GitHub Release](https://github.com/LeeSpo/skd/releases/latest):
 
-| Your Mac                 | Release asset                 |
-| ------------------------ | ----------------------------- |
+| Architecture | Asset |
+| --- | --- |
 | Apple Silicon (M-series) | `skd_<version>_aarch64.dmg` |
-| Intel                    | `skd_<version>_x64.dmg`     |
+| Intel | `skd_<version>_x64.dmg` |
 
-1. Open the DMG and move `skd.app` to `/Applications`.
-2. Open the app from `/Applications`.
-3. Each release includes `SHA256SUMS`; verify the checksum when you need to validate a download.
+1. Open the DMG and drag `skd.app` into `/Applications`.
+2. Launch **skd** from `/Applications`.
 
 > [!NOTE]
-> Release builds are ad-hoc signed and are **not currently notarized by Apple**. macOS may block the first launch. After attempting to open the app, use **System Settings → Privacy & Security → Open Anyway** for a DMG obtained from this repository's official Release page.
->
-> If macOS warns that the app is damaged or cannot verify the developer, you can clear the quarantine attribute via Terminal:
-> ```bash
-> xattr -cr /Applications/skd.app
-> ```
-> Do not bypass a security warning for an unverified download.
-
-### Upgrading from the Tauri release
-
-On an initial launch with a new Swift connection library, skd imports connection profiles, folders and port-forward bookmarks from the old app and uses their existing Keychain credentials. Existing Swift libraries take precedence, including empty ones. Trusted SSH host keys are imported too, and a key you already confirmed or replaced in skd is never overwritten. Recreate the preferences you used in the old app.
-
-## Security and data handling
-
-- Connection profiles and layout preferences stay on the local machine. Secret fields are kept separately in the macOS Keychain rather than exported with connection profiles.
-- skd maintains its own application-specific `known_hosts` store; it does not use `~/.ssh/known_hosts`. Verify a new host fingerprint through an independent channel before trusting it.
-- Deleting a local file or folder from skd moves it to the Trash after confirmation, so you can restore it from Finder.
-- skd is not a replacement for a managed credential vault, endpoint security controls, or an audited enterprise SSH solution. Review the code and release checksums before using it with sensitive infrastructure.
-- Never include passwords, private keys, passphrases, hostnames, or other secrets in GitHub issues or pull requests.
+> Release builds are ad-hoc signed and not notarized by Apple. If macOS blocks the first launch, open **System Settings → Privacy & Security → Open Anyway**, or run `xattr -cr /Applications/skd.app` for an official release downloaded from this repository.
 
 ## Development
 
 ### Requirements
 
 - macOS 15 or later (Apple Silicon or Intel)
-- Swift 6.2 through Xcode 26.2 or the corresponding Command Line Tools
+- Swift 6.2 (Xcode 26.2 or matching Command Line Tools)
+- Rust (stable, `>= 1.89`)
 - Bun
-- Current stable Rust (at least 1.89, as required by the locked dependencies)
+
+### Build & Run
 
 ```bash
 git clone https://github.com/LeeSpo/skd.git
@@ -96,36 +87,42 @@ cd skd
 ./native-macos/build.sh --run
 ```
 
-See [native macOS development](native-macos/README.md) for the SSH fixture and manual checks.
-
-### Validate and build
+### Test & Lint
 
 ```bash
 ./native-macos/build.sh --test
 cargo test --locked --manifest-path rust-core/Cargo.toml --features native-bindgen
 cargo clippy --locked --manifest-path rust-core/Cargo.toml --all-targets --features native-bindgen -- -D warnings
 cargo fmt --manifest-path rust-core/Cargo.toml --check
-./native-macos/build.sh --release
 ```
 
-The release command writes a DMG for the host architecture under `native-macos/.build/distribution`. GitHub Actions builds and verifies both architectures and publishes their checksums when a `v*` tag is pushed. See the [changelog](CHANGELOG.md) for release history.
+For disposable SSH test fixtures, manual verification steps, and release DMG builds, see [native-macos/README.md](native-macos/README.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Built with
+### Project Structure
 
-- SwiftUI and AppKit for the macOS workspace
-- [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) for terminal emulation
-- [Rust](https://www.rust-lang.org/), [Tokio](https://tokio.rs/), and UniFFI for the backend bridge
-- [`russh`](https://github.com/Eugeny/russh) and `russh-sftp` for SSH and SFTP
-- [CodeEditSourceEditor](https://github.com/CodeEditApp/CodeEditSourceEditor) for the remote text editor
+```text
+native-macos/   SwiftUI/AppKit macOS app, CodeEdit bridge, tests, and build script
+rust-core/      Rust backend (SSH/SFTP, FTP, PTY shells, transfers, monitoring)
+scripts/        Version management and DMG verification scripts
+```
+
+## Built With
+
+- SwiftUI & AppKit
+- [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) — terminal emulation
+- [CodeEditSourceEditor](https://github.com/CodeEditApp/CodeEditSourceEditor) — remote text editor
+- [Rust](https://www.rust-lang.org/), [Tokio](https://tokio.rs/), and UniFFI — backend core and Swift bindings
+- [`russh`](https://github.com/Eugeny/russh) & `russh-sftp` — SSH and SFTP
+- `suppaftp` & `portable-pty` — FTP/FTPS and local PTY shells
 
 ## Contributing
 
-Bug reports, feature requests, and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) for setup, validation, coding conventions, and reporting guidance. Before filing an issue, remove all credentials and sensitive host details.
+Bug reports, feature requests, and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before submitting a PR, and make sure to strip any credentials or sensitive host details from issue reports.
 
 ## Acknowledgements
 
-skd began as a fork of [R-Shell](https://github.com/GOODBOY008/r-shell) by GOODBOY008. The upstream project is MIT licensed; its copyright and attribution are retained in [NOTICE](NOTICE).
+skd began as a fork of [R-Shell](https://github.com/GOODBOY008/r-shell) by GOODBOY008. The upstream MIT license and attribution are preserved in [NOTICE](NOTICE).
 
 ## License
 
-skd is released under the [MIT License](LICENSE).
+Released under the [MIT License](LICENSE).

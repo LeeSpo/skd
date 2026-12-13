@@ -28,7 +28,7 @@ Press `Cmd+\` or `Ctrl+\` to split the active terminal to the right. Add Shift t
 
 ## Settings and search
 
-Press `Cmd+,` to open Settings in a separate window. Move it next to your terminal to preview colors and transparency. Save Settings or `Cmd+S` applies the draft. Cancel, Escape, `Cmd+W`, and the red close button discard it. Opening Settings again while it is visible brings the same draft forward.
+Press `Cmd+,` to open Settings in a separate window. Move it next to your terminal to preview colors and transparency. Changes apply immediately and are saved automatically; closing the window with the red close button, Escape, or `Cmd+W` keeps them. Use **Reset Preferences** at the bottom of the sidebar to restore the defaults (with a confirmation prompt). Close-tab and tab-cycling shortcuts can be rebound in the Shortcuts tab.
 
 Press `Cmd+F` in a terminal to open its floating search bar. Return and F3 find the next match. Hold Shift to search backward. Escape closes the bar and clears the selection. F3 still repeats the last submitted search.
 
