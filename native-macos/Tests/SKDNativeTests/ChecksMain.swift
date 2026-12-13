@@ -113,5 +113,7 @@ struct Checks {
         print("Passed update toasts, the release-notes dialog state and the concurrent-check guard.")
         try terminalBackgroundImagePersists()
         print("Passed terminal background image persistence, layout and painting.")
+        try await sharedBackdropStaysFixedAcrossSplits()
+        print("Passed the shared terminal backdrop staying fixed across splits.")
     }
 }

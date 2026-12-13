@@ -247,19 +247,12 @@ private struct PaneContent: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            if let backgroundImage {
-                TerminalBackgroundImage(data: backgroundImage,
-                                        opacityPercent: settings.backgroundImageOpacity,
-                                        blur: settings.backgroundImageBlur,
-                                        position: settings.backgroundImagePosition)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        }
         // Without an image, transparency leaves the container clear so the
-        // window material shows through the terminal's own thinned fill.
-        .background(usesTransparentFill ? SwiftUI.Color.clear : SwiftUI.Color(nsColor: backgroundColor))
+        // window material shows through the terminal's own thinned fill. With
+        // one, the shared backdrop behind the container paints the theme fill
+        // and the image, so the pane must stay clear for it to show.
+        .background(usesTransparentFill || backgroundImage != nil
+                    ? SwiftUI.Color.clear : SwiftUI.Color(nsColor: backgroundColor))
         .onChange(of: snapshot, initial: true) { _, _ in
             pane.applyAppearance(theme, settings: settings, backgroundAlpha: terminalAlpha)
         }

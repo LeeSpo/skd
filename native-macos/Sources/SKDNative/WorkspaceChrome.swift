@@ -93,6 +93,7 @@ package struct WorkspaceChrome: View {
                         VStack(spacing: 0) {
                             ExistingView(view: workspace.container)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .background { WorkspaceBackdrop(workspace: workspace, colors: colors) }
                                 .transaction { $0.animation = nil }
                             if workspace.showsBottomPanel || workspace.showsPanelShortcuts {
                                 bottomDrawer(colors, available: content.size)
