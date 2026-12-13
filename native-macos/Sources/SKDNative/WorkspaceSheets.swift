@@ -90,7 +90,8 @@ final class WorkspaceSheetPresenter: NSObject {
     }
 
     private func reconcile(_ requests: [WorkspaceSheet]) {
-        guard let parent, let workspace else { return }
+        // Checks never begin sheets: AppKit orders the parent on screen with it.
+        guard !WindowPresentation.suppressesOrdering, let parent, let workspace else { return }
         if let active {
             if !requests.contains(where: { $0.id == active.id }), parent.attachedSheet === active.window {
                 parent.endSheet(active.window)

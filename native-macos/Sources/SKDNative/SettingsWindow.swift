@@ -111,7 +111,7 @@ package final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     func show(in workspace: Workspace) {
         if let window {
-            window.makeKeyAndOrderFront(nil)
+            if !WindowPresentation.suppressesOrdering { window.makeKeyAndOrderFront(nil) }
             return
         }
         let session = SettingsSession(settings: workspace.settings,
@@ -144,7 +144,7 @@ package final class SettingsWindowController: NSObject, NSWindowDelegate {
             onClose: { [weak self] in self?.close() })
         window.installContent(content)
         window.center()
-        window.makeKeyAndOrderFront(nil)
+        if !WindowPresentation.suppressesOrdering { window.makeKeyAndOrderFront(nil) }
         window.positionTrafficLights()
         Task { @MainActor [weak window] in window?.positionTrafficLights() }
     }

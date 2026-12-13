@@ -17,14 +17,14 @@ final class RemoteEditorWindows {
 
     func show(key: Key, model: @autoclosure () -> RemoteFileEditorModel, settings: AppSettings) {
         if let existing = windows[key] {
-            existing.makeKeyAndOrderFront(nil)
+            if !WindowPresentation.suppressesOrdering { existing.makeKeyAndOrderFront(nil) }
             return
         }
         let window = RemoteEditorWindow(model: model(), settings: settings)
         window.onClose = { [weak self] in self?.windows.removeValue(forKey: key) }
         windows[key] = window
         window.center()
-        window.makeKeyAndOrderFront(nil)
+        if !WindowPresentation.suppressesOrdering { window.makeKeyAndOrderFront(nil) }
     }
 
     func closeAll() {

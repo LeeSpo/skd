@@ -166,7 +166,9 @@ final class ToastPanelController: NSObject {
         layout()
         for panel in panels.values where panel.parent == nil {
             parent.addChildWindow(panel, ordered: .above)
-            panel.orderFront(nil)
+            // A child panel ordered front also brings its parent window on
+            // screen, so checks (which build invisible windows) skip this.
+            if !WindowPresentation.suppressesOrdering { panel.orderFront(nil) }
         }
     }
 

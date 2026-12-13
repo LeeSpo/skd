@@ -16,6 +16,10 @@ private struct Check {
 struct Checks {
     @MainActor static func main() async throws {
         _ = NSApplication.shared
+        // Checks build real windows to exercise layout and focus, but must
+        // never put anything on screen (see WindowPresentation).
+        NSApp.setActivationPolicy(.prohibited)
+        WindowPresentation.suppressesOrdering = true
         let checks: [Check] = [
             Check("OSC 52 clipboard writes, target filtering and read protection") {
                 try await terminalOutputCopiesToThePasteboard()
@@ -210,6 +214,8 @@ struct Checks {
                 failures.append(check.name)
                 print("FAILED \(check.name). (\(seconds(ContinuousClock.now - start))): \(error)")
             }
+            // Safety net: no check may leave a window on screen for the next one.
+            for window in NSApp.windows where window.isVisible { window.orderOut(nil) }
         }
         SharedFixture.stop()
         print("\(selected.count - failures.count)/\(selected.count) passed in \(seconds(ContinuousClock.now - started)).")

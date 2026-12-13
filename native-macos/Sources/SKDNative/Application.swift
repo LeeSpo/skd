@@ -6,6 +6,16 @@ import SwiftUI
 /// these private-use scalars for function keys.
 package let f5KeyEquivalent = String(UnicodeScalar(UInt16(0xF708))!)
 
+/// Set by the regression checks (`SKDNativeChecks`) so they can build real
+/// windows, toast panels and sheets without putting anything on screen.
+/// Ordering a window front composites it as soon as a check's `await` spins
+/// the run loop, and a child toast panel or a sheet drags its invisible
+/// parent window on screen with it. The app never sets this.
+@MainActor
+package enum WindowPresentation {
+    package static var suppressesOrdering = false
+}
+
 @MainActor
 package enum SKDNativeApplication {
     package static func run() {
@@ -53,7 +63,7 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         workspace.appearance.attach(to: window)
         self.window = window
         window.center()
-        window.makeKeyAndOrderFront(nil)
+        if !WindowPresentation.suppressesOrdering { window.makeKeyAndOrderFront(nil) }
         window.positionTrafficLights()
         workspace.connections.importFromInstalledApp()
         KnownHostsMigration.importFromInstalledApp(into: workspace.connections.directory)
@@ -78,7 +88,7 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private func revealWindow() {
         NSApp.activate(ignoringOtherApps: true)
         window?.deminiaturize(nil)
-        window?.makeKeyAndOrderFront(nil)
+        if !WindowPresentation.suppressesOrdering { window?.makeKeyAndOrderFront(nil) }
     }
 
     package func windowDidResize(_ notification: Notification) { window?.positionTrafficLights() }
