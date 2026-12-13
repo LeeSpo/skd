@@ -261,6 +261,36 @@ package final class AppSettings {
         enableNotifications = AppSettingsDefaults.enableNotifications
     }
 
+    /// Resets user preferences exposed in Settings while preserving workspace
+    /// panel layout (open drawers, widths, and selected monitor panels).
+    package func resetPreferences() {
+        theme = AppSettingsDefaults.theme
+        palette = AppSettingsDefaults.palette
+        terminalThemeId = AppSettingsDefaults.terminalThemeId
+        terminalRenderer = AppSettingsDefaults.terminalRenderer
+        fontFamily = nil
+        fontSize = AppSettingsDefaults.fontSize
+        lineHeight = AppSettingsDefaults.lineHeight
+        cursorStyle = AppSettingsDefaults.cursorStyle
+        cursorBlink = AppSettingsDefaults.cursorBlink
+        scrollback = AppSettingsDefaults.scrollback
+        allowTransparency = AppSettingsDefaults.allowTransparency
+        opacity = AppSettingsDefaults.opacity
+        backgroundImage = nil
+        backgroundImageOpacity = AppSettingsDefaults.backgroundImageOpacity
+        backgroundImageBlur = AppSettingsDefaults.backgroundImageBlur
+        backgroundImagePosition = AppSettingsDefaults.backgroundImagePosition
+        connectionTimeout = AppSettingsDefaults.connectionTimeout
+        keepAliveInterval = AppSettingsDefaults.keepAliveInterval
+        autoReconnect = AppSettingsDefaults.autoReconnect
+        hostKeyVerification = AppSettingsDefaults.hostKeyVerification
+        closeTabShortcut = AppSettingsDefaults.closeTabShortcut
+        nextTabShortcut = AppSettingsDefaults.nextTabShortcut
+        previousTabShortcut = AppSettingsDefaults.previousTabShortcut
+        editorOptions = EditorOptions()
+        enableNotifications = AppSettingsDefaults.enableNotifications
+    }
+
     private func load() {
         loadBackgroundImage()
         guard let data = try? Data(contentsOf: fileURL),

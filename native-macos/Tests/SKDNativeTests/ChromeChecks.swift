@@ -321,3 +321,50 @@ func rebindingShortcutsChangesBehaviour() throws {
         for tab in group.tabs { tab.pane?.disconnect() }
     }
 }
+
+@MainActor
+func settingsWindowUsesNativeMaterialAndAppliesLive() throws {
+    let workspace = temporaryWorkspace()
+    let directory = workspace.connections.directory
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    workspace.settings.sidebarWidth = 280
+    workspace.settings.rightPanelVisible = true
+    workspace.openSettings()
+    defer { workspace.settingsWindow.close() }
+
+    let window = try unwrap(workspace.settingsWindow.window, "Settings window did not open")
+    let session = try unwrap(workspace.settingsWindow.session, "Settings session was not created")
+    try expect(window.styleMask.contains(.fullSizeContentView) && window.titlebarAppearsTransparent
+               && window.titleVisibility == .hidden,
+               "Settings window must match the workspace's transparent full-size titlebar")
+    let layers = window.contentView?.subviews ?? []
+    guard layers.count == 2, let visualEffect = layers.first as? NSVisualEffectView else {
+        throw TestFailure(message: "Settings window must install a behind-window NSVisualEffectView")
+    }
+    try expect(!window.isOpaque && window.backgroundColor == .clear
+               && visualEffect.material == .sidebar && visualEffect.blendingMode == .behindWindow,
+               "Settings window must use the same behind-window sidebar material as the workspace")
+
+    session.settings.theme = .light
+    session.settings.palette = .nordic
+    session.settings.fontSize = 16
+    session.scheduleSave()
+    try expect(workspace.appearance.theme == .light && workspace.appearance.palette == .nordic
+               && window.appearance?.name == .aqua,
+               "Settings edits must update the workspace and settings appearance immediately")
+
+    workspace.settingsWindow.close()
+    let reloaded = AppSettings(directory: directory)
+    try expect(reloaded.theme == .light && reloaded.palette == .nordic && reloaded.fontSize == 16,
+               "Closing Settings must flush pending saves immediately")
+
+    workspace.openSettings()
+    let reopened = try unwrap(workspace.settingsWindow.session, "Settings session did not reopen")
+    reopened.resetToDefaults()
+    try expect(workspace.settings.theme == .dark && workspace.settings.palette == .graphite
+               && workspace.appearance.theme == .dark && workspace.appearance.palette == .graphite,
+               "Reset to defaults must restore default preferences immediately")
+    try expect(workspace.settings.sidebarWidth == 280 && workspace.settings.rightPanelVisible,
+               "Resetting preferences must preserve workspace panel layout")
+}

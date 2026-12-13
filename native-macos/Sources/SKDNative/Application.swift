@@ -225,11 +225,10 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         case "new_connection", "new_tab": workspace.newConnection()
         case "new_local_terminal": workspace.openLocalTerminal()
         case "save_connection":
-            if let window = settings.window, window === NSApp.keyWindow { settings.close(saving: true) }
-            else if let editor = NSApp.keyWindow as? RemoteEditorWindow { editor.save() }
+            if let editor = NSApp.keyWindow as? RemoteEditorWindow { editor.save() }
             else { workspace.saveActiveConnection() }
         case "close_connection":
-            if let window = settings.window, window === NSApp.keyWindow { settings.close(saving: false) }
+            if let window = settings.window, window === NSApp.keyWindow { settings.close() }
             else if let editor = NSApp.keyWindow as? RemoteEditorWindow { editor.performClose(nil) }
             else if !workspace.closeActiveTab() { NSApp.terminate(nil) }
         case "clone_tab": workspace.duplicateActiveTab()
@@ -263,12 +262,12 @@ package final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let id = item.identifier?.rawValue
         let inSettings = key != nil && key === workspace.settingsWindow.window
         if id == "save_connection" {
-            item.title = inSettings ? "Save Settings" : (key is RemoteEditorWindow ? "Save File" : "Save Connection")
+            item.title = key is RemoteEditorWindow ? "Save File" : "Save Connection"
         }
         if key?.sheetParent != nil || key?.attachedSheet != nil { return false }
         if id == "check_updates" { return !workspace.updates.isChecking && workspace.updates.available == nil }
         if id == "settings" || id == "options" { return true }
-        if inSettings { return id == "close_connection" || id == "save_connection" }
+        if inSettings { return id == "close_connection" }
         if let key, !(key is WorkspaceWindow || key is RemoteEditorWindow) { return false }
         switch id {
         case "new_connection", "new_tab", "new_local_terminal", "close_connection":

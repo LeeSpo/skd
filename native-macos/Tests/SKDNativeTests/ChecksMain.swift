@@ -185,6 +185,9 @@ struct Checks {
             Check("the shared terminal backdrop staying fixed across splits") {
                 try await sharedBackdropStaysFixedAcrossSplits()
             },
+            Check("settings window native material, instant apply and preference reset") {
+                try settingsWindowUsesNativeMaterialAndAppliesLive()
+            },
         ]
 
         let filter = ProcessInfo.processInfo.environment["SKD_CHECKS"]?.lowercased()

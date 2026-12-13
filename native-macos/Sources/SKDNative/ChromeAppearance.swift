@@ -126,10 +126,8 @@ package final class ChromeAppearance {
     }
     package var palette = AppSettingsDefaults.palette
     var isKey = true
-    var previewTerminalOpacity: Double?
-    var previewTerminalThemeId: String?
     func terminalThemeId(_ settings: AppSettings) -> String {
-        previewTerminalThemeId ?? settings.terminalThemeId
+        settings.terminalThemeId
     }
     @ObservationIgnored private weak var window: WorkspaceWindow?
 
@@ -142,6 +140,10 @@ package final class ChromeAppearance {
 
     private func applyTheme() {
         settingsWindow?.appearance = theme.appearance
+        if let settingsWindow = settingsWindow as? SettingsWindow {
+            settingsWindow.positionTrafficLights()
+            Task { @MainActor [weak settingsWindow] in settingsWindow?.positionTrafficLights() }
+        }
         guard let window else { return }
         window.appearance = theme.appearance
         window.positionTrafficLights()
@@ -174,7 +176,7 @@ package struct ChromeColors: Equatable {
     }
     @MainActor
     func terminalOpacity(_ settings: AppSettings, appearance: ChromeAppearance) -> Double {
-        usesMaterial ? (appearance.previewTerminalOpacity ?? settings.terminalOpacity) : 1
+        usesMaterial ? settings.terminalOpacity : 1
     }
     package var sidebar: NSColor { color("sidebar") }
     package var background: NSColor { color("background") }
@@ -337,6 +339,11 @@ package enum ChromeIcon: String, CaseIterable {
         case .upload: "square.and.arrow.up"
         case .more: "ellipsis"
         case .locateFixed: "scope"
+        case .palette: "paintbrush"
+        case .code: "chevron.left.forwardslash.chevron.right"
+        case .shield: "shield"
+        case .keyboard: "keyboard"
+        case .retry: "arrow.counterclockwise"
         default: nil
         }
     }
