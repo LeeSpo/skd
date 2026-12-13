@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0-rc.1] - 2026-12-13
+
 ### Changed
 
 - The macOS app now uses SwiftUI, AppKit and SwiftTerm. Download the DMG for Apple Silicon or Intel on macOS 15 or later.

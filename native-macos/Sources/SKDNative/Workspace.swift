@@ -49,7 +49,7 @@ package final class Workspace {
     package var connectionDialog: PendingConnection?
     @ObservationIgnored let tabDragState = WorkspaceTabDragState()
     package private(set) var portForwardDialog: PortForwardSession?
-    package let version = "1.3.0"
+    package let version = "2.0.0-rc.1"
     /// Persisted with the rest of the layout, so the panel reopens where it was.
     package var bottomPanelVisible: Bool {
         get { settings.bottomPanelVisible }

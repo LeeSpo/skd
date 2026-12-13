@@ -1,6 +1,6 @@
 [package]
 name = "skd"
-version = "1.3.0"
+version = "2.0.0-rc.1"
 description = "A lightweight SSH/SFTP terminal workspace"
 authors = ["you"]
 edition = "2021"
