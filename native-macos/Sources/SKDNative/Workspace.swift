@@ -75,6 +75,7 @@ package final class Workspace {
     @ObservationIgnored private var shownRoot: NSView?
     @ObservationIgnored private var isConfirmingBusyClose = false
     @ObservationIgnored private var interactiveResizeDepth = 0
+    @ObservationIgnored var onRequestAnimatedBottomPanelToggle: (() -> Void)?
     private let confirmBusyClose: (BusySessionCloseAction, Int) -> Bool
 
     /// One presentation of the connection dialog: a new connection, or an edit
@@ -119,6 +120,14 @@ package final class Workspace {
         let open = !showsBottomPanel
         zenMode = false
         bottomPanelVisible = open
+    }
+
+    package func requestBottomPanelToggle() {
+        if let onRequestAnimatedBottomPanelToggle {
+            onRequestAnimatedBottomPanelToggle()
+        } else {
+            toggleBottomPanel()
+        }
     }
 
     /// Coalesces terminal reflow and PTY resize notifications while dragging a panel or split divider.

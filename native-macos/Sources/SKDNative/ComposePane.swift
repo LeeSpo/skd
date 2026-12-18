@@ -32,6 +32,7 @@ struct ComposePane: View {
     let connectionId: String
     let isConnected: Bool
     let focusOnOpen: Bool
+    var focusRequest = 0
     let drafts: ComposeDraftStore
     let settings: AppSettings
     let colors: ChromeColors
@@ -40,11 +41,13 @@ struct ComposePane: View {
     @State private var draft: String
     @State private var sendError: String?
 
-    init(connectionId: String, isConnected: Bool, focusOnOpen: Bool, drafts: ComposeDraftStore,
-         settings: AppSettings, colors: ChromeColors, sendToTerminal: @escaping (String) -> Bool) {
+    init(connectionId: String, isConnected: Bool, focusOnOpen: Bool, focusRequest: Int = 0,
+         drafts: ComposeDraftStore, settings: AppSettings, colors: ChromeColors,
+         sendToTerminal: @escaping (String) -> Bool) {
         self.connectionId = connectionId
         self.isConnected = isConnected
         self.focusOnOpen = focusOnOpen
+        self.focusRequest = focusRequest
         self.drafts = drafts
         self.settings = settings
         self.colors = colors
@@ -62,7 +65,8 @@ struct ComposePane: View {
     }
 
     private var editor: some View {
-        ComposeTextEditor(text: $draft, isEditable: isConnected, focusOnOpen: focusOnOpen, onSend: { handleSend() })
+        ComposeTextEditor(text: $draft, isEditable: isConnected, focusOnOpen: focusOnOpen,
+                          focusRequest: focusRequest, onSend: { handleSend() })
             .overlay(alignment: .topLeading) {
                 if draft.isEmpty {
                     Text(isConnected ? "Type commands or scripts here…" : "Terminal not connected")
@@ -171,9 +175,10 @@ private struct ComposeTextEditor: NSViewRepresentable {
     @Binding var text: String
     let isEditable: Bool
     let focusOnOpen: Bool
+    let focusRequest: Int
     let onSend: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(text: $text, onSend: onSend) }
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text, onSend: onSend, lastFocusRequest: focusRequest) }
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
@@ -212,16 +217,28 @@ private struct ComposeTextEditor: NSViewRepresentable {
         if view.string != text { view.string = text }
         view.isEditable = isEditable
         view.isSelectable = isEditable
+        if context.coordinator.lastFocusRequest != focusRequest {
+            context.coordinator.lastFocusRequest = focusRequest
+            if isEditable {
+                if let window = view.window {
+                    window.makeFirstResponder(view)
+                } else {
+                    view.focusOnAttach = true
+                }
+            }
+        }
     }
 
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         var text: Binding<String>
         var onSend: () -> Void
+        var lastFocusRequest: Int
 
-        init(text: Binding<String>, onSend: @escaping () -> Void) {
+        init(text: Binding<String>, onSend: @escaping () -> Void, lastFocusRequest: Int) {
             self.text = text
             self.onSend = onSend
+            self.lastFocusRequest = lastFocusRequest
         }
 
         func textDidChange(_ notification: Notification) {

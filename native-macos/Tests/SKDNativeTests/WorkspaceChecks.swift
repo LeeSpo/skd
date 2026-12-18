@@ -577,6 +577,67 @@ func composeOpensWithFocusAndReleasesItToTheTerminal() async throws {
 }
 
 @MainActor
+func animatedBottomPanelToggleResizesCleanlyWithoutLeakingLiveResize() async throws {
+    let available: CGFloat = 746
+    let collapsedHeight: CGFloat = 46
+    let sizing = BottomPanelSizing(available: available, savedSize: 30)
+    let openHeight = sizing.height()
+
+    let workspace = temporaryWorkspace()
+    let directory = workspace.connections.directory
+    defer {
+        workspace.closeAll()
+        try? FileManager.default.removeItem(at: directory)
+    }
+    let pane = Pane()
+    let tab = WorkspaceTab(id: "animated-bottom-panel-check", name: "Local", isLocal: true, host: "localhost",
+                           username: "", status: .connected, pane: pane)
+    workspace.addTab(tab)
+    let window = WorkspaceWindow(contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800),
+                                 styleMask: [.borderless], backing: .buffered, defer: false)
+    window.workspace = workspace
+    window.installContent(WorkspaceChrome(workspace: workspace))
+    let content = try unwrap(window.contentView, "The workspace did not install its content")
+
+    func waitFor(_ message: String, _ ready: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        repeat {
+            content.layoutSubtreeIfNeeded()
+            if ready() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        } while ContinuousClock.now < deadline
+        throw TestFailure(message: message)
+    }
+
+    func terminalBottom() -> CGFloat {
+        content.layoutSubtreeIfNeeded()
+        return workspace.container.convert(workspace.container.bounds, to: content).minY
+    }
+
+    try await waitFor("Collapsed drawer must start at bar height") { abs(terminalBottom() - collapsedHeight) < 1 }
+    try expect(!pane.terminal.inLiveResize, "Terminal should not be in live resize while idle")
+
+    workspace.bottomPanelTab = .compose
+    workspace.requestBottomPanelToggle()
+    try await waitFor("Animated open must settle at the saved height and finish live resize") {
+        workspace.showsBottomPanel && !pane.terminal.inLiveResize && abs(terminalBottom() - openHeight) < 1
+    }
+
+    // Rapid double toggle mid-animation must keep interactive resize reference counts balanced.
+    workspace.requestBottomPanelToggle()
+    try await Task.sleep(for: .milliseconds(30))
+    workspace.requestBottomPanelToggle()
+    try await waitFor("Interrupted close/reopen must stay open and clear live resize") {
+        workspace.showsBottomPanel && !pane.terminal.inLiveResize && abs(terminalBottom() - openHeight) < 1
+    }
+
+    workspace.requestBottomPanelToggle()
+    try await waitFor("Animated close must return to bar height and clear live resize") {
+        !workspace.showsBottomPanel && !pane.terminal.inLiveResize && abs(terminalBottom() - collapsedHeight) < 1
+    }
+}
+
+@MainActor
 func workspaceFileToolbarAdaptsToWidth() async throws {
     let workspace = temporaryWorkspace()
     let directory = workspace.connections.directory

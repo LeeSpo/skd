@@ -55,6 +55,7 @@ package struct WorkspaceChrome: View {
     @State private var geometry = ChromeGeometryBox()
     @State private var defaultSidebarWidth: Double = AppSettingsDefaults.sidebarWidthRange.lowerBound
     @State private var defaultRightPanelWidth: Double = AppSettingsDefaults.rightPanelWidthRange.lowerBound
+    @State private var activeBottomPanelAnimations = 0
 
     package init(workspace: Workspace) {
         self.workspace = workspace
@@ -127,12 +128,33 @@ package struct WorkspaceChrome: View {
         .onChange(of: workspace.activePortForwards?.id) { _, id in
             if workspace.portForwardDialog?.id != id { workspace.closePortForwarding() }
         }
+        .onAppear {
+            workspace.onRequestAnimatedBottomPanelToggle = toggleBottomPanel
+        }
+        .onDisappear {
+            workspace.onRequestAnimatedBottomPanelToggle = nil
+            while activeBottomPanelAnimations > 0 {
+                activeBottomPanelAnimations -= 1
+                workspace.endInteractiveResize()
+            }
+        }
     }
 
     private func toggleBottomPanel() {
-        // A drag or restored layout already has its final position. Only animate button presses.
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) {
+        guard workspace.activePane != nil else { return }
+        // A drag or restored layout already has its final position. Only animate explicit toggles.
+        if reduceMotion {
             workspace.toggleBottomPanel()
+            return
+        }
+        activeBottomPanelAnimations += 1
+        workspace.beginInteractiveResize()
+        withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.22), completionCriteria: .removed) {
+            workspace.toggleBottomPanel()
+        } completion: {
+            guard activeBottomPanelAnimations > 0 else { return }
+            activeBottomPanelAnimations -= 1
+            workspace.endInteractiveResize()
         }
     }
 
@@ -255,46 +277,62 @@ private struct WorkspaceContentArea: View {
     var body: some View {
         let _ = trackedContentHeight
         let availableHeight = geometry.contentHeight > 0 ? geometry.contentHeight : trackedContentHeight
+        let showsDrawer = workspace.showsBottomPanel || workspace.showsPanelShortcuts
+        WorkspaceVerticalSplit(drawerProgress: workspace.showsBottomPanel ? 1 : 0,
+                               showsDrawer: showsDrawer,
+                               availableHeight: availableHeight,
+                               workspace: workspace,
+                               colors: colors,
+                               tint: tint,
+                               barLayout: barLayout,
+                               toggleBottomPanel: toggleBottomPanel)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGSize.self) { proxy in
+                proxy.size
+            } action: { size in
+                geometry.contentHeight = size.height
+                let nextLayout = BottomPanelBarLayout(width: size.width)
+                if nextLayout != barLayout { barLayout = nextLayout }
+                if workspace.showsBottomPanel && size.height != trackedContentHeight {
+                    trackedContentHeight = size.height
+                }
+            }
+            .onChange(of: workspace.showsBottomPanel) { _, isOpen in
+                if isOpen && trackedContentHeight != geometry.contentHeight {
+                    trackedContentHeight = geometry.contentHeight
+                }
+            }
+    }
+}
+
+/// Interpolates the bottom drawer's actual height on every animation frame so
+/// the terminal and drawer stay flush with zero gap or overlap.
+private struct WorkspaceVerticalSplit: View, @preconcurrency Animatable {
+    var drawerProgress: CGFloat
+    let showsDrawer: Bool
+    let availableHeight: CGFloat
+    let workspace: Workspace
+    let colors: ChromeColors
+    let tint: Color
+    let barLayout: BottomPanelBarLayout
+    let toggleBottomPanel: () -> Void
+
+    var animatableData: CGFloat {
+        get { drawerProgress }
+        set { drawerProgress = newValue }
+    }
+
+    var body: some View {
+        let sizing = BottomPanelSizing(available: availableHeight, savedSize: workspace.settings.bottomPanelSize)
         VStack(spacing: 0) {
             ExistingView(view: workspace.container)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background { WorkspaceBackdrop(workspace: workspace, colors: colors) }
                 .transaction { $0.animation = nil }
-            if workspace.showsBottomPanel || workspace.showsPanelShortcuts {
-                bottomDrawer(availableHeight: availableHeight)
-                    .background(tint)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onGeometryChange(for: CGSize.self) { proxy in
-            proxy.size
-        } action: { size in
-            geometry.contentHeight = size.height
-            let nextLayout = BottomPanelBarLayout(width: size.width)
-            if nextLayout != barLayout { barLayout = nextLayout }
-            if workspace.showsBottomPanel && size.height != trackedContentHeight {
-                trackedContentHeight = size.height
-            }
-        }
-        .onChange(of: workspace.showsBottomPanel) { _, isOpen in
-            if isOpen && trackedContentHeight != geometry.contentHeight {
-                trackedContentHeight = geometry.contentHeight
-            }
-        }
-    }
-
-    private func bottomDrawer(availableHeight: CGFloat) -> some View {
-        let bar = BottomPanelBar(workspace: workspace, colors: colors, layout: barLayout,
-                                 toggle: toggleBottomPanel)
-        let sizing = BottomPanelSizing(available: availableHeight, savedSize: workspace.settings.bottomPanelSize)
-        // Slide the drawer from the capsule's resting position without animating the terminal grid.
-        return ZStack(alignment: .bottom) {
-            if workspace.showsBottomPanel {
-                BottomPanelFrame(workspace: workspace, colors: colors, bar: bar, sizing: sizing)
-                    .transition(.offset(y: max(0, sizing.height() - BottomPanelBar.height)))
-                    .zIndex(1)
-            } else {
-                bar.transition(.identity)
+            if showsDrawer {
+                BottomPanelFrame(workspace: workspace, colors: colors, tint: tint,
+                                 layout: barLayout, sizing: sizing,
+                                 openProgress: drawerProgress, toggle: toggleBottomPanel)
             }
         }
     }

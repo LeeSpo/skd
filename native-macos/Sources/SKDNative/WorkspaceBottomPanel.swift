@@ -4,6 +4,7 @@ import SwiftUI
 /// Discrete layout breakpoints for the bottom panel bar so horizontal drags do
 /// not re-evaluate the bar or file browser on every pixel.
 enum BottomPanelBarLayout: Equatable {
+    static let height: CGFloat = 46
     case compact
     case standard
     case withDirectory
@@ -28,31 +29,20 @@ enum BottomPanelBarLayout: Equatable {
 
 /// The same capsule heads the collapsed drawer, the file list and Compose.
 @MainActor
-struct BottomPanelBar: View {
-    static let height: CGFloat = 46
+struct BottomPanelBar<Tools: View>: View {
     let workspace: Workspace
     let colors: ChromeColors
     let layout: BottomPanelBarLayout
+    let openProgress: CGFloat
     let toggle: () -> Void
+    @ViewBuilder let tools: () -> Tools
 
     var fileTitle: String { workspace.activePane?.kind == .local ? "Local Files" : "Files" }
-    var inlineTools: Bool { layout.inlineTools }
     private var expanded: Bool { workspace.showsBottomPanel }
 
     var body: some View {
-        row {
-            // Only read the shell's path here. Opening a listing or SFTP is the drawer's job.
-            if !expanded, layout.showsDirectory, let pane = workspace.activePane, let path = pane.currentDirectory {
-                directory(path, local: pane.kind == .local)
-                    .padding(.leading, 4)
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
-    func row<Tools: View>(@ViewBuilder tools: () -> Tools) -> some View {
         let toggleTitle = expanded ? "Close Bottom Panel" : "Expand Bottom Panel"
-        return HStack(spacing: 8) {
+        HStack(spacing: 8) {
             BottomPanelCapsule(colors: colors, fileTitle: fileTitle, compact: layout.compact,
                                selection: expanded ? workspace.bottomPanelTab : nil) { tab in
                 let shouldToggle = !expanded || workspace.bottomPanelTab == tab
@@ -62,7 +52,7 @@ struct BottomPanelBar: View {
             tools()
             Button(action: toggle) {
                 ChromeIcon.down.view(size: 11)
-                    .rotationEffect(.degrees(expanded ? 0 : 180))
+                    .rotationEffect(.degrees(180 * Double(1 - openProgress)))
             }
             .buttonStyle(ChromeButtonStyle(colors: colors, box: 26, selected: false))
             .accessibilityLabel(toggleTitle)
@@ -70,14 +60,21 @@ struct BottomPanelBar: View {
         }
         .padding(.leading, WorkspaceMetrics.contentInset)
         .padding(.trailing, 12)
-        .frame(height: Self.height)
+        .frame(height: BottomPanelBarLayout.height)
     }
+}
 
-    private func directory(_ path: String, local: Bool) -> some View {
+@MainActor
+struct BottomPanelDirectoryBreadcrumb: View {
+    let path: String
+    let local: Bool
+    let colors: ChromeColors
+
+    var body: some View {
         let display = local ? (path as NSString).abbreviatingWithTildeInPath : path
         let home = local && (display == "~" || display.hasPrefix("~/"))
         let parts = display.split(separator: "/").dropFirst(home ? 1 : 0)
-        return HStack(spacing: 6) {
+        HStack(spacing: 6) {
             if home { Image(systemName: "house") }
             if !parts.isEmpty {
                 Text((home ? "›  " : "/  ") + parts.joined(separator: "  ›  "))
@@ -97,6 +94,7 @@ struct BottomPanelBar: View {
 
 @MainActor
 private struct BottomPanelCapsule: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let colors: ChromeColors
     let fileTitle: String
     let compact: Bool
@@ -113,6 +111,7 @@ private struct BottomPanelCapsule: View {
         }
         .padding(3)
         .modifier(WorkspaceGlass(colors: colors, shape: Capsule()))
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: selection)
         .fixedSize()
     }
 

@@ -38,7 +38,9 @@ struct FileBrowserPanel: View {
     let colors: ChromeColors
     var availableHeight: CGFloat = 0
     let title: String
-    var bottomBar: BottomPanelBar? = nil
+    var showsHeader = true
+    var externalInlineTools: Bool? = nil
+    var externalFocusRequest = 0
     var transferSession: (String) -> NativeSshSession? = { _ in nil }
     var filePanel: FilePanelActions? = nil
     var onOpenLog: ((String, NativeSshSession) -> Void)? = nil
@@ -51,32 +53,14 @@ struct FileBrowserPanel: View {
 
     @State private var columnWidths: [FileColumn: CGFloat] = [:]
     @State private var scrollerInset: CGFloat = 0
-    @State private var pathDraft = ""
-    @State private var pathEditing = false
+    @State private var pathFieldFocused = false
     @State private var deleteTargets: [RemoteEntry] = []
-    @State private var prompt: Prompt?
     @FocusState private var editing: Bool
-    @FocusState private var pathFieldFocused: Bool
     @FocusState private var listFocused: Bool
-
-    private enum Prompt: String, Identifiable {
-        case folder, file
-        var id: String { rawValue }
-        var title: String { self == .folder ? "New Folder" : "New File" }
-    }
 
     var body: some View {
         VStack(spacing: 0) {
-            if let bottomBar {
-                bottomBar.row {
-                    if model.isAttached && bottomBar.inlineTools {
-                        toolbar
-                    } else {
-                        Spacer(minLength: 0)
-                    }
-                    if model.isLoading { ProgressView().controlSize(.small) }
-                }
-            } else {
+            if showsHeader {
                 header
             }
             if let error = model.error, !error.isEmpty { errorRow(error) }
@@ -98,12 +82,6 @@ struct FileBrowserPanel: View {
         .task(id: model.capabilities.transfer) {
             if model.capabilities.transfer { await transferQueue?.poll() }
         }
-        .onAppear {
-            pathDraft = model.currentPath
-            pathEditing = false
-        }
-        .onChange(of: model.currentPath) { _, path in pathDraft = path }
-        .onChange(of: model.isAttached) { _, _ in closePathEditor() }
         .onChange(of: model.transferSubmissionError) { _, error in
             if let error { transferQueue?.report(error) }
         }
@@ -113,18 +91,12 @@ struct FileBrowserPanel: View {
             if !completed.isEmpty { Task { await model.refreshAfterUploads(completed) } }
         }
         .onChange(of: filePanel?.handle.focusRequest) { _, _ in listFocused = true }
+        .onChange(of: externalFocusRequest) { _, _ in listFocused = true }
         .onChange(of: listFocused) { _, focused in
             if focused { filePanel?.onFocus() }
         }
         .onChange(of: editing) { _, focused in
             if focused { filePanel?.onFocus() }
-        }
-        .onChange(of: pathFieldFocused) { _, focused in
-            if focused {
-                filePanel?.onFocus()
-            } else if pathEditing {
-                closePathEditor()
-            }
         }
         .onKeyPress { handle($0) }
         .alert(deleteTitle, isPresented: deleteBinding, presenting: deleteTargets) { targets in
@@ -136,19 +108,6 @@ struct FileBrowserPanel: View {
         } message: { targets in
             Text(deleteMessage(targets))
         }
-        .sheet(item: $prompt) { prompt in
-            NamePromptSheet(title: prompt.title, colors: colors) { name in
-                self.prompt = nil
-                guard let name else { return }
-                Task {
-                    if prompt == .folder {
-                        await model.createDirectory(named: name)
-                    } else {
-                        await model.createFile(named: name)
-                    }
-                }
-            }
-        }
         .sheet(item: Binding(get: { filePanel == nil ? model.directoryOperation : nil },
                              set: { if filePanel == nil { model.directoryOperation = $0 } })) { operation in
             DirectoryOperationSheet(operation: operation) { model.directoryOperation = nil }
@@ -157,7 +116,7 @@ struct FileBrowserPanel: View {
 
     // MARK: - Chrome
 
-    private var inlineTools: Bool { bottomBar?.inlineTools ?? filePanel?.inlineTools ?? false }
+    private var inlineTools: Bool { externalInlineTools ?? filePanel?.inlineTools ?? false }
 
     private var header: some View {
         let active = filePanel?.active == true
@@ -176,201 +135,21 @@ struct FileBrowserPanel: View {
         }
         .padding(.leading, 16)
         .padding(.trailing, 12)
-        .frame(height: inlineTools ? BottomPanelBar.height : 34)
+        .frame(height: inlineTools ? BottomPanelBarLayout.height : 34)
     }
 
     private var toolbar: some View {
-        GeometryReader { geometry in
-            toolbarItems(compact: geometry.size.width < 320)
-        }
-        .frame(height: 28)
-    }
-
-    private func toolbarItems(compact: Bool) -> some View {
-        HStack(spacing: 2) {
-            if inlineTools {
-                Rectangle().fill(colors.hairline).frame(width: 1, height: 14).padding(.horizontal, 6)
-            }
-            if !compact {
-                iconButton("Back", .chevronRight, flipped: true, disabled: !model.canGoBack) {
-                    Task { await model.goBack() }
-                }
-                iconButton("Forward", .chevronRight, disabled: !model.canGoForward) {
-                    Task { await model.goForward() }
-                }
-            }
-            pathBar
-            if filePanel == nil && !compact {
-                iconButton(model.followTerminalCwd ? "Stop following terminal directory"
-                            : "Follow terminal directory", .locateFixed,
-                           selected: model.followTerminalCwd) { model.followTerminalCwd.toggle() }
-            }
-            if !compact {
-                iconButton("Refresh", .refresh, disabled: model.isLoading) {
-                    Task { await model.refresh() }
-                }
-            }
-            if filePanel?.onUpload != nil || (filePanel == nil && model.capabilities.transfer) {
-                ChromeIconMenu(title: "Upload", icon: .upload, colors: colors) {
-                    Button("Upload files") { chooseUpload(folders: false) }
-                    Button("Upload folder") { chooseUpload(folders: true) }
-                }
-            }
-            iconButton("Show or hide filter", .search, selected: model.searchVisible) {
-                model.searchVisible.toggle()
-                if !model.searchVisible { model.searchTerm = "" }
-            }
-            ChromeIconMenu(title: "More file actions", icon: .more, colors: colors) {
-                if compact {
-                    Button("Back") { Task { await model.goBack() } }.disabled(!model.canGoBack)
-                    Button("Forward") { Task { await model.goForward() } }.disabled(!model.canGoForward)
-                    Button("Refresh") { Task { await model.refresh() } }.disabled(model.isLoading)
-                    Divider()
-                }
-                Button("Type a path…") { beginPathEdit() }
-                Button("Parent directory") { Task { await model.goUp() } }
-                    .disabled(model.isRootPath)
-                Button("Home") { Task { await model.goHome() } }
-                Button("New Folder") { prompt = .folder }
-                if model.capabilities.createFile { Button("New File") { prompt = .file } }
-                Divider()
-                Toggle("Toggle directory tree", isOn: $model.treeVisible)
-                if filePanel == nil { Toggle("Follow terminal directory", isOn: $model.followTerminalCwd) }
-                Divider()
-                Menu("Columns") {
-                    Toggle("Size", isOn: $showsSize)
-                    Toggle("Modified", isOn: $showsModified)
-                    if model.capabilities.permissions { Toggle("Permissions", isOn: $showsPermissions) }
-                    if model.capabilities.owner { Toggle("Owner", isOn: $showsOwner) }
-                }
-                Button("Clear Selection") { model.clearSelection() }
-                    .disabled(model.selection.isEmpty)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var pathBar: some View {
-        HStack(spacing: 4) {
-            if pathEditing {
-                pathField
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    crumbRow(crumbs.map(CrumbItem.segment))
-                    crumbRow(tailItems(keeping: 3))
-                    crumbRow(tailItems(keeping: 1))
-                    if let last = crumbs.last {
-                        crumbButton(.segment(last), isLast: true)
-                    }
-                }
-                pathFiller.frame(minWidth: 12)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: 22)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Path")
-    }
-
-    private var pathField: some View {
-        TextField("", text: $pathDraft)
-            .textFieldStyle(.plain)
-            .font(Typography.Token.denseMono.font)
-            .padding(.horizontal, 6)
-            .frame(height: 22)
-            .background(colors.foreground.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
-            .focused($pathFieldFocused)
-            .onAppear { pathFieldFocused = true }
-            .onSubmit { commitPathEdit() }
-            .onExitCommand { closePathEditor(restoreListFocus: true) }
-            .accessibilityLabel("Path")
-    }
-
-    private var pathFiller: some View {
-        Button { beginPathEdit() } label: {
-            SwiftUI.Color.clear
-                .frame(maxWidth: .infinity, minHeight: 22)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Type a path")
-        .help("Type a path")
-    }
-
-    private func crumbRow(_ items: [CrumbItem]) -> some View {
-        HStack(spacing: 2) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                if index > 0 {
-                    ChromeIcon.chevronRight.view(size: 9)
-                        .foregroundStyle(colors.muted.opacity(0.6))
-                }
-                crumbButton(item, isLast: index == items.count - 1)
-            }
-        }
-        .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private func crumbButton(_ item: CrumbItem, isLast: Bool) -> some View {
-        Button { Task { await model.navigate(to: item.target) } } label: {
-            Group {
-                if item.target == "/" && item.name == "/" {
-                    Image(systemName: "internaldrive")
-                } else {
-                    Text(item.name)
-                }
-            }
-            .font(isLast ? Typography.Token.denseMedium.font : Typography.Token.dense.font)
-            .foregroundStyle(isLast ? colors.foreground : colors.muted)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 2)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(item.name)
-        .accessibilityHint("Go to \(item.target)")
-        .help(item.target)
-    }
-
-    private var crumbs: [Crumb] {
-        let path = model.currentPath
-        guard path.hasPrefix("/") else { return [Crumb(path: path, name: path)] }
-        var result = [Crumb(path: "/", name: "/")]
-        var current = ""
-        for component in path.split(separator: "/") {
-            current += "/\(component)"
-            result.append(Crumb(path: current, name: String(component)))
-        }
-        return result
-    }
-
-    /// Every collapsed ancestor stays one click away: `…` goes to the parent of
-    /// the first kept crumb, and from there the user can walk up again.
-    private func tailItems(keeping count: Int) -> [CrumbItem] {
-        let all = crumbs
-        guard all.count > count + 1 else { return all.map(CrumbItem.segment) }
-        let tail = Array(all.suffix(count))
-        return [.ellipsis(target: RemotePath.parent(of: tail[0].path))] + tail.map(CrumbItem.segment)
-    }
-
-    private func beginPathEdit() {
-        guard model.renaming == nil else { return }
-        pathDraft = model.currentPath
-        pathEditing = true
-    }
-
-    private func commitPathEdit() {
-        let target = pathDraft
-        closePathEditor(restoreListFocus: true)
-        Task { await model.navigate(to: target) }
-    }
-
-    private func closePathEditor(restoreListFocus: Bool = false) {
-        pathDraft = model.currentPath
-        pathEditing = false
-        pathFieldFocused = false
-        if restoreListFocus { Task { @MainActor in listFocused = true } }
+        FileBrowserToolbar(
+            model: model,
+            colors: colors,
+            inlineTools: inlineTools,
+            filePanel: filePanel,
+            onPathFocusChange: { focused in
+                pathFieldFocused = focused
+                if focused { filePanel?.onFocus() }
+            },
+            onRestoreListFocus: { listFocused = true }
+        )
     }
 
     private var searchRow: some View {
@@ -826,20 +605,6 @@ struct FileBrowserPanel: View {
         }
     }
 
-    private func chooseUpload(folders: Bool) {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = !folders
-        panel.canChooseDirectories = folders
-        panel.allowsMultipleSelection = true
-        guard panel.runModal() == .OK else { return }
-        let urls = panel.urls
-        if let onUpload = filePanel?.onUpload {
-            Task { await onUpload(urls, folders ? .directory : .browser) }
-        } else {
-            Task { await model.requestUpload(urls, source: folders ? .directory : .browser) }
-        }
-    }
-
     private func chooseDownloadDestination(_ entries: [RemoteEntry]) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -884,6 +649,268 @@ struct FileBrowserPanel: View {
             text += "\n\nWarning: This will delete the folder and all its contents."
         }
         return text + "\nThis action cannot be undone."
+    }
+
+}
+
+/// Inline or wrapped navigation and file-action controls shared by the bottom
+/// drawer header and dual-pane transfer headers.
+@MainActor
+struct FileBrowserToolbar: View {
+    @Bindable var model: FileBrowserModel
+    let colors: ChromeColors
+    let inlineTools: Bool
+    var filePanel: FilePanelActions? = nil
+    var onPathFocusChange: (Bool) -> Void = { _ in }
+    var onRestoreListFocus: () -> Void = {}
+
+    @AppStorage("fileBrowser.columns.size") private var showsSize = true
+    @AppStorage("fileBrowser.columns.modified") private var showsModified = true
+    @AppStorage("fileBrowser.columns.permissions") private var showsPermissions = false
+    @AppStorage("fileBrowser.columns.owner") private var showsOwner = false
+
+    @State private var pathDraft = ""
+    @State private var pathEditing = false
+    @State private var prompt: Prompt?
+    @FocusState private var pathFieldFocused: Bool
+
+    private enum Prompt: String, Identifiable {
+        case folder, file
+        var id: String { rawValue }
+        var title: String { self == .folder ? "New Folder" : "New File" }
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            toolbarItems(compact: geometry.size.width < 320)
+        }
+        .frame(height: 28)
+        .onAppear {
+            pathDraft = model.currentPath
+            pathEditing = false
+        }
+        .onChange(of: model.currentPath) { _, path in pathDraft = path }
+        .onChange(of: model.isAttached) { _, _ in closePathEditor() }
+        .onChange(of: pathFieldFocused) { _, focused in
+            onPathFocusChange(focused)
+            if !focused && pathEditing {
+                closePathEditor()
+            }
+        }
+        .sheet(item: $prompt) { prompt in
+            NamePromptSheet(title: prompt.title, colors: colors) { name in
+                self.prompt = nil
+                guard let name else { return }
+                Task {
+                    if prompt == .folder {
+                        await model.createDirectory(named: name)
+                    } else {
+                        await model.createFile(named: name)
+                    }
+                }
+            }
+        }
+    }
+
+    private func toolbarItems(compact: Bool) -> some View {
+        HStack(spacing: 2) {
+            if inlineTools {
+                Rectangle().fill(colors.hairline).frame(width: 1, height: 14).padding(.horizontal, 6)
+            }
+            if !compact {
+                iconButton("Back", .chevronRight, flipped: true, disabled: !model.canGoBack) {
+                    Task { await model.goBack() }
+                }
+                iconButton("Forward", .chevronRight, disabled: !model.canGoForward) {
+                    Task { await model.goForward() }
+                }
+            }
+            pathBar
+            if filePanel == nil && !compact {
+                iconButton(model.followTerminalCwd ? "Stop following terminal directory"
+                            : "Follow terminal directory", .locateFixed,
+                           selected: model.followTerminalCwd) { model.followTerminalCwd.toggle() }
+            }
+            if !compact {
+                iconButton("Refresh", .refresh, disabled: model.isLoading) {
+                    Task { await model.refresh() }
+                }
+            }
+            if filePanel?.onUpload != nil || (filePanel == nil && model.capabilities.transfer) {
+                ChromeIconMenu(title: "Upload", icon: .upload, colors: colors) {
+                    Button("Upload files") { chooseUpload(folders: false) }
+                    Button("Upload folder") { chooseUpload(folders: true) }
+                }
+            }
+            iconButton("Show or hide filter", .search, selected: model.searchVisible) {
+                model.searchVisible.toggle()
+                if !model.searchVisible { model.searchTerm = "" }
+            }
+            ChromeIconMenu(title: "More file actions", icon: .more, colors: colors) {
+                if compact {
+                    Button("Back") { Task { await model.goBack() } }.disabled(!model.canGoBack)
+                    Button("Forward") { Task { await model.goForward() } }.disabled(!model.canGoForward)
+                    Button("Refresh") { Task { await model.refresh() } }.disabled(model.isLoading)
+                    Divider()
+                }
+                Button("Type a path…") { beginPathEdit() }
+                Button("Parent directory") { Task { await model.goUp() } }
+                    .disabled(model.isRootPath)
+                Button("Home") { Task { await model.goHome() } }
+                Button("New Folder") { prompt = .folder }
+                if model.capabilities.createFile { Button("New File") { prompt = .file } }
+                Divider()
+                Toggle("Toggle directory tree", isOn: $model.treeVisible)
+                if filePanel == nil { Toggle("Follow terminal directory", isOn: $model.followTerminalCwd) }
+                Divider()
+                Menu("Columns") {
+                    Toggle("Size", isOn: $showsSize)
+                    Toggle("Modified", isOn: $showsModified)
+                    if model.capabilities.permissions { Toggle("Permissions", isOn: $showsPermissions) }
+                    if model.capabilities.owner { Toggle("Owner", isOn: $showsOwner) }
+                }
+                Button("Clear Selection") { model.clearSelection() }
+                    .disabled(model.selection.isEmpty)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var pathBar: some View {
+        HStack(spacing: 4) {
+            if pathEditing {
+                pathField
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    crumbRow(crumbs.map(CrumbItem.segment))
+                    crumbRow(tailItems(keeping: 3))
+                    crumbRow(tailItems(keeping: 1))
+                    if let last = crumbs.last {
+                        crumbButton(.segment(last), isLast: true)
+                    }
+                }
+                pathFiller.frame(minWidth: 12)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: 22)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Path")
+    }
+
+    private var pathField: some View {
+        TextField("", text: $pathDraft)
+            .textFieldStyle(.plain)
+            .font(Typography.Token.denseMono.font)
+            .padding(.horizontal, 6)
+            .frame(height: 22)
+            .background(colors.foreground.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+            .focused($pathFieldFocused)
+            .onAppear { pathFieldFocused = true }
+            .onSubmit { commitPathEdit() }
+            .onExitCommand { closePathEditor(restoreListFocus: true) }
+            .accessibilityLabel("Path")
+    }
+
+    private var pathFiller: some View {
+        Button { beginPathEdit() } label: {
+            SwiftUI.Color.clear
+                .frame(maxWidth: .infinity, minHeight: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Type a path")
+        .help("Type a path")
+    }
+
+    private func crumbRow(_ items: [CrumbItem]) -> some View {
+        HStack(spacing: 2) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                if index > 0 {
+                    ChromeIcon.chevronRight.view(size: 9)
+                        .foregroundStyle(colors.muted.opacity(0.6))
+                }
+                crumbButton(item, isLast: index == items.count - 1)
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func crumbButton(_ item: CrumbItem, isLast: Bool) -> some View {
+        Button { Task { await model.navigate(to: item.target) } } label: {
+            Group {
+                if item.target == "/" && item.name == "/" {
+                    Image(systemName: "internaldrive")
+                } else {
+                    Text(item.name)
+                }
+            }
+            .font(isLast ? Typography.Token.denseMedium.font : Typography.Token.dense.font)
+            .foregroundStyle(isLast ? colors.foreground : colors.muted)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(item.name)
+        .accessibilityHint("Go to \(item.target)")
+        .help(item.target)
+    }
+
+    private var crumbs: [Crumb] {
+        let path = model.currentPath
+        guard path.hasPrefix("/") else { return [Crumb(path: path, name: path)] }
+        var result = [Crumb(path: "/", name: "/")]
+        var current = ""
+        for component in path.split(separator: "/") {
+            current += "/\(component)"
+            result.append(Crumb(path: current, name: String(component)))
+        }
+        return result
+    }
+
+    /// Every collapsed ancestor stays one click away: `…` goes to the parent of
+    /// the first kept crumb, and from there the user can walk up again.
+    private func tailItems(keeping count: Int) -> [CrumbItem] {
+        let all = crumbs
+        guard all.count > count + 1 else { return all.map(CrumbItem.segment) }
+        let tail = Array(all.suffix(count))
+        return [.ellipsis(target: RemotePath.parent(of: tail[0].path))] + tail.map(CrumbItem.segment)
+    }
+
+    private func beginPathEdit() {
+        guard model.renaming == nil else { return }
+        pathDraft = model.currentPath
+        pathEditing = true
+    }
+
+    private func commitPathEdit() {
+        let target = pathDraft
+        closePathEditor(restoreListFocus: true)
+        Task { await model.navigate(to: target) }
+    }
+
+    private func closePathEditor(restoreListFocus: Bool = false) {
+        pathDraft = model.currentPath
+        pathEditing = false
+        pathFieldFocused = false
+        if restoreListFocus { Task { @MainActor in onRestoreListFocus() } }
+    }
+
+    private func chooseUpload(folders: Bool) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = !folders
+        panel.canChooseDirectories = folders
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        let urls = panel.urls
+        if let onUpload = filePanel?.onUpload {
+            Task { await onUpload(urls, folders ? .directory : .browser) }
+        } else {
+            Task { await model.requestUpload(urls, source: folders ? .directory : .browser) }
+        }
     }
 
     private func iconButton(_ title: String, _ icon: ChromeIcon, selected: Bool = false,

@@ -423,7 +423,7 @@ package final class WorkspaceWindow: NSWindow {
                 workspace?.zenMode.toggle()
                 return true
             case "j":
-                workspace?.toggleBottomPanel()
+                workspace?.requestBottomPanelToggle()
                 return true
             default:
                 break

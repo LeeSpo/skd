@@ -45,6 +45,9 @@ struct Checks {
             Check("compact shortcuts, Compose focus and split terminal focus") {
                 try await composeOpensWithFocusAndReleasesItToTheTerminal()
             },
+            Check("animated bottom panel toggle height, live-resize balancing and interruption recovery") {
+                try await animatedBottomPanelToggleResizesCleanlyWithoutLeakingLiveResize()
+            },
             Check("sidebar resizing within its limits, its persistence and window-drag safety") {
                 try await workspaceSidebarResizesAndPersists()
             },

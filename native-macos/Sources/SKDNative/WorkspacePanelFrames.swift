@@ -327,18 +327,24 @@ struct RightPanelFrame: View {
 struct BottomPanelFrame: View {
     let workspace: Workspace
     let colors: ChromeColors
-    let bar: BottomPanelBar
+    let tint: Color
+    let layout: BottomPanelBarLayout
     let sizing: BottomPanelSizing
+    let openProgress: CGFloat
+    let toggle: () -> Void
     @State private var translation: CGFloat = 0
     @State private var isHoveringHandle = false
     // Switching the focused terminal recreates its draft, but must leave focus in the shell.
     @State private var focusNextEditor = true
+    @State private var composeFocusRequest = 0
+    @State private var fileListFocusRequest = 0
 
     private var pane: Pane? { workspace.activePane }
+    private var fileTitle: String { pane?.kind == .local ? "Local Files" : "Files" }
 
-    /// Changes whenever the browser has to look at another filesystem.
+    /// Changes whenever the browser has to look at another filesystem while expanded.
     private var sessionKey: String {
-        guard let pane else { return "" }
+        guard workspace.showsBottomPanel, let pane else { return "" }
         return "\(pane.id)|\(pane.connected)|\(pane.kind == .local)"
     }
 
@@ -346,40 +352,112 @@ struct BottomPanelFrame: View {
     private static let hitHeight: CGFloat = 16
 
     var body: some View {
-        let panelHeight = sizing.height(translation: translation)
+        let progress = min(1, max(0, openProgress))
+        let restingHeight = sizing.height(translation: translation)
+        let collapsedHeight = BottomPanelBarLayout.height
+        let drawerHeight = collapsedHeight + (restingHeight - collapsedHeight) * progress
+        let bodyTargetHeight = max(0, restingHeight - collapsedHeight)
+        let showsBody = workspace.showsBottomPanel || progress > 0.001
+
         VStack(spacing: 0) {
-            if workspace.bottomPanelTab == .fileBrowser {
-                FileBrowserPanel(model: workspace.fileBrowser, transferQueue: workspace.transferQueue,
-                                 colors: colors, availableHeight: max(0, panelHeight - BottomPanelBar.height),
-                                 title: bar.fileTitle, bottomBar: bar,
-                                 transferSession: { workspace.transferSession(for: $0) },
-                                 onOpenLog: { workspace.openInLogMonitor($0, from: $1) },
-                                 onOpenRemoteFile: { workspace.openRemoteFile($0, from: $1, mode: $2) })
-                    .onAppear { focusNextEditor = true }
-            } else {
-                bar
-                if let tab = workspace.activeTab, let pane {
-                    ComposePane(connectionId: tab.id, isConnected: pane.connected, focusOnOpen: focusNextEditor,
-                                drafts: workspace.composeDrafts, settings: workspace.settings,
-                                colors: colors, sendToTerminal: { workspace.sendToActiveTerminal($0) })
-                        .id(tab.id)
-                        .onAppear { focusNextEditor = false }
-                } else {
-                    Text("Select a terminal tab to compose commands")
-                        .font(.callout)
-                        .foregroundStyle(colors.muted)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
+            headerBar(progress: progress)
+            if showsBody {
+                panelBody(availableHeight: bodyTargetHeight)
+                    .frame(height: bodyTargetHeight, alignment: .top)
+                    .opacity(min(1, progress * 1.5))
+                    .allowsHitTesting(workspace.showsBottomPanel)
             }
         }
-        .frame(height: panelHeight, alignment: .top)
-        .background(Color(nsColor: colors.panelSurface))
+        .frame(height: drawerHeight, alignment: .top)
+        .background {
+            ZStack {
+                tint
+                Color(nsColor: colors.panelSurface)
+                    .opacity(progress)
+            }
+        }
         .clipped()
-        .overlay(alignment: .top) { handle }
+        .overlay(alignment: .top) {
+            if workspace.showsBottomPanel {
+                handle.opacity(progress)
+            } else if progress > 0.001 {
+                Rectangle()
+                    .fill(colors.hairline)
+                    .frame(height: 1)
+                    .opacity(progress)
+                    .allowsHitTesting(false)
+            }
+        }
         .task(id: sessionKey) { await attach() }
+        .onChange(of: workspace.showsBottomPanel) { _, isOpen in
+            if !isOpen {
+                focusNextEditor = true
+            } else if workspace.bottomPanelTab == .compose {
+                composeFocusRequest += 1
+            }
+        }
         .onChange(of: pane?.currentDirectory) { _, directory in
-            guard let directory else { return }
+            guard workspace.showsBottomPanel, let directory else { return }
             Task { await workspace.fileBrowser.follow(directory) }
+        }
+    }
+
+    private func headerBar(progress: CGFloat) -> some View {
+        let directoryOpacity = max(0, 1 - progress * 2)
+        let inlineToolsOpacity = max(0, min(1, (progress - 0.25) / 0.75))
+        return BottomPanelBar(workspace: workspace, colors: colors, layout: layout,
+                              openProgress: progress, toggle: toggle) {
+            if !workspace.showsBottomPanel {
+                // Only read the shell's path here. Opening a listing or SFTP is the drawer's job.
+                if layout.showsDirectory, directoryOpacity > 0.01,
+                   let pane = workspace.activePane, let path = pane.currentDirectory {
+                    BottomPanelDirectoryBreadcrumb(path: path, local: pane.kind == .local, colors: colors)
+                        .padding(.leading, 4)
+                        .opacity(directoryOpacity)
+                }
+                Spacer(minLength: 0)
+            } else if workspace.bottomPanelTab == .fileBrowser {
+                if workspace.fileBrowser.isAttached && layout.inlineTools {
+                    FileBrowserToolbar(model: workspace.fileBrowser, colors: colors, inlineTools: true,
+                                       onRestoreListFocus: { fileListFocusRequest += 1 })
+                        .opacity(inlineToolsOpacity)
+                } else {
+                    Spacer(minLength: 0)
+                }
+                if workspace.fileBrowser.isLoading {
+                    ProgressView().controlSize(.small)
+                        .opacity(inlineToolsOpacity)
+                }
+            } else {
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func panelBody(availableHeight: CGFloat) -> some View {
+        if workspace.bottomPanelTab == .fileBrowser {
+            FileBrowserPanel(model: workspace.fileBrowser, transferQueue: workspace.transferQueue,
+                             colors: colors, availableHeight: availableHeight,
+                             title: fileTitle, showsHeader: false,
+                             externalInlineTools: layout.inlineTools,
+                             externalFocusRequest: fileListFocusRequest,
+                             transferSession: { workspace.transferSession(for: $0) },
+                             onOpenLog: { workspace.openInLogMonitor($0, from: $1) },
+                             onOpenRemoteFile: { workspace.openRemoteFile($0, from: $1, mode: $2) })
+                .onAppear { focusNextEditor = true }
+        } else if let tab = workspace.activeTab, let pane {
+            ComposePane(connectionId: tab.id, isConnected: pane.connected, focusOnOpen: focusNextEditor,
+                        focusRequest: composeFocusRequest, drafts: workspace.composeDrafts,
+                        settings: workspace.settings, colors: colors,
+                        sendToTerminal: { workspace.sendToActiveTerminal($0) })
+                .id(tab.id)
+                .onAppear { focusNextEditor = false }
+        } else {
+            Text("Select a terminal tab to compose commands")
+                .font(.callout)
+                .foregroundStyle(colors.muted)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -414,6 +492,7 @@ struct BottomPanelFrame: View {
     }
 
     private func attach() async {
+        guard workspace.showsBottomPanel else { return }
         let key = sessionKey
         let browser = workspace.fileBrowser
         guard let pane, pane.connected else {
